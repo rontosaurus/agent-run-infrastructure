@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# merge <id> — after gates pass: fast-forward init/<id> into main, drop the worktree and branch.
+# Refuses if the overseer is still running or the merge is not a fast-forward.
+set -euo pipefail
+REPO=/home/agent/framework
+WT_ROOT=/home/agent/framework-wt
+id="${1:?usage: merge <id>}"
+if [ -f "$REPO/agents/state/runs/$id.pid" ] && kill -0 "$(cat "$REPO/agents/state/runs/$id.pid")" 2>/dev/null; then
+  echo "overseer for $id still running" >&2; exit 1; fi
+cd "$REPO"
+[ "$(git branch --show-current)" = main ] || { echo "main worktree is not on main" >&2; exit 1; }
+[ -z "$(git status --porcelain)" ] || { echo "main worktree is dirty — commit or stash first" >&2; exit 1; }
+git merge --ff-only "init/$id"
+[ -d "$WT_ROOT/$id" ] && git worktree remove "$WT_ROOT/$id"
+git branch -d "init/$id"
+rm -f "agents/state/runs/$id.pid"
+echo "merged init/$id into main (not pushed — push after the spec Status/Log check)"

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# install — idempotent: symlink personas + skills into ~/.claude, merge hooks into ~/.claude/settings.json,
+# point this clone's git hooks at agents/hooks/git. Safe to re-run after every pull.
+set -euo pipefail
+REPO=/home/agent/framework
+H=/home/agent/.claude
+chmod +x "$REPO"/agents/bin/* "$REPO"/agents/hooks/*.sh "$REPO"/agents/hooks/git/*
+link() { # target link
+  if [ -L "$2" ]; then [ "$(readlink "$2")" = "$1" ] || ln -sfn "$1" "$2"
+  elif [ -e "$2" ]; then echo "refusing: $2 exists and is not a symlink" >&2; exit 1
+  else ln -s "$1" "$2"; fi; echo "  $2 -> $1"; }
+link "$REPO/agents/personas" "$H/agents"
+link "$REPO/.claude/skills" "$H/skills"
+s="$H/settings.json"; [ -f "$s" ] || echo '{}' > "$s"
+cp -p "$s" "$s.bak-$(date +%Y%m%d-%H%M%S)"
+jq -s '.[0] * .[1]' "$s" "$REPO/agents/hooks/settings.hooks.json" > "$s.tmp" && mv "$s.tmp" "$s"
+echo "  hooks merged into $s"
+git -C "$REPO" config core.hooksPath "$REPO/agents/hooks/git"
+echo "  git core.hooksPath = $(git -C "$REPO" config core.hooksPath)"
+mkdir -p "$REPO/agents/state/sessions" "$REPO/agents/state/runs" "$REPO/agents/state/reports"
+echo "install: ok"

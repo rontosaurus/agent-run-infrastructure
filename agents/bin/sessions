@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# sessions — list live Claude sessions registered on node1 (H5), pruning dead ones
+set -u
+REG=/home/agent/framework/agents/state/sessions
+n=0
+for f in "$REG"/*.json; do
+  [ -e "$f" ] || continue
+  p=$(jq -r '.pid // 0' "$f")
+  if [ "$p" -gt 0 ] && ! kill -0 "$p" 2>/dev/null; then rm -f "$f"; continue; fi
+  n=$((n+1)); jq -r '"\(.role)\t\(.initiative)\t\(.started)\tpid=\(.pid)\t\(.cwd)"' "$f"
+done
+[ "$n" -eq 0 ] && echo "(no registered sessions)"
+# Remote Control server, for completeness
+pgrep -af 'claude remote-control' | sed 's/^/rc-server: /' | cut -c1-100
+# native listing of interactive Claude sessions on this box (names as shown in the app)
+/home/agent/.local/bin/claude agents --json 2>/dev/null | jq -r '.[] | "app-session: \(.name) [\(.status)] pid=\(.pid) since \((.startedAt/1000|todate)) cwd=\(.cwd)"' 2>/dev/null
