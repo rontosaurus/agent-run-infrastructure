@@ -96,4 +96,25 @@ and evidence, not a paraphrase.
 |---|---|
 | one overseer dispatch | `--max-turns 60`, `--max-budget-usd 5` (subscription usage may ignore the dollar cap; turns always bind) |
 | specialists / verifier | bounded by the parent |
-| overlord idle | **zero** — it is woken by events or by the owner, never a hot loop |
+| overlord idle | **zero** between ticks — woken by events, by the owner, or by the daily triage tick (§7); never a hot loop |
+
+## 7. The tick contract (the one loop — added 2026-09-23, first overmind review)
+
+The framework runs **one cold loop**: a daily triage tick plus event wakes. A tick is the overlord
+procedure run headless (`AGENT_ROLE=overlord`), so H1–H5 bind. A tick is a *regulator*: it keeps the
+estate near the targets the owner set; it never chooses a target.
+
+| Rule | Detail |
+|---|---|
+| **Circuit breaker first** | Before anything else the tick reads the day's spend/turn ceiling (a file — step 4 of spec 80 builds it; until it exists, no tick runs) and exits if it is spent. The ceiling is a file, not a judgment. |
+| **Single writer** | Exit if H5 shows another overlord live, interactive or headless. The owner's session always wins. |
+| **What a tick may do** | A0 observe → rerun open attestations (verifier, Haiku) → update `overlord.md` → queue asks → dispatch **at most 2** overseers → commit to main. Never A1 fixes by its own hand — two drift lines already show the overlord sliding into worker work. |
+| **Backpressure** | No new dispatch while more than **4** Ask-the owner rows are open. Review bandwidth, not agent throughput, is the bottleneck. |
+| **Two tries, then ask** | A brief that fails twice (budget-kill, no report, failed attestations) goes to the Ask table — never a third dispatch with a bigger budget. |
+| **Done is stated up front** | A brief names the attestations its report must prove. A report without them is "reported, unverified" and counts as a failed try. |
+| **Noop is success** | A tick that verified, found nothing to dispatch and nothing to ask writes one *last wake* line to `overlord.md` and exits. It never invents work: initiatives open only from the owner's asks or an alert (spec 80 Q4). |
+| **Cadence** | Daily, before the owner's day (the ops-window timers are the precedent), plus event wakes: heartbeat CronJob failure, media-issues escalation, tagged Todoist task. Minutes-scale ticks suit queues that drain themselves; this one drains at the owner's pace. |
+| **Transitions, not states** | A tick surfaces what changed since the last tick; it never re-raises an open ask. |
+
+The numbers (2 dispatches, 4 open asks) are starting values — tune them at the first overmind review
+after step 4 has run.
