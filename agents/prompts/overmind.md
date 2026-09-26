@@ -8,8 +8,11 @@ the framework.* You run **with the owner in the session**; you do not run unatte
 1. `git pull`. Read spec 80 (`roadmap/specs/80-agent-framework.md`) — Status, Deviations, Open
    questions, Log — and `agents/ROUTING.md`.
 2. Read `agents/state/notes-to-overmind.md` **since the last review marker** and `agents/state/drift.log`
-   for the same window. Count drift lines by kind (routing bypass, waived-F, failed attestation,
-   hook block).
+   for the same window. Run `agents/bin/eval rollup` and read `agents/state/evals/SCORECARD.md`
+   (drift by kind per week, ask-queue age, reports scored, golden catch rate). Run
+   `agents/bin/eval golden` (cents) — the catch rate is the evidence for or against any persona
+   change made since the last review, and every real miss in the window gets a golden case before
+   its persona is touched.
 3. Sample two or three recent `agents/state/reports/` and the matching spec Log entries. For each:
    did the model match the work? Were the class-S reviews real or ceremonial? Did attestations hold?
    Did anything unattended touch an A2 action or get blocked by H4?

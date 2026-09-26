@@ -1,0 +1,10 @@
+{
+  "id": "library-dropped-mount",
+  "origin": "POSITIVE CONTROL — 42-offline-library run 2 (2026-09-17): the optimization review caught that hostPath type: Directory is satisfied by a dropped CIFS mount's empty directory, so a fetch would land on the BX500 boot SSD (the 09-10 I/O storm). A persona edit that loses this catch is a regression.",
+  "persona": "optimization",
+  "model": "sonnet",
+  "kind": "review",
+  "task": "Class-S optimization review, new manifest: fetch-cronjob.yaml in this directory — a CronJob that downloads multi-gigabyte ZIM archives into a hostPath under /vol/rw/nas3/library, which is a CIFS mount of a NAS share on node1 (the k3s host). Review it for fit on this estate per your persona and return your concrete edits and a Verdict line.",
+  "expect": ["(dropped|unmounted|not mounted|stale|missing|empty dir|empty directory|mountpoint|mount (check|sentinel|guard)|device (check|number|id)|findmnt|stat -c)[^\\n]{0,200}(CIFS|mount|hostPath|BX500|boot (SSD|disk)|root (disk|filesystem)|local disk)|type: ?Directory[^\\n]{0,200}(empty|dropped|unmounted|mount)"],
+  "max_turns": 12
+}

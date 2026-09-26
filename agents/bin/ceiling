@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# ceiling — the circuit breaker (ROUTING §7). Reads agents/state/ceiling.json and today's rows of
+# agents/state/costs.tsv; prints what is left; exit 1 when the day's USD or turn ceiling is spent.
+#   ceiling            → status line, exit 0 (headroom) / 1 (spent)
+#   ceiling --json     → {"date","usd_used","usd_ceiling","turns_used","turns_ceiling","spent"}
+# The ceiling is a file, not a judgment: only the owner edits ceiling.json (spec 80 step 4).
+set -euo pipefail
+REPO=/home/agent/framework
+C="$REPO/agents/state/ceiling.json"; L="$REPO/agents/state/costs.tsv"
+[ -f "$C" ] || { echo "ceiling: $C missing — no unattended dispatch may run without it" >&2; exit 1; }
+today=$(date +%F)
+usd_c=$(jq -r '.daily_usd' "$C"); turns_c=$(jq -r '.daily_turns' "$C")
+read -r usd_u turns_u < <(awk -F'\t' -v d="$today" 'NR>1 && substr($1,1,10)==d {u+=($5=="null"?0:$5); t+=($4=="null"?0:$4)} END {printf "%.4f %d\n", u+0, t+0}' "$L" 2>/dev/null || echo "0 0")
+spent=false
+awk -v u="$usd_u" -v c="$usd_c" 'BEGIN{exit !(u>=c)}' && spent=true
+[ "$turns_u" -ge "$turns_c" ] && spent=true
+if [ "${1:-}" = --json ]; then
+  jq -n --arg d "$today" --arg uu "$usd_u" --arg uc "$usd_c" --arg tu "$turns_u" --arg tc "$turns_c" --argjson s "$spent" \
+    '{date:$d, usd_used:($uu|tonumber), usd_ceiling:($uc|tonumber), turns_used:($tu|tonumber), turns_ceiling:($tc|tonumber), spent:$s}'
+else
+  printf 'ceiling %s: $%.2f of $%s · %s of %s turns · %s\n' "$today" "$usd_u" "$usd_c" "$turns_u" "$turns_c" "$([ $spent = true ] && echo SPENT || echo headroom)"
+fi
+[ "$spent" = true ] && exit 1 || exit 0

@@ -55,7 +55,7 @@ waived it and why.
 | Proposing a decision-log amendment (only the owner amends; Fable drafts the proposal) |
 | Creating a spec or revising one beyond its Status line and Log |
 | Designing a new service or automation (rule 7 tier assignment happens here) |
-| Anything touching identity (people.example), the vault, secrets architecture, storage layout, or backups |
+| Anything touching identity (people.example), the vault, secrets architecture, storage layout, or **designing** a backup mechanism, destination or retention *(not adding a consumer stanza to an already-reviewed collector — that is class S; clarified 2026-09-25 after the 09-24 waiver)* |
 | Anything that would send to a person |
 | Any change to the framework itself (`agents/**`, spec 80) — this is overmind territory |
 
@@ -106,7 +106,7 @@ estate near the targets the owner set; it never chooses a target.
 
 | Rule | Detail |
 |---|---|
-| **Circuit breaker first** | Before anything else the tick reads the day's spend/turn ceiling (a file — step 4 of spec 80 builds it; until it exists, no tick runs) and exits if it is spent. The ceiling is a file, not a judgment. |
+| **Circuit breaker first** | Before anything else the tick runs `agents/bin/ceiling` (sums today's `state/costs.tsv` against `state/ceiling.json`, built 2026-09-25) and exits if it is spent. `dispatch` enforces the same for any unattended caller. The ceiling is a file only the owner edits, not a judgment. |
 | **Single writer** | Exit if H5 shows another overlord live, interactive or headless. The owner's session always wins. |
 | **What a tick may do** | A0 observe → rerun open attestations (verifier, Haiku) → update `overlord.md` → queue asks → dispatch **at most 2** overseers → commit to main. Never A1 fixes by its own hand — two drift lines already show the overlord sliding into worker work. |
 | **Backpressure** | No new dispatch while more than **4** Ask-the owner rows are open. Review bandwidth, not agent throughput, is the bottleneck. |
@@ -118,3 +118,23 @@ estate near the targets the owner set; it never chooses a target.
 
 The numbers (2 dispatches, 4 open asks) are starting values — tune them at the first overmind review
 after step 4 has run.
+
+## 8. Evaluation (added 2026-09-24, overmind with the owner)
+
+The framework measures itself with files and one command, `agents/bin/eval` (stdlib Python). Nothing
+here is a gate on a merge except the gate suite in pre-commit; the rest is evidence for the overlord's
+reading of a report and for the overmind's review.
+
+| What | Command | When | Output |
+|---|---|---|---|
+| **Gate regression** — every real block and every false positive ever recorded, run through the live `guard-bash.sh` | `eval gates` | pre-commit whenever `agents/hooks/` or the cases change; any time | pass/fail per case (`agents/eval/gates/cases.txt`) |
+| **Report score** — shape, attestations that *exercise* vs only *inspect*, verify-with commands that would write, reviews implied by the change vs obtained, ask count, secret-shaped strings, run metadata, verifier result | `eval report <report.md>` | overlord, after verifying a report (save the verifier's table as `evals/reports/<stem>.verify.md` first) | `agents/state/evals/reports/<stem>.json` + flags |
+| **Golden defects** — frozen inputs from real misses replayed through the persona that should have caught them, at its own model row | `eval golden [--case id] [--persona p]` | overmind review; after any persona edit that claims to fix a miss | `agents/state/evals/golden/<ts>.json`, catch/miss with evidence |
+| **Scorecard** — drift by kind per week, gate-suite false positives, dispatch rate and days since the last report, cost per initiative, ask queue age, reports scored, golden catch rate over time | `eval rollup` | overmind review step 2 | `agents/state/evals/SCORECARD.md` |
+| **Cost ledger** — one row per dispatch on exit (turns, USD as the CLI reports it, duration, exit subtype), written by `dispatch` itself | — | every dispatch | `agents/state/costs.tsv` (committed; the file step 4's circuit breaker reads) |
+
+Rules: a real miss becomes a golden case **before** the persona is edited, and a persona edit that
+does not move the catch rate is prose, not a fix. A hook false positive or negative becomes a gate
+case in the same commit as the hook change. Eval runs never write drift lines (`AGENT_EVAL=1`).
+Estate-specific knobs (section names, implied-review triggers, ask threshold) live in
+`agents/eval/config.json`; `EVAL_REPO=<path>` scores reports in the same shape in another repo.

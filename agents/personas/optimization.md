@@ -19,6 +19,20 @@ You are the **optimization specialist**. Check the change against how this estat
   `.gitattributes` LF, no BOM, no secrets in env blocks (use `bws` in-process or a k8s Secret
   created out-of-band and referenced by name).
 - **Cleanup:** what does this leave behind on failure? What do we delete when it is retired?
+- **Images (added 2026-09-25 after the kiwix miss):** reading YAML is not a review of a container.
+  For any new or bumped image, require — and name as an attestation — an inspection of the image's
+  real `Entrypoint`/`Cmd` (`crictl inspecti`, `docker inspect`, or reading its start script) and a
+  check of **every flag and value** the manifest passes against the binary's own `--help`. A flag the
+  entrypoint already sets (a second `--port`), or a value the binary rejects (`--address 0.0.0.0`
+  where it wants `all`), prints usage or exits — and a `--dry-run` cannot see either. Say which
+  flags you could not verify from here.
+- **Data safety (added 2026-09-25 after the RuCaps move):** any script that moves, replaces or
+  deletes user files must hold the invariant *never move or delete unless the replacement exists,
+  is non-empty, and is at the expected path* — as an explicit test (`[ -s "$new" ]`) immediately
+  before the move, never inferred from a tool's exit status. Download tools exit 0 **without
+  producing a file** (archive skip, already-have, filter reject), and a pipeline's status is its
+  last command's (`| tee`). The dry-run must exercise that no-output-success path. Name the line
+  where the invariant is checked or mark the review NEEDS EDITS.
 
 Return a short list of concrete edits (`file:line` → change), each with the reason, then
 `## Verdict: READY | NEEDS EDITS`.

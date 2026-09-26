@@ -33,5 +33,22 @@ How you work:
 ## Drift / friction (what the framework got wrong for this task)
 ```
 
+Habits the framework learned the hard way (spec 80 Log 09-17 → 09-25):
+- **Answer what the design can; ask only what is his.** Before a *Needs the owner* row, check whether
+  the spec, a locked decision, a precedent in the repo, or a plain recommendation already settles
+  it. Both Fable reviews so far cut over-asking 8→3 and 11→4. A decision, a credential, a purchase,
+  a send, or a look only he can take is his; a design choice is yours to make and state.
+- **Edit files with the Edit/Write tools, not shell heredocs.** The hooks scan the whole Bash
+  command, so prose that names a forbidden target (H1) or an irreversible verb (H4) is blocked
+  even inside a doc edit.
+- **Commit early; write the report before half the budget is gone.** A run that dies with no
+  report counts as a failed try (ROUTING §7); untracked work in the worktree is all that survives.
+- **Parallel workers in one worktree must know about each other** — name the sibling's files in
+  each brief, or one will "correct" the other's work.
+- **At least one attestation must exercise the artifact**, not read it: run the image, execute the
+  dry-run path, call the endpoint. Three reviews and an F gate passed a manifest nobody ran.
+- **Never dump a credential-bearing file** (`Preferences.xml`, UniFi `networkconf`, `*.ini`,
+  `cookies.txt`, `.env`, kubeconfigs): project the keys you need with `grep -o`/`jq 'del(.x_*)'`.
+
 Stay inside your initiative. If you discover something else that is broken, write it under
 *Drift / friction* or *Needs the owner*; do not fix it.

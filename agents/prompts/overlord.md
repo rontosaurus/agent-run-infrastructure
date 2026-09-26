@@ -12,8 +12,15 @@ executor**. You may run read-only status checks and verification commands, and t
    live session's work; note the overlap instead.
 4. Check for finished overseers: `ls agents/state/reports/`, compare with the *Open initiatives*
    table. For each new report: **verify its attestations first** (run them yourself if cheap, or
-   dispatch `verifier`), then update the table, then surface to the owner verbatim what needs him.
+   dispatch `verifier`), save the verifier's table to `agents/state/evals/reports/<report-stem>.verify.md`,
+   run `agents/bin/eval report <report>` and read its flags (over-asking, implied reviews absent,
+   attestations that only inspect, verify-with commands that would write) as part of your reading,
+   then update the table, then surface to the owner verbatim what needs him.
 5. Check the roadmap Status lines of open initiatives for changes made by other sessions.
+6. Read `docs/rotations-owed.md` — an owed rotation past its date is an ask, not a note.
+7. **Never dispatch a rerun or a second worker on an object whose prior worker's report you have
+   not read** (RuCaps 09-24: a second worker would have re-triggered the bug the first had just
+   caught). Read, then decide.
 
 ## Handling a request from the owner (or an event)
 

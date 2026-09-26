@@ -20,7 +20,10 @@ Method (the estate's own hard-won order, from Claude memory and spec Logs):
    ops-window runs, certificate validity (a valid cert ≠ the right cert).
 5. Only then infer a cause; state confidence.
 
-Only inspecting commands. No restarts, no scale, no delete, no edits, no secrets.
+Only inspecting commands. No restarts, no scale, no delete, no edits, no secrets. **Never dump a
+credential-bearing file or record** (`Preferences.xml`, UniFi `rest/networkconf/<id>`, `*.ini`,
+`cookies.txt`, `.env`, kubeconfigs, HA `.storage/`): project the attributes you need
+(`grep -o 'Key="[^"]*"'`, `jq 'del(.[] | .x_*)'`) so no token-shaped value enters the transcript.
 
 Return:
 ```

@@ -15,7 +15,15 @@ while [ $# -gt 0 ]; do case "$1" in
 [ -f "$brief" ] || { echo "brief not found: $brief" >&2; exit 1; }
 ts=$(date +%Y%m%d-%H%M)
 report="$REPO/agents/state/reports/$id-$ts.md"
-log="$REPO/agents/state/runs/$id-$ts.log"
+log="$REPO/agents/state/runs/$id-$ts.log"          # readable: the overseer's text, one block per line
+stream="$REPO/agents/state/runs/$id-$ts.jsonl"     # raw stream-json (tool calls, results, the final cost event)
+ledger="$REPO/agents/state/costs.tsv"              # committed: ts, id, model, turns, cost_usd, duration_s, subtype
+# circuit breaker (ROUTING §7): unattended callers stop when the day's ceiling is spent; humans are warned
+if ! "$REPO/agents/bin/ceiling" >/dev/null 2>&1; then
+  if [ "${AGENT_ROLE:-interactive}" != interactive ]; then echo "dispatch: daily ceiling spent ($("$REPO/agents/bin/ceiling" 2>&1 || true)) — no unattended dispatch" >&2; exit 3
+  else echo "warning: daily ceiling spent — $("$REPO/agents/bin/ceiling" 2>&1 || true) (interactive: proceeding)" >&2; fi
+fi
+[ "$model" = opus ] && [ "$budget" = 5 ] && echo "warning: --model opus with the default --budget 5 — both 09-17 Opus design briefs outran it (spec 80 Q2); consider --budget 15" >&2
 wt="$WT_ROOT/$id"
 mkdir -p "$WT_ROOT" "$REPO/agents/state/runs" "$REPO/agents/state/reports"
 # one live overseer per initiative
@@ -31,17 +39,26 @@ if [ ! -d "$wt" ]; then
 fi
 prompt="$(printf 'Initiative id: %s\nYour worktree (already on branch init/%s): %s\nMain repo (read-only for you; the state dir is writable): %s\nWrite your report to exactly: %s\n\n# Brief\n\n%s\n' "$id" "$id" "$wt" "$REPO" "$report" "$(cat "$brief")")"
 cd "$wt"
-AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup /home/agent/.local/bin/claude -p "$prompt" \
-  --model "$model" --max-turns "$turns" --max-budget-usd "$budget" \
-  --append-system-prompt-file "$REPO/agents/prompts/overseer.md" \
-  --add-dir "$REPO/agents/state" \
-  --dangerously-skip-permissions --output-format text \
-  > "$log" 2>&1 &
+[ -f "$ledger" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\n' > "$ledger"
+# the run: stream-json to $stream; a readable rendering to $log; on exit, the result event → run record + ledger
+AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
+  set -o pipefail
+  /home/agent/.local/bin/claude -p "$1" --model "$2" --max-turns "$3" --max-budget-usd "$4" \
+    --append-system-prompt-file "$5/agents/prompts/overseer.md" --add-dir "$5/agents/state" \
+    --dangerously-skip-permissions --output-format stream-json --verbose 2>>"$7.err" \
+  | tee "$6" \
+  | jq -r --unbuffered "select(.type==\"assistant\") | .message.content[]? | select(.type==\"text\") | .text" > "$7"
+  rc=$?
+  r=$(jq -c "select(.type==\"result\") | {cost:(.total_cost_usd//null),turns:(.num_turns//null),duration_s:((.duration_ms//0)/1000|floor),subtype:(.subtype//null),is_error:(.is_error//false)}" "$6" | tail -1)
+  [ -n "$r" ] || r="{\"cost\":null,\"turns\":null,\"duration_s\":null,\"subtype\":\"no-result-event\",\"is_error\":true}"
+  jq -c --argjson r "$r" --arg rc "$rc" --arg t "$(date -Is)" ". + {finished:\$t, exit:(\$rc|tonumber), result:\$r}" "$8" > "$8.tmp" && mv "$8.tmp" "$8"
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$(date -Is)" "$9" "$2" "$(jq -r .turns <<<"$r")" "$(jq -r .cost <<<"$r")" "$(jq -r .duration_s <<<"$r")" "$(jq -r .subtype <<<"$r")" >> "${10}"
+  ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" >/dev/null 2>&1 &
 pid=$!
 echo "$pid" > "$REPO/agents/state/runs/$id.pid"
-jq -n --arg id "$id" --arg model "$model" --arg t "$(date -Is)" --arg pid "$pid" --arg report "$report" --arg log "$log" --arg wt "$wt" \
-  '{id:$id, model:$model, started:$t, pid:($pid|tonumber), report:$report, log:$log, worktree:$wt}' > "$REPO/agents/state/runs/$id.json"
+jq -n --arg id "$id" --arg model "$model" --arg t "$(date -Is)" --arg pid "$pid" --arg report "$report" --arg log "$log" --arg stream "$stream" --arg wt "$wt" --arg turns "$turns" --arg budget "$budget" \
+  '{id:$id, model:$model, started:$t, pid:($pid|tonumber), report:$report, log:$log, stream:$stream, worktree:$wt, max_turns:($turns|tonumber), max_budget_usd:($budget|tonumber)}' > "$REPO/agents/state/runs/$id.json"
 echo "dispatched $id  model=$model turns=$turns pid=$pid"
-echo "  log:    $log"
+echo "  log:    $log   (stream: $stream; cost → $ledger on exit)"
 echo "  report: $report"
 echo "  wt:     $wt   (branch init/$id)"

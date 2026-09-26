@@ -11,7 +11,8 @@ init="${AGENT_INITIATIVE:--}"
 
 block() { # $1 gate, $2 reason
   printf 'BLOCKED by gate %s: %s\n' "$1" "$2" >&2
-  [ -x "$DRIFT" ] && "$DRIFT" "hook-block:$1" "$init" "$role: $(printf '%s' "$cmd" | head -c 160 | tr '\n' ' ')" >/dev/null 2>&1
+  [ "${AGENT_EVAL:-0}" = 1 ] && exit 2   # eval runs (agents/bin/eval) never write drift lines
+  [ -x "$DRIFT" ] && "$DRIFT" "hook-block:$1" "$init" "$role: [$(printf '%s' "$2" | head -c 90 | tr '\n' ' ')] $(printf '%s' "$cmd" | head -c 160 | tr '\n' ' ')" >/dev/null 2>&1
   exit 2
 }
 
@@ -43,7 +44,7 @@ if [ "$role" != "interactive" ]; then
   printf '%s' "$cmd" | grep -Eq 'git +(merge|rebase)\b.*\bmain\b|git +(switch|checkout) +main\b' && a2="touching main (work stays on init/<id>)"
   printf '%s' "$cmd" | grep -Eq '\b(reboot|shutdown|poweroff|halt)\b|systemctl +(stop|disable|restart|mask) +k3s' && a2="host reboot / k3s stop"
   printf '%s' "$cmd" | grep -Eq 'kubectl +apply\b.*k8s/(tls|tunnel-agent|pocket-id)\b' && a2="apply under k8s/tls|tunnel-agent|pocket-id (edge/identity)"
-  printf '%s' "$cmd" | grep -Eq '(api\.cloudflare\.com|porkbun\.com|api\.ui\.com|unifi)' && printf '%s' "$cmd" | grep -Eq -- '-X *(POST|PUT|PATCH|DELETE)|--data|-d ' && a2="write call to a DNS/tunnel/network provider API"
+  printf '%s' "$cmd" | grep -Eq '(api\.cloudflare\.com|porkbun\.com|api\.ui\.com|unifi|/api/firewall/|192\.0\.2\.1[:/]|192\.0\.2\.1$)' && printf '%s' "$cmd" | grep -Eq -- '-X *(POST|PUT|PATCH|DELETE)|--data|-d ' && a2="write call to a DNS/tunnel/network provider API"
   printf '%s' "$cmd" | grep -Eq '\b(mdadm|parted|mkfs(\.[a-z0-9]+)?|wipefs|sgdisk|fdisk|lvremove|vgremove|pvremove)\b' && a2="storage layout tool"
   printf '%s' "$cmd" | grep -Eq 'notify[./]mobile_app_' && a2="a phone push (unattended runs use persistent_notification.create and the Ask the owner queue)"
   printf '%s' "$cmd" | grep -Eq 'ha\.infra.example|8123' && printf '%s' "$cmd" | grep -Eq 'services/notify|/api/services/[a-z_]+/(send|delete|remove)' && a2="HA send/delete service call"

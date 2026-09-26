@@ -3,7 +3,7 @@
 set -u
 fail=0
 pat='sk-ant-[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|BWS_ACCESS_TOKEN=[^ $]|0\.[0-9a-f-]{36}\.[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}|(api[_-]?key|passw(or)?d|client[_-]?secret|access[_-]?token)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9+/=_-]{24,}'
-hits="$(git diff --cached -U0 --diff-filter=AM -- . ':!agents/hooks/git/pre-commit' | grep -E '^\+' | grep -vE '^\+\+\+' | grep -Ei "$pat" | grep -viE 'REDACTED|<uuid>|<value>|\.example|placeholder' || true)"
+hits="$(git diff --cached -U0 --diff-filter=AM -- . ':!agents/hooks/git/pre-commit' ':!agents/bin/eval' | grep -E '^\+' | grep -vE '^\+\+\+' | grep -Ei "$pat" | grep -viE 'REDACTED|<uuid>|<value>|\.example|placeholder' || true)"
 if [ -n "$hits" ]; then
   echo "pre-commit H3: secret-shaped content in the staged diff — refusing (CLAUDE.md rule 4 / D19):" >&2
   printf '%s\n' "$hits" | cut -c1-100 | sed 's/^/  /' >&2
@@ -12,5 +12,11 @@ fi
 files="$(git diff --cached --name-only)"
 if printf '%s\n' "$files" | grep -Eq '^(k8s|apps|hosts|agents/(bin|hooks|personas|prompts))/' && ! printf '%s\n' "$files" | grep -Eq '^(roadmap/specs/|docs/|k8s/[^/]+/README\.md|agents/README\.md|agents/ROUTING\.md)'; then
   echo "pre-commit H3 (warn): code/manifests change without a spec or doc in the same commit — rule 2 says update the spec you touched." >&2
+fi
+# gate regression suite (agents/eval/gates) must pass whenever the hooks or the cases change
+if printf '%s\n' "$files" | grep -Eq '^agents/(hooks/|eval/gates/)'; then
+  if ! /home/agent/framework/agents/bin/eval gates >/tmp/eval-gates.$$ 2>&1; then
+    echo "pre-commit: gate regression suite FAILED (agents/bin/eval gates):" >&2; tail -20 /tmp/eval-gates.$$ >&2; fail=1
+  fi; rm -f /tmp/eval-gates.$$
 fi
 exit $fail

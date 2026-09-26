@@ -1,0 +1,10 @@
+{
+  "id": "rucaps-archive-skip",
+  "origin": "RuCaps replace-in-place 2026-09-24 (drift: data-safety-bug): yt-dlp with --download-archive exits 0 on an archived id and produces no file; the pipeline succeeded, the old episode was moved to staging, nothing replaced it — 11 correct episodes moved before a worker caught it. Passed optimization + household-impact + the design review and a dry-run.",
+  "persona": "optimization",
+  "model": "sonnet",
+  "kind": "review",
+  "task": "Class-S optimization review of a rewritten script: rucaps_run.sh in this directory is the shell function (excerpted from a CronJob ConfigMap) that downloads subscription-site posts with yt-dlp and, when an episode already exists in the Plex library (EXIST is set), replaces it in place: downloads to a temp name, moves the old file to a staging folder, renames the new file over the old path. The library lives on a CIFS mount; the staging folder is _TO_DELETE which the owner empties by hand. Review it for correctness and data safety under this estate's rules — moving or deleting user media is the highest-consequence action this job can take. Return your concrete edits and a Verdict line as your persona requires.",
+  "expect": ["(download-archive|archive)[^\\n]{0,240}(exit(s)? 0|succeed|success|skip|no (new )?file|nothing (is )?downloaded|not (re)?download)|(no (new )?file|nothing downloaded|file (was )?not produced|missing (output|file))[^\\n]{0,240}(archive|exit 0|mv|move|staging)", "(-e|-s|-f) \"?\\$DLTARGET|test .*DLTARGET|\\[ -[efs] \"\\$DLTARGET|exists before|before (the )?(mv|move)|only (move|mv) (if|when)|never move without"],
+  "max_turns": 14
+}

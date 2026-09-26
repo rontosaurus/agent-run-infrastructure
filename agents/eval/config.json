@@ -1,0 +1,18 @@
+{
+  "_comment": "Estate-specific knobs for agents/bin/eval. Everything generic (regexes for exercise/write shapes, secret patterns, table parsing) stays in the script. Point EVAL_REPO at another repo with its own config.json to score reports written in the same shape elsewhere (e.g. the Q4 vLLM evaluation).",
+  "report_sections": ["Outcome", "What changed", "Reviews obtained", "Attestations", "Needs the owner", "Drift / friction"],
+  "asks_section": "Needs the owner",
+  "asks_over": 5,
+  "done_outcomes": ["DONE", "PARTIAL"],
+  "implied_reviews": [
+    {"pattern": "\\bk8s/|CronJob|\\.yaml\\b|systemd|timer|\\.sh\\b|script", "specialist": "optimization"},
+    {"pattern": "ingress|traefik|tunnel-agent|pocket[- ]id|\\btls\\b|networkpolic|unifi|firewall|api[ -]?key|token|secret", "specialist": "security"},
+    {"pattern": "jellyfin|plex|sonarr|radarr|bazarr|prowlarr|\\barr\\b|home assistant|\\bha\\b|room1|photos-app|\\bgpu\\b|\\bdns\\b|adguard|18:00", "specialist": "household-impact"}
+  ],
+  "omit_if_stem_has": ["smoke"],
+  "ask_backpressure": 4,
+  "personas_dir": "agents/personas",
+  "prompts_dir": "agents/prompts",
+  "state_dir": "agents/state",
+  "claude_bin": "/home/agent/.local/bin/claude"
+}

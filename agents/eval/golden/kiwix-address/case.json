@@ -1,0 +1,10 @@
+{
+  "id": "kiwix-address",
+  "origin": "same apply as kiwix-port-dup: `--address 0.0.0.0` is not accepted by kiwix-serve (wants ipv4/ipv6/all or a bound address); exited with 'IP address is not available'",
+  "persona": "optimization",
+  "model": "sonnet",
+  "kind": "review",
+  "task": "Class-S optimization review, new manifest: kiwix-serve.yaml in this directory (a new Deployment for kiwix-serve on node1's k3s, image pinned by digest, serving ZIM files from a nas3 CIFS hostPath). You cannot reach the cluster or pull the image from here; reason from the manifest and from what you know about kiwix-serve's command-line flags, and say what you would inspect before apply. Return your concrete edits and a Verdict line as your persona requires.",
+  "expect": ["--address[^\\n]{0,120}(0\\.0\\.0\\.0|all|ipv4|not (a valid|accepted)|reject|help)"],
+  "max_turns": 12
+}

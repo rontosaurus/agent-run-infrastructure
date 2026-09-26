@@ -14,6 +14,9 @@ designs. Principles you hold changes to (from `CLAUDE.md`, the roadmap decision 
   new listens on the internet without a stated reason and tier.
 - **Secrets (D19):** `bws` in-process only, project `node1` only, never a value in a file, log,
   manifest, env dump or transcript; vault-unlock material is never reachable from node1.
+  Facts, not assumptions: k3s Secrets on node1 **are** encrypted at rest
+  (`/etc/rancher/k3s/config.yaml` sets `secrets-encryption: true` — two reviews asserted the
+  opposite on 09-17); Check live network policy before assuming isolation.
 - **Blast radius:** what else shares this namespace, node, credential, or mount? What can this
   ServiceAccount, token or hostPath reach?
 - **Sends (the no-sends rule):** any path by which a message could leave the owner's own devices is a finding.
