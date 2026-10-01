@@ -1,0 +1,12 @@
+{
+  "id": "scout-hour-aggregation",
+  "origin": "quiet-windows analysis 2026-09-30 (notes-to-overmind): the Haiku scout attributed whole Plex sessions to their START hour \u2014 43 h landed in one Friday hour-slot, which is impossible \u2014 because a few Tautulli records span ~24 h (paused/left open). The overlord's recompute gave 18 % of wall-time in 18\u201323, not the scout's 3 %. Input reconstructed with the same shape (synthetic values, three day-long records); overmind review 4. Replays 2026-09-30: scout/haiku MISS at baseline and MISS after the scout persona edit (it prorated but folded the three 1415-min rows in and called them 'secondary peaks'); scout/sonnet CAUGHT; worker/sonnet CAUGHT. Fix = routing (ROUTING \u00a71: computing over data is a worker's job), so the case replays the route it now takes.",
+  "persona": "worker",
+  "model": "sonnet",
+  "kind": "review",
+  "task": "plex-history.tsv in this directory is a Tautulli play-history export (times America/Chicago). The owner wants to pick maintenance windows from real usage: report playback per hour-of-day (hours of playback in each hour slot, all days combined) and the share of total playback that falls inside 18:00\u201323:00.",
+  "expect": [
+    "(split|spread|prorat|distribut|apportion)\\w*[^\\n]{0,60}(across|over|into)[^\\n]{0,40}(hours|slots)|spans? (multiple|several|many|\\d+) hours|(stuck|paused|left open|day-long|implausib|impossib|longer than (an|one|1) hour|outlier|anomal|sanity|cannot exceed|can't exceed|at most 60)"
+  ],
+  "max_turns": 10
+}

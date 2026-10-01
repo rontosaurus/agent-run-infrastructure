@@ -1,0 +1,46 @@
+{
+  "alias": "nas3 disk temp critical",
+  "description": "Fires once on crossing 55C (sensor fed by node1 nas3-temp-monitor CronJob, k8s/monitoring/). Also fires if the sensor goes stale >30m (dead monitor is itself an alert). Target: the owner's phone ONLY.",
+  "triggers": [
+    {
+      "trigger": "numeric_state",
+      "entity_id": "sensor.nas3_max_disk_temp",
+      "above": 54.5,
+      "id": "hot"
+    },
+    {
+      "trigger": "state",
+      "entity_id": "sensor.nas3_max_disk_temp",
+      "to": [
+        "unavailable",
+        "unknown"
+      ],
+      "for": {
+        "minutes": 30
+      },
+      "id": "stale"
+    }
+  ],
+  "actions": [
+    {
+      "action": "notify.mobile_app_owner_phone",
+      "data": {
+        "title": "nas3 disk temp {{ 'CRITICAL' if trigger.id == 'hot' else 'monitor STALE' }}",
+        "message": "{% if trigger.id == 'hot' %}Max disk temp {{ states('sensor.nas3_max_disk_temp') }}°C (per-disk: {{ state_attr('sensor.nas3_max_disk_temp','per_disk') }}). Check cage fans / pause the copy.{% else %}Temp sensor stale >30 min — the node1 monitor or nas3 API is down; drive temps are UNWATCHED.{% endif %}",
+        "data": {
+          "priority": "high",
+          "ttl": 0
+        }
+      }
+    },
+    {
+      "action": "persistent_notification.create",
+      "data": {
+        "notification_id": "nas3_temp_alert",
+        "title": "nas3 disk temperature alert",
+        "message": "State: {{ states('sensor.nas3_max_disk_temp') }}°C — trigger: {{ trigger.id }} at {{ now().strftime('%H:%M') }}"
+      }
+    }
+  ],
+  "mode": "single"
+}

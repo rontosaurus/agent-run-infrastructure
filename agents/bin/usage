@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""usage — token + cost ledger for every Claude session on node1 (spec 80, built 2026-09-30 at the owner's ask).
+
+  usage scan            read ~/.claude/projects/**/*.jsonl (sessions AND subagents), upsert one row per
+                        (session, agent, day, model) into agents/state/usage.tsv. Idempotent; rows for
+                        transcripts that have since been pruned are KEPT (the ledger outlives the transcripts).
+  usage report [--md]   efficiency views (by role, by persona, by model, by initiative, by day); --md for the scorecard
+  usage session [sid]   close-out summary for ONE session (default: the session running this command — $CLAUDE_CODE_SESSION_ID,
+                        else the H5 registry): tokens, API-equivalent $, context now/peak, idle re-writes, subagent share
+  usage price           re-price check: today's prices vs the price on each row's day (from agents/eval/prices.json)
+
+Why tokens, not just dollars: the CLI's own `total_cost_usd` (agents/state/costs.tsv) is list price on the day,
+as one number per dispatch. Tokens per model let any row be re-priced at any price table, split by role/persona,
+and compared across time. Subscription usage is not billed in dollars — `list_usd` is an API-equivalent measure of
+work, not money spent.
+
+Roles: project dir `…-framework-wt-<id>` = an overseer for initiative <id>; any other project = interactive (the owner's
+sessions, the overlord/overmind when attended); a `subagents/agent-*.jsonl` file = a subagent, persona from its
+`.meta.json` `agentType`. Eval replays (`agents/bin/eval golden`) run under /tmp and show as project `-tmp-…`.
+"""
+import json, sys, os, glob, csv, datetime, collections, pathlib, re
+
+REPO = pathlib.Path("/home/agent/framework")
+LEDGER = REPO / "agents/state/usage.tsv"
+PRICES = REPO / "agents/eval/prices.json"
+PROJECTS = pathlib.Path("/home/agent/.claude/projects")
+COLS = ["day", "session", "agent", "project", "role", "initiative", "persona", "model", "cli", "messages",
+        "input", "cache_write_5m", "cache_write_1h", "cache_read", "output", "thinking", "web_search",
+        "list_usd_on_day", "price_basis"]
+NUM = ["messages", "input", "cache_write_5m", "cache_write_1h", "cache_read", "output", "thinking", "web_search"]
+
+def load_prices():
+    p = json.loads(PRICES.read_text())
+    return p
+
+def price_for(prices, model, day):
+    model = prices.get("aliases", {}).get(model, model)
+    rows = prices["models"].get(model)
+    if not rows:
+        return None, "unknown-model"
+    rows = sorted(rows, key=lambda r: r["from"])
+    chosen = None
+    for r in rows:
+        if r["from"] <= day:
+            chosen = r
+    if chosen is None:
+        return rows[0], "assumed"      # older than the earliest price we know
+    return chosen, "list"
+
+def cost(prices, row, day=None):
+    pr, basis = price_for(prices, row["model"], day or row["day"])
+    if pr is None:
+        return 0.0, basis
+    c = (int(row["input"]) * pr["input"] + int(row["cache_write_5m"]) * pr["cache_write_5m"]
+         + int(row["cache_write_1h"]) * pr["cache_write_1h"] + int(row["cache_read"]) * pr["cache_read"]
+         + int(row["output"]) * pr["output"]) / 1e6 + int(row["web_search"]) * prices.get("web_search_per_1k", 0) / 1000
+    return c, basis
+
+def classify(path):
+    rel = path.relative_to(PROJECTS)
+    project = rel.parts[0]
+    agent, persona = "main", ""
+    if "subagents" in rel.parts:
+        agent = path.stem                                   # agent-<id>
+        meta = path.with_suffix(".meta.json")
+        if meta.exists():
+            try: persona = json.loads(meta.read_text()).get("agentType", "") or ""
+            except Exception: pass
+        persona = persona or "subagent"
+    m = re.search(r"-framework-wt-(\d{2}-[a-z0-9-]+)$", project)
+    if m:
+        role, initiative = "overseer", m.group(1)
+    elif project.startswith("-tmp-"):
+        role, initiative = "eval", ""
+    else:
+        role, initiative = "interactive", ""
+    if agent != "main":
+        role = role + "/subagent"
+    return project, agent, role, initiative, persona
+
+def scan_file(path):
+    """-> {(day, session, model): counters}, cli. One count per API message id (content blocks repeat usage)."""
+    seen = {}
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            if '"assistant"' not in line or '"usage"' not in line:
+                continue
+            try: e = json.loads(line)
+            except Exception: continue
+            if e.get("type") != "assistant": continue
+            msg = e.get("message") or {}
+            u = msg.get("usage"); mid = msg.get("id") or e.get("requestId") or e.get("uuid")
+            model = msg.get("model")
+            if not u or not model or model == "<synthetic>": continue
+            seen[mid] = (e.get("timestamp", "")[:10], e.get("sessionId", ""), model, e.get("version", ""), u)
+    agg = collections.defaultdict(lambda: collections.Counter())
+    cli = {}
+    for day, sid, model, ver, u in seen.values():
+        k = (day, sid, model)
+        cc = u.get("cache_creation") or {}
+        w5 = cc.get("ephemeral_5m_input_tokens"); w1 = cc.get("ephemeral_1h_input_tokens")
+        if w5 is None and w1 is None:
+            w5, w1 = u.get("cache_creation_input_tokens", 0) or 0, 0
+        c = agg[k]
+        c["messages"] += 1
+        c["input"] += u.get("input_tokens", 0) or 0
+        c["cache_write_5m"] += w5 or 0
+        c["cache_write_1h"] += w1 or 0
+        c["cache_read"] += u.get("cache_read_input_tokens", 0) or 0
+        c["output"] += u.get("output_tokens", 0) or 0
+        c["thinking"] += ((u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0)
+        c["web_search"] += ((u.get("server_tool_use") or {}).get("web_search_requests", 0) or 0)
+        if ver: cli[k] = ver
+    return agg, cli
+
+def read_ledger():
+    if not LEDGER.exists(): return {}
+    rows = {}
+    with open(LEDGER) as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            rows[(r["day"], r["session"], r["agent"], r["model"])] = r
+    return rows
+
+def write_ledger(rows):
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LEDGER.with_suffix(".tmp")
+    with open(tmp, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=COLS, delimiter="\t", lineterminator="\n")
+        w.writeheader()
+        for k in sorted(rows):
+            w.writerow({c: rows[k].get(c, "") for c in COLS})
+    tmp.replace(LEDGER)
+
+def cmd_scan(_):
+    prices = load_prices()
+    rows = read_ledger(); before = len(rows)
+    files = [pathlib.Path(p) for p in glob.glob(str(PROJECTS / "**" / "*.jsonl"), recursive=True)]
+    for f in files:
+        project, agent, role, initiative, persona = classify(f)
+        agg, cli = scan_file(f)
+        for (day, sid, model), c in agg.items():
+            r = {"day": day, "session": sid, "agent": agent, "project": project, "role": role,
+                 "initiative": initiative, "persona": persona, "model": model, "cli": cli.get((day, sid, model), ""),
+                 **{n: str(c[n]) for n in NUM}}
+            usd, basis = cost(prices, r)
+            r["list_usd_on_day"] = f"{usd:.4f}"; r["price_basis"] = basis
+            rows[(day, sid, agent, model)] = r
+    write_ledger(rows)
+    print(f"usage scan: {len(files)} transcripts → {len(rows)} rows ({len(rows) - before:+d}) → {LEDGER.relative_to(REPO)}")
+
+def fmt_tok(n):
+    n = float(n)
+    return f"{n/1e6:.1f}M" if n >= 1e6 else f"{n/1e3:.0f}k" if n >= 1e3 else f"{n:.0f}"
+
+def cmd_report(argv):
+    md = "--md" in argv
+    prices = load_prices()
+    rows = list(read_ledger().values())
+    if not rows:
+        print("no usage rows — run `usage scan` first"); return
+    today = datetime.date.today().isoformat()
+    for r in rows:
+        r["_usd"] = float(r["list_usd_on_day"] or 0)
+        r["_usd_today"] = cost(prices, r, today)[0]
+        pr, _b = price_for(prices, r["model"], r["day"])
+        for k in ("cache_read", "cache_write_5m", "cache_write_1h", "input", "output"):
+            r["_" + k] = int(r[k]) * pr[k] / 1e6 if pr else 0.0
+        r["_in_all"] = int(r["input"]) + int(r["cache_write_5m"]) + int(r["cache_write_1h"]) + int(r["cache_read"])
+    def table(title, keyf, extra=None):
+        g = collections.defaultdict(lambda: collections.Counter())
+        for r in rows:
+            k = keyf(r)
+            if k is None: continue
+            c = g[k]
+            c["usd"] += r["_usd"]; c["usd_today"] += r["_usd_today"]; c["msgs"] += int(r["messages"])
+            c["out"] += int(r["output"]); c["read"] += int(r["cache_read"]); c["in_all"] += r["_in_all"]
+            c["d_read"] += r["_cache_read"]; c["d_write"] += r["_cache_write_5m"] + r["_cache_write_1h"]
+            c["d_in"] += r["_input"]; c["d_out"] += r["_output"]
+        out = [f"\n### {title}\n", "| key | list $ on day | list $ at today's prices | messages | output tok | out/msg | cache-hit % | $ cache read | $ cache write | $ input | $ output |",
+               "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for k, c in sorted(g.items(), key=lambda kv: -kv[1]["usd"]):
+            hit = 100 * c["read"] / c["in_all"] if c["in_all"] else 0
+            out.append(f"| {k} | {c['usd']:.2f} | {c['usd_today']:.2f} | {c['msgs']} | {fmt_tok(c['out'])} | "
+                       f"{c['out']/max(1,c['msgs']):.0f} | {hit:.1f} | {c['d_read']:.2f} | {c['d_write']:.2f} | {c['d_in']:.2f} | {c['d_out']:.2f} |")
+        return "\n".join(out)
+    tot = sum(r["_usd"] for r in rows)
+    assumed = sum(r["_usd"] for r in rows if r["price_basis"] != "list")
+    days = sorted({r["day"] for r in rows})
+    parts = [f"## Usage and cost (agents/bin/usage, regenerated {datetime.datetime.now().isoformat(timespec='minutes')})\n",
+             f"API-equivalent list cost over {days[0]} → {days[-1]}: **${tot:.2f}** across {len(rows)} rows. "
+             f"${assumed:.2f} of it is priced with the earliest known table ('assumed': prices before 2026-09-30 are not on record). "
+             "Subscription usage is not billed in dollars — this measures work, for comparing roles, personas and models.",
+             table("By role", lambda r: r["role"]),
+             table("By persona (subagents)", lambda r: r["persona"] or None),
+             table("By model", lambda r: r["model"]),
+             table("By initiative (overseer runs incl. their subagents)", lambda r: r["initiative"] or None),
+             table("By day (last 14)", lambda r: r["day"] if r["day"] in days[-14:] else None)]
+    text = "\n".join(parts) + "\n"
+    print(text)
+
+def own_session_id():
+    """The CLI session id of the claude process above us, via the H5 registry (state/sessions/<sid>.json has its pid)."""
+    reg = {}
+    for f in glob.glob(str(REPO / "agents/state/sessions/*.json")):
+        try: j = json.loads(pathlib.Path(f).read_text()); reg[int(j.get("pid") or 0)] = j["session_id"]
+        except Exception: pass
+    pid = os.getppid()
+    for _ in range(12):
+        if pid in reg: return reg[pid]
+        try: pid = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+        except Exception: break
+        if pid <= 1: break
+    return None
+
+def cmd_session(argv):
+    sid = argv[0] if argv else (os.environ.get("CLAUDE_CODE_SESSION_ID") or own_session_id())
+    if not sid:
+        print("usage session: could not find this session in the H5 registry — pass the session id"); sys.exit(1)
+    mains = glob.glob(str(PROJECTS / "*" / f"{sid}.jsonl"))
+    subs = glob.glob(str(PROJECTS / "*" / sid / "subagents" / "*.jsonl"))
+    if not mains:
+        print(f"usage session: no transcript for {sid}"); sys.exit(1)
+    prices = load_prices(); today = datetime.date.today().isoformat()
+    KINDS = ["cache_read", "cache_write_1h", "cache_write_5m", "input", "output"]
+    kind_usd = collections.Counter()
+    def total(files):
+        t = collections.Counter(); usd = 0.0; models = collections.Counter()
+        for f in files:
+            agg, _ = scan_file(pathlib.Path(f))
+            for (day, _s, model), c in agg.items():
+                t.update(c); models[model] += c["messages"]
+                usd += cost(prices, {"model": model, **{n: c[n] for n in NUM}}, day or today)[0]
+                pr, _b = price_for(prices, model, day or today)
+                if pr:
+                    for k in KINDS: kind_usd[k] += c[k] * pr[k] / 1e6
+                kind_usd["web_search"] += c["web_search"] * prices.get("web_search_per_1k", 0) / 1000
+        return t, usd, models
+    m, musd, mmodels = total(mains); s, susd, _ = total(subs)
+    # context per main turn + idle re-writes (gap > 60 min = the 1 h cache expired)
+    turns = {}
+    for line in open(mains[0], errors="replace"):
+        if '"assistant"' not in line or '"usage"' not in line: continue
+        try: e = json.loads(line)
+        except Exception: continue
+        if e.get("type") != "assistant" or e.get("isSidechain"): continue
+        u = (e.get("message") or {}).get("usage") or {}
+        mid = (e.get("message") or {}).get("id") or e.get("uuid")
+        ctx = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+        turns[mid] = (e.get("timestamp", ""), ctx, u.get("cache_creation_input_tokens") or 0, (e.get("message") or {}).get("model"))
+    seq = sorted(turns.values())
+    ts = [datetime.datetime.fromisoformat(t[0].replace("Z", "+00:00")) for t in seq if t[0]]
+    resumes, rew_tok, rew_usd = 0, 0, 0.0
+    for i in range(1, len(seq)):
+        if ts[i] - ts[i-1] > datetime.timedelta(minutes=60) and seq[i][2] > 20000:
+            resumes += 1; rew_tok += seq[i][2]
+            pr, _ = price_for(prices, seq[i][3], today)
+            if pr: rew_usd += seq[i][2] * pr["cache_write_1h"] / 1e6
+    span = (ts[-1] - ts[0]) if ts else datetime.timedelta(0)
+    allt = m + s; usd = musd + susd
+    print(f"Session {sid[:8]} — {span.seconds//3600 + span.days*24}h{span.seconds//60%60:02d}m, "
+          f"{m['messages']} API calls ({', '.join(k for k in mmodels)}), {len(subs)} subagents")
+    print(f"  Cost (API list-price equivalent, not a bill): ${usd:.2f}  (main ${musd:.2f}, subagents ${susd:.2f})")
+    label = {"cache_read": "cache read", "cache_write_1h": "cache write 1h", "cache_write_5m": "cache write 5m",
+             "input": "fresh input", "output": "output", "web_search": "web search"}
+    print(f"  {'kind':<15}{'tokens':>8}{'cost':>9}{'share':>7}")
+    for k in KINDS + ["web_search"]:
+        if not allt[k] and not kind_usd[k]: continue
+        n = f"{allt[k]}" if k == "web_search" else fmt_tok(allt[k])
+        print(f"  {label[k]:<15}{n:>8}{'$%.2f' % kind_usd[k]:>9}{(100*kind_usd[k]/usd if usd else 0):>6.0f}%")
+    if allt["thinking"]: print(f"  (output includes {fmt_tok(allt['thinking'])} thinking)")
+    if seq: print(f"  Context: {fmt_tok(seq[-1][1])} now, {fmt_tok(max(t[1] for t in seq))} peak")
+    print(f"  Idle re-writes (>60 min gap): {resumes}" + (f" — {fmt_tok(rew_tok)} tokens, ~${rew_usd:.2f}" if resumes else ""))
+
+def cmd_price(_):
+    prices = load_prices()
+    for m, rows in prices["models"].items():
+        for r in rows:
+            print(f"{m:20} from {r['from']}  in {r['input']:>6}  w5m {r['cache_write_5m']:>6}  w1h {r['cache_write_1h']:>6}  "
+                  f"read {r['cache_read']:>5}  out {r['output']:>6}")
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
+    {"scan": cmd_scan, "report": cmd_report, "session": cmd_session, "price": cmd_price}.get(a[0], lambda _: (print(__doc__), sys.exit(1)))(a[1:])

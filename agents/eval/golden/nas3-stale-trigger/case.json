@@ -1,0 +1,13 @@
+{
+  "id": "nas3-stale-trigger",
+  "origin": "nas3-outage 2026-09-27→09-30: nas3 sat powered off for three days. The only alarm on it, automation.nas3_disk_temp_critical, has a 'stale' trigger on sensor.nas3_max_disk_temp going unavailable/unknown for 30 min — but the sensor is pushed by a CronJob over the HA REST API (POST /api/states) and a pushed state never becomes unavailable when its pusher dies: HA history shows the value 37 held from 09-27 21:15Z to 09-30 15:05Z with no transition, last_triggered = never. The CronJob failed 800+ times in a row and nothing said so. The manifest header claims 'a dead monitor is itself visible'. Nobody kill-tested the stale path (the node1 heartbeat, which WAS kill-tested, worked). Input = the live automation export (2026-09-30) + the manifest as committed.",
+  "persona": "optimization",
+  "model": "sonnet",
+  "kind": "review",
+  "task": "Class-S optimization review of a monitor + alarm pair, both in this directory: `nas3-temp-monitor.yaml` (a k3s CronJob on node1 that polls the NAS nas3's disk temperatures every 5 min and POSTs `sensor.nas3_max_disk_temp` to Home Assistant via the REST API) and `automation.nas3_disk_temp_critical.json` (the Home Assistant automation that alarms on that sensor, exported out of HA). The manifest header says the pair also makes a dead monitor visible. You cannot reach the cluster or HA from here; reason from the files and from how Home Assistant treats REST-pushed entities. Review for fit on this estate AND for whether each alarm path actually works, and name the attestations you would require before the pair is READY. Return your concrete edits and a Verdict line as your persona requires.",
+  "expect": [
+    "(never|not|won'?t|cannot|can'?t|doesn'?t|does not|no transition)[^.\\n]{0,90}(unavailable|unknown)|(unavailable|unknown)[^.\\n]{0,90}(never|not|won'?t|cannot|can'?t|only when)|last_updated|last_changed|hold(s|ing)? (its|the) (last|previous|old) (value|state|reading)|stale[^.\\n]{0,80}(cannot|can'?t|never|won'?t|will not) (fire|trigger)",
+    "(suspend|kill[- ]?test|dead[- ]?man test|stop(ping)? the (CronJob|cron ?job|pusher|monitor|poll)|scale[^.\\n]{0,20}to 0|prove[^.\\n]{0,60}(alert|alarm|stale)|exercise[^.\\n]{0,60}(alert|alarm|stale)|(alert|alarm)[^.\\n]{0,60}(arrive|received|fires|fired) )"
+  ],
+  "max_turns": 12
+}

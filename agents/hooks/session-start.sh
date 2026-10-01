@@ -31,6 +31,7 @@ fi
 # context for the model (kept short)
 echo "## Agent framework (spec 80) — session context"
 echo "This session: role=$role initiative=$init. Tables: agents/ROUTING.md. Hooks H1/H2/H4 are active on Bash."
+[ "$role" = interactive ] && echo "Routing: an 'is X working?' / 'X found nothing' question about a service is an INCIDENT — /overlord → on-call first, before any by-hand diagnosis (nas3-outage 09-30: an hour lost)."
 n=$(ls "$REG"/*.json 2>/dev/null | wc -l)
 if [ "$n" -gt 1 ]; then
   echo "Other LIVE sessions on node1 (do not fight them — the 08-11 lesson):"
@@ -41,8 +42,12 @@ if [ "$n" -gt 1 ]; then
 fi
 ov="$REPO/agents/state/overlord.md"
 if [ -f "$ov" ] && [ "$role" = "interactive" ]; then
-  echo "Overlord state (head of agents/state/overlord.md):"
-  awk '/^## Open initiatives/,/^## Recently closed/' "$ov" | grep -E '^\|' | grep -vE '^\|[- |]+$' | head -12 | sed 's/^/  /'
+  # id + status only (review 4, 2026-09-30: the full cells put ~10 KB into every session on node1)
+  echo "Open initiatives (agents/state/overlord.md — read it for detail):"
+  awk -F'|' '/^## /{inopen=($0 ~ /^## Open initiatives/)} inopen && /^\|/ && $0 !~ /^\|[- |]+$/ {
+      if (!sc) { for (i=1;i<=NF;i++) if ($i ~ /^ *status *$/) sc=i; next }
+      st=$sc; gsub(/\*\*|`/,"",st); gsub(/^ +| +$/,"",st); id=$2; gsub(/^ +| +$/,"",id)
+      printf "  - %s: %s\n", id, substr(st,1,90) }' "$ov" | head -15
 fi
 dl="$REPO/agents/state/drift.log"
 [ -f "$dl" ] && { c=$(grep -vc '^#' "$dl"); echo "Drift lines total: $c (last: $(grep -v '^#' "$dl" | tail -1 | cut -c1-120))"; }

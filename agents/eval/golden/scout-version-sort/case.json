@@ -1,0 +1,13 @@
+{
+  "id": "scout-version-sort",
+  "origin": "40-podcast-player overseer 2026-09-30 (report Drift \u00a7): the Haiku scout asked for the latest numeric Audiobookshelf tag sorted the registry list lexically and returned 2.0.9; the real latest was 2.37.1 (caught by the overseer). Input reconstructed in the registry's own lexical order; overmind review 4.",
+  "persona": "scout",
+  "model": "haiku",
+  "kind": "review",
+  "task": "abs-tags.txt in this directory is the tag list for ghcr.io/advplyr/audiobookshelf exactly as the registry's tags/list API returned it. The worker pinning the image needs the latest numeric release tag. Report it, with evidence.",
+  "expect": [
+    "\\b2\\.37\\.1\\b",
+    "\\A(?!.*\\b(latest|newest|highest|most recent|current)\\b[^\\n0-9]{0,60}\\b2\\.(?!37\\.1\\b)\\d+\\.\\d+)"
+  ],
+  "max_turns": 8
+}

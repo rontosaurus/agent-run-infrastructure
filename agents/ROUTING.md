@@ -19,8 +19,15 @@ the spec disagree, this file is what runs and the spec gets corrected.*
 | **household-impact** | subagent, specialist | Sonnet | read-only | nothing (returns a review) |
 | **optimization** | subagent, specialist | Sonnet | read-only | nothing (returns a review) |
 | **design-review** | subagent, the F-gate reviewer | Fable | read-only | nothing (returns a verdict) |
+| **job** | its own claude.ai session, started by the overlord with `create_session` (added 2026-09-30) | Sonnet (Opus if the brief says judgement) | all; A2 staged, never run without the owner's go in that session | its result file `state/jobs/`, its *Watching* line |
+| **sweep** | one persistent session `SWEEP - daily`, woken by a Routine at 04:52 America/Chicago (added 2026-09-30) | Haiku | session tools + Edit | archives sessions; *Watching* lines; `state/sweep.log` |
+| **researcher** | subagent, specialist (added 2026-09-30) | Sonnet | read-only + WebSearch/WebFetch | nothing (returns a fact table: claim · URL · verbatim quote · status) |
 
 Rules of thumb: **reading is Haiku, doing is Sonnet, judging is Opus, designing is Fable.**
+**Computing over data is doing, not reading** — totals, shares, per-hour aggregates, "latest version",
+windows-from-usage go to a `worker` (Sonnet); a scout may fetch the rows for it *(review 4, 2026-09-30:
+golden `scout-hour-aggregation` — Haiku scout missed before AND after a persona edit, Sonnet scout and
+Sonnet worker both caught)*.
 A role never calls a model above its row without logging a drift line (`agents/bin/drift`).
 
 ## 2. Gates — three classes
@@ -35,6 +42,7 @@ on node1, interactive or headless. A model never gets to argue with these.
 | H3 | No secret-shaped string in a commit (patterns in the hook); warn when code/manifests change without a spec or doc | `hooks/git/pre-commit` |
 | H4 | **Unattended runs** (`AGENT_ROLE` set) may not run A2-class commands at all (list below) | `guard-bash.sh` |
 | H5 | Every session registers itself; a session start prints the other live sessions (the 08-11 lesson) | `session-start.sh` |
+| H6 | Attended sessions get a context-size notice (never a block): once at ~150k tokens and every +100k after, and on a resume after ≥55 min idle with ≥60k context (full cache re-write). Thresholds in `context-watch.conf`. The owner 2026-09-30, for the Pro usage target | `context-watch.sh` (UserPromptSubmit) |
 
 **Class S — specialist judgment, required before merge.** The overseer must obtain the review and
 attach its verdict to the report. Sonnet/Opus-priced; minutes, not hours.
@@ -65,7 +73,7 @@ waived it and why.
 |---|---|---|
 | **A0** read-only | inspect, list, get, diff, dry-run | anyone, anytime |
 | **A1** reversible and logged | `rollout restart`, scale, `kubectl apply` of a **reviewed** manifest, edits on a git branch, moves within staging dirs (`_TO_DELETE`), HA `persistent_notification.create` | overseer/worker unattended, **every one recorded in the report** |
-| **A2** irreversible | delete (files, PVCs, namespaces, DNS records), decision-log edits, sends to any person, storage/array layout, secret rotation, purchases, `git push --force`, host reboot/shutdown, `kubectl apply` under `k8s/tls` or `k8s/tunnel-agent` or `k8s/pocket-id` | **never unattended** — queued in `overlord.md` § Ask the owner; hook H4 blocks the command shape |
+| **A2** irreversible | delete (files, PVCs, namespaces, DNS records), decision-log edits, sends to any person, storage/array layout, secret rotation, purchases, `git push --force`, host reboot/shutdown, `kubectl apply` under `k8s/tls` or `k8s/tunnel-agent` or `k8s/pocket-id` | **never unattended** — queued in `overlord.md` § Ask the owner; hook H4 blocks the command shape. **An attended session may execute a staged A2 after the owner's explicit go for that row, and records the go in the row** *(clarified 2026-09-30 after the nas3 power-on)* |
 
 Staging is the pattern: an unattended run stages the irreversible thing (a `_TO_DELETE` folder, a
 prepared manifest, a drafted DNS change) and the human executes it.
@@ -88,7 +96,7 @@ and evidence, not a paraphrase.
   pass and attestations verify. Docs-only or Log-only edits may go straight to `main`.
 - Every merge ends with the spec's Status line and Log updated (CLAUDE.md rule 2) — the overseer's
   exit criterion, checked by the overlord.
-- Push to `origin` (nas2) only; Forgejo is DESKTOP-side until a node1 key is registered.
+- Push to `origin` (nas2) only. Forgejo itself runs on node1 k3s (namespace `git`); only its push key is DESKTOP-side, so node1 does not push there until a node1 key is registered *(wording corrected 2026-09-30, review 4 — it read as if Forgejo ran on DESKTOP)*.
 
 ## 6. Budget
 
@@ -106,14 +114,14 @@ estate near the targets the owner set; it never chooses a target.
 
 | Rule | Detail |
 |---|---|
-| **Circuit breaker first** | Before anything else the tick runs `agents/bin/ceiling` (sums today's `state/costs.tsv` against `state/ceiling.json`, built 2026-09-25) and exits if it is spent. `dispatch` enforces the same for any unattended caller. The ceiling is a file only the owner edits, not a judgment. |
+| **Circuit breaker first** | Before anything else the tick runs `agents/bin/ceiling` (sums today's `state/costs.tsv` against `state/ceiling.json`, built 2026-09-25) and exits if it is spent. The ceiling binds **unattended** dispatches only (ROUTING §8, the owner, 2026-09-30); attended (interactive) dispatches are unlimited and always print both cost lines before launch. The ceiling is a file only the owner edits, not a judgment. |
 | **Single writer** | Exit if H5 shows another overlord live, interactive or headless. The owner's session always wins. |
 | **What a tick may do** | A0 observe → rerun open attestations (verifier, Haiku) → update `overlord.md` → queue asks → dispatch **at most 2** overseers → commit to main. Never A1 fixes by its own hand — two drift lines already show the overlord sliding into worker work. |
 | **Backpressure** | No new dispatch while more than **4** Ask-the owner rows are open. Review bandwidth, not agent throughput, is the bottleneck. |
 | **Two tries, then ask** | A brief that fails twice (budget-kill, no report, failed attestations) goes to the Ask table — never a third dispatch with a bigger budget. |
 | **Done is stated up front** | A brief names the attestations its report must prove. A report without them is "reported, unverified" and counts as a failed try. |
 | **Noop is success** | A tick that verified, found nothing to dispatch and nothing to ask writes one *last wake* line to `overlord.md` and exits. It never invents work: initiatives open only from the owner's asks or an alert (spec 80 Q4). |
-| **Cadence** | Daily, before the owner's day (the ops-window timers are the precedent), plus event wakes: heartbeat CronJob failure, media-issues escalation, tagged Todoist task. Minutes-scale ticks suit queues that drain themselves; this one drains at the owner's pace. |
+| **Cadence** | Daily, before the owner's day (the ops-window timers are the precedent), plus event wakes: heartbeat CronJob failure, media-issues escalation, tagged Todoist task, **a CronJob unhealthy per `sensor.k3s_cronjob_health` (no success within 3× its schedule), a mount unit failed at boot (the post-boot check)** *(added 2026-09-30 after the nas3 outage; the sensors come from initiative 20-outage-detection)*. **2026-09-30 status:** timer units written (`hosts/node1/systemd/agent-tick.{service,timer}`, 06:00 America/Chicago); the wrapper `agents/bin/tick` (pull → ceiling → registry → overlord headless on Opus, 40 turns, $5 → ledger row → push) was **refused by the Claude Code auto-mode classifier** ("Create Unsafe Agents") when the overmind tried to write it — the owner allows it or writes it in a non-auto session; until then step 4 is not running. Minutes-scale ticks suit queues that drain themselves; this one drains at the owner's pace. |
 | **Transitions, not states** | A tick surfaces what changed since the last tick; it never re-raises an open ask. |
 
 The numbers (2 dispatches, 4 open asks) are starting values — tune them at the first overmind review
@@ -131,10 +139,24 @@ reading of a report and for the overmind's review.
 | **Report score** — shape, attestations that *exercise* vs only *inspect*, verify-with commands that would write, reviews implied by the change vs obtained, ask count, secret-shaped strings, run metadata, verifier result | `eval report <report.md>` | overlord, after verifying a report (save the verifier's table as `evals/reports/<stem>.verify.md` first) | `agents/state/evals/reports/<stem>.json` + flags |
 | **Golden defects** — frozen inputs from real misses replayed through the persona that should have caught them, at its own model row | `eval golden [--case id] [--persona p]` | overmind review; after any persona edit that claims to fix a miss | `agents/state/evals/golden/<ts>.json`, catch/miss with evidence |
 | **Scorecard** — drift by kind per week, gate-suite false positives, dispatch rate and days since the last report, cost per initiative, ask queue age, reports scored, golden catch rate over time | `eval rollup` | overmind review step 2 | `agents/state/evals/SCORECARD.md` |
-| **Cost ledger** — one row per dispatch on exit (turns, USD as the CLI reports it, duration, exit subtype), written by `dispatch` itself | — | every dispatch | `agents/state/costs.tsv` (committed; the file step 4's circuit breaker reads) |
+| **Token ledger** — one row per (session, agent, day, model) from every local transcript (interactive, overseer, subagent, eval): input, 5m/1h cache writes, cache reads, output, thinking, web searches, CLI version, and list cost priced from the dated table `agents/eval/prices.json`; rows outlive pruned transcripts. Report by role, persona, model, initiative, day; also at today's prices for comparisons across price changes | `usage scan` · `usage report` | every `eval rollup` (scorecard section "Usage and cost"); any time | `agents/state/usage.tsv` (committed) |
+| **Cost ledger** — one row per dispatch on exit (turns, USD as the CLI reports it, duration, exit subtype, origin), written by `dispatch` itself | — | every dispatch | `agents/state/costs.tsv` (committed; the file step 4's circuit breaker reads). Origin (`attended`/`unattended`, added 2026-09-30) is what the ceiling sums — only unattended runs are limited, attended runs print their cost but are never blocked. |
 
 Rules: a real miss becomes a golden case **before** the persona is edited, and a persona edit that
 does not move the catch rate is prose, not a fix. A hook false positive or negative becomes a gate
 case in the same commit as the hook change. Eval runs never write drift lines (`AGENT_EVAL=1`).
 Estate-specific knobs (section names, implied-review triggers, ask threshold) live in
 `agents/eval/config.json`; `EVAL_REPO=<path>` scores reports in the same shape in another repo.
+
+## 9. Session lifecycle (added 2026-09-30, overmind with the owner)
+
+Titles (`agents/prompts/session-title.md`): `* LORD` / `* MIND` = newest open of that role ·
+`JOB` = a one-off job running · `? JOB` = waiting on the owner · `✓ …` = finished, do not reopen.
+
+| Rule | Detail |
+|---|---|
+| **Close marks ✓** | Every LORD / MIND / JOB session retitles itself `✓ …` as its last step and clears its star file. Hooks cannot do it — no shell path renames a claude.ai session — so it is a procedure step. |
+| **One-offs are JOBs** | The overlord sends a bounded one-off task to a fresh `JOB` session (`agents/prompts/job.md`) instead of growing its own context. Larger than a JOB (branch, spec, review) → initiative. |
+| **Work lives in state, not sessions** | Anything still owed is a row in `agents/state/overlord.md` (and on the board). A session's transcript is never the only record — that is what makes archiving safe. |
+| **Daily sweep** | `agents/prompts/sweep.md`, Haiku: archive `✓` idle > 12 h (so the owner sees them finish first); archive anything idle > 3 days except working sessions, recording a *Watching* line first for unfinished LORD/MIND/JOB; flag JOBs older than 24 h as stale; log to `state/sweep.log`. |
+| **Audit** | The overmind's monthly review reads `sweep.log` and `state/jobs/`: JOBs opened / finished / stale and their cost. Archiving is reversible (`unarchive_session`). |

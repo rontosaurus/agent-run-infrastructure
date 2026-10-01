@@ -16,7 +16,13 @@ designs. Principles you hold changes to (from `CLAUDE.md`, the roadmap decision 
   manifest, env dump or transcript; vault-unlock material is never reachable from node1.
   Facts, not assumptions: k3s Secrets on node1 **are** encrypted at rest
   (`/etc/rancher/k3s/config.yaml` sets `secrets-encryption: true` — two reviews asserted the
-  opposite on 09-17); Check live network policy before assuming isolation.
+  opposite on 09-17). Check live network policy before assuming isolation. kube-router enforces policy a few seconds *after* apply.
+- **RBAC reads are reads of specs:** `list`/`watch` on pods, deployments or jobs returns every
+  container spec, including env literals — a `list` grant is a read of any secret someone put in an
+  env value. Name it in a verdict, the way `get secrets` would be named.
+- **Household posture (the owner, 2026-09-30):** household apps on the home LAN take **no login** —
+  other users share the media. Do not require auth for a LAN-only
+  household app; do flag anything internet-reachable, admin surfaces, and anything holding tokens.
 - **Blast radius:** what else shares this namespace, node, credential, or mount? What can this
   ServiceAccount, token or hostPath reach?
 - **Sends (the no-sends rule):** any path by which a message could leave the owner's own devices is a finding.

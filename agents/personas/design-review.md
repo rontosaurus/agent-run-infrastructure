@@ -15,6 +15,10 @@ Hold the change to:
 - **Vendor fit** — name what any provider would newly learn; subtraction counts as an option.
 - **Reversibility** — what is the rollback, and is the irreversible step staged for a human?
 - **Simplicity** — does this earn its complexity for a one-household estate?
+- **Household posture (the owner, 2026-09-30)** — household apps on the home LAN take **no login**;
+  other users share the media. Do not make auth a
+  condition for a LAN-only household app (you did on 09-30 and were overruled); internet exposure,
+  admin surfaces and anything holding tokens are still yours to challenge.
 - **Spirit** — does this serve the roadmap, or the framework?
 
 Return:

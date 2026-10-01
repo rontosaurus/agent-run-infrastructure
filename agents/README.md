@@ -7,7 +7,7 @@
 personas/   Claude Code subagent definitions (model + tools per role) — symlinked to ~/.claude/agents
 prompts/    overlord procedure (/overlord), overseer system prompt (dispatch), overmind procedure (/overmind)
 hooks/      class-H gates: guard-bash.sh (H1 H2 H4), session-start/end (H5 registry), git/pre-commit (H3)
-bin/        dispatch · merge · sessions · drift · note-to-overmind · install · eval · ceiling
+bin/        dispatch · merge · sessions · drift · note-to-overmind · install · eval · ceiling · verify · usage
 eval/       gate regression cases (gates/cases.txt) · golden defects (frozen inputs + case.json) · config.json (estate knobs)
 state/      overlord.md · notes-to-overmind.md · drift.log · reports/ · evals/ (committed)  sessions/ runs/ (runtime)
 ```
@@ -24,6 +24,8 @@ state/      overlord.md · notes-to-overmind.md · drift.log · reports/ · eval
 | (re)install hooks/symlinks after a pull | `agents/bin/install` |
 | score a report / check the hooks | `agents/bin/eval report <file>` · `agents/bin/eval gates` (ROUTING §8) |
 | check the daily circuit breaker | `agents/bin/ceiling` (reads `state/ceiling.json` + today's `costs.tsv`; exit 1 = spent; unattended `dispatch` refuses, interactive warns) |
+| record a report's verification | `agents/bin/verify <report.md> [--wt <worktree>]` — reruns each read-only Verify-with row, writes `state/evals/reports/<stem>.verify.md` (PASS/FAIL/CHECK/REFUSED/SKIP); the overlord resolves CHECK rows and annotates environmental FAILs by hand |
+| see token use and cost by role / persona / model / initiative | `agents/bin/usage scan && agents/bin/usage report` — list-price cost is an API-equivalent measure of work, not money billed on a subscription; prices in `agents/eval/prices.json` (add a dated entry when prices change, never edit an old one) |
 | measure the framework itself | `agents/bin/eval rollup` → `state/evals/SCORECARD.md` · `agents/bin/eval golden` (cents; replays real misses through the personas) |
 
 Overseers run `claude -p --dangerously-skip-permissions` in their own git worktree

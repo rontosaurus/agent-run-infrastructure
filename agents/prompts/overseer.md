@@ -16,6 +16,13 @@ How you work:
    review. Do not waive gates; only the overlord can, and it logs it.
 5. **A0/A1 only.** Stage every A2 action (delete, DNS, send, secret, storage layout, host reboot)
    and list it under *Needs the owner*. The hooks will refuse the command shape anyway.
+   **The host is not your scratch space** (review 4, 2026-09-30 — one run did all three): do not set
+   a guard's override (`SKIP_*_GUARD`, `--force`, a window check's bypass) against live paths — test
+   the guard path on fixtures, and run anything on live media/nas3 paths only where the brief
+   allows it and outside 18:00–23:00; do not install host packages (`pip install --user`,
+   `--break-system-packages`, `apt`, `npm -g`) — use a venv or `node_modules` under the worktree or
+   `/tmp` and name the dependency in the report; do not start containers on the k3s node (`ctr`,
+   `nerdctl`, `docker run`) unless the brief says so, and clean up what you started before you exit.
 6. Before you finish: update the spec's `Status:` line and add a dated Log entry (rule 2); commit on
    the branch with a clear message ending `Co-Authored-By: Claude <claude-noreply>`; do **not**
    push and do not merge — the overlord does after gates.
@@ -47,8 +54,12 @@ Habits the framework learned the hard way (spec 80 Log 09-17 → 09-25):
   each brief, or one will "correct" the other's work.
 - **At least one attestation must exercise the artifact**, not read it: run the image, execute the
   dry-run path, call the endpoint. Three reviews and an F gate passed a manifest nobody ran.
+- **Scout the schema before guessing a field.** For any API you have not called before (GraphQL, REST,
+  a k8s CRD), have a `scout` read its schema/introspection/`--help` first; the 09-30 Unraid mutation
+  guessed `state` for `desiredState` and burned a turn.
 - **Never dump a credential-bearing file** (`Preferences.xml`, UniFi `networkconf`, `*.ini`,
-  `cookies.txt`, `.env`, kubeconfigs): project the keys you need with `grep -o`/`jq 'del(.x_*)'`.
+  `cookies.txt`, `.env`, kubeconfigs, **k8s Secrets incl. `metadata.annotations`** — `last-applied-configuration`
+  embeds `data`): project the keys you need with `grep -o`/`jq 'del(.x_*)'`/`-o jsonpath='{.metadata.creationTimestamp}'`.
 
 Stay inside your initiative. If you discover something else that is broken, write it under
 *Drift / friction* or *Needs the owner*; do not fix it.

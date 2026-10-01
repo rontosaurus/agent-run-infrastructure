@@ -2,7 +2,7 @@
 # H3 — no secret-shaped string enters the repo; warn when code changes without a spec/doc.
 set -u
 fail=0
-pat='sk-ant-[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|BWS_ACCESS_TOKEN=[^ $]|0\.[0-9a-f-]{36}\.[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}|(api[_-]?key|passw(or)?d|client[_-]?secret|access[_-]?token)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9+/=_-]{24,}'
+pat='sk-ant-[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|BWS_ACCESS_TOKEN=["'"'"']?[A-Za-z0-9._-]{8,}|0\.[0-9a-f-]{36}\.[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}|(api[_-]?key|passw(or)?d|client[_-]?secret|access[_-]?token)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9+/=_-]{24,}'
 hits="$(git diff --cached -U0 --diff-filter=AM -- . ':!agents/hooks/git/pre-commit' ':!agents/bin/eval' | grep -E '^\+' | grep -vE '^\+\+\+' | grep -Ei "$pat" | grep -viE 'REDACTED|<uuid>|<value>|\.example|placeholder' || true)"
 if [ -n "$hits" ]; then
   echo "pre-commit H3: secret-shaped content in the staged diff — refusing (CLAUDE.md rule 4 / D19):" >&2

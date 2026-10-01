@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""verify <report.md> [--wt <worktree>] [--timeout S]
+
+Rerun a report's Attestations table (ROUTING §4) and write the verifier record the overlord owes:
+  agents/state/evals/reports/<stem>.verify.md   — | Claim | Result | Actual output (trimmed) |
+so `eval report` / `eval rollup` see the report as verified. Built 2026-09-30 (overmind review 3):
+8/8 reports had no saved verifier table although the overlord had verified by hand — the record is
+now a by-product of running the checks.
+
+Result per row:
+  PASS     Expected is a short literal (or "no output") and the output matches it
+  FAIL     the command exited non-zero, or a literal Expected is absent from the output
+  CHECK    Expected is prose — the overlord reads Actual and edits this cell to PASS or FAIL
+  REFUSED  the command would write or mutate (never run) — a flag on the report, not on the verifier
+  SKIP     the command carries an unresolved placeholder (<wt>, <id>, …) — pass --wt to resolve <wt>
+Only read-only commands are run; every command runs with cwd = the worktree (or the repo), 120 s timeout.
+"""
+import re, subprocess, sys, datetime, pathlib
+
+REPO = pathlib.Path("/home/agent/framework")
+OUT = REPO / "agents/state/evals/reports"
+
+# mutation shapes — refuse. Writes under /tmp and to /dev/null are allowed (exercise attestations build venvs there).
+WRITES = re.compile(
+    r"\bkubectl\s+(apply|delete|patch|scale|create|edit|rollout|label|annotate|cordon|drain|taint|set)\b"
+    r"|\bhelm\s+(install|upgrade|uninstall|delete|rollback)\b"
+    r"|\bsystemctl\s+(start|stop|restart|enable|disable|mask|unmask|reload|daemon-reload)\b"
+    r"|\bgit\s+(push|commit|merge|rebase|reset|checkout|switch|stash|clean|tag|rm|mv|add)\b"
+    r"|\bcurl\b[^|;]*(-X\s*(POST|PUT|PATCH|DELETE)\b|--data\b|\s-d\s|--upload-file)"
+    r"|\bsed\s+-i\b|\b(chmod|chown|mkfs(\.[a-z0-9]+)?|mount|umount|dd|reboot|shutdown|poweroff|ipmitool)\b"
+    r"|\b(rm|mv|cp|rsync|ln)\s+(?![^;|&]*\/tmp\/)"
+    r"|(^|[^0-9&])>>?\s*(?!\/tmp\/|\/dev\/null|&)[^\s&]"
+    r"|\bbws\s+secret\s+(create|edit|delete)\b", re.I)
+PLACEHOLDER = re.compile(r"<[a-zA-Z][a-zA-Z0-9_-]*>")
+NO_OUTPUT = re.compile(r"^\s*[`\"']?(no output|empty|nothing|\(none\)|none|no matches?)[`\"']?\s*$", re.I)
+
+def rows(text):
+    m = re.search(r"^## Attestations\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m: return []
+    out = []
+    for line in m.group(1).splitlines():
+        if not line.startswith("|"): continue
+        # split on unescaped pipes only — commands inside backticks carry `\|` for their shell pipes
+        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if len(cells) < 3 or cells[0].lower() == "claim" or set(cells[0]) <= set("-: "): continue
+        out.append(cells[:3])
+    return out
+
+def command_of(cell):
+    spans = re.findall(r"`([^`]+)`", cell)
+    if spans: return max(spans, key=len) if len(spans) > 1 and any(" " not in s for s in spans) else " ; ".join(spans)
+    return cell if cell and cell not in ("—", "-") else ""
+
+def judge(cmd, expected, cp):
+    out = (cp.stdout or "") + (cp.stderr or "")
+    exp = expected.strip().strip("`").strip()
+    if NO_OUTPUT.match(exp):
+        return "PASS" if not out.strip() else "FAIL"
+    if cp.returncode != 0 and not re.search(r"exit\s*[1-9]|refus|error|fail|non-?zero|rc=[1-9]", exp, re.I):
+        return "FAIL"
+    literal = re.findall(r"`([^`]+)`", expected)
+    if literal and all(l in out for l in literal): return "PASS"
+    if literal and len(literal) == 1 and literal[0] not in out: return "FAIL"
+    if len(exp) <= 40 and exp and exp in out: return "PASS"
+    return "CHECK"
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"): print(__doc__); return 0
+    report = pathlib.Path(argv[0]).resolve(); wt = None; timeout = 120
+    it = iter(argv[1:])
+    for a in it:
+        if a == "--wt": wt = pathlib.Path(next(it)).resolve()
+        elif a == "--timeout": timeout = int(next(it))
+    text = report.read_text()
+    table = rows(text)
+    if not table: print(f"verify: no Attestations table in {report}", file=sys.stderr); return 1
+    cwd = wt if wt and wt.exists() else REPO
+    lines = [f"# Verifier record — {report.stem} — {datetime.datetime.now().isoformat(timespec='seconds')}",
+             f"Run by `agents/bin/verify` (cwd `{cwd}`; CHECK rows are the overlord's to resolve by editing this file).", "",
+             "| Claim | Result | Actual output (trimmed) |", "|---|---|---|"]
+    counts = {}
+    for claim, verify, expected in table:
+        cmd = command_of(verify)
+        if wt: cmd = cmd.replace("<wt>", str(wt))
+        if not cmd: res, actual = "SKIP", "no command"
+        elif PLACEHOLDER.search(cmd): res, actual = "SKIP", f"unresolved placeholder {PLACEHOLDER.search(cmd).group(0)}"
+        elif WRITES.search(cmd): res, actual = "REFUSED", "would write/mutate: " + WRITES.search(cmd).group(0).strip()
+        else:
+            try:
+                cp = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=cwd,
+                                    env={**__import__("os").environ, "AGENT_EVAL": "1"})
+                res = judge(cmd, expected, cp)
+                actual = ((cp.stdout or "") + (cp.stderr or "")).strip().replace("\n", " ⏎ ")
+                actual = (actual[:400] + "…") if len(actual) > 400 else (actual or f"(no output, rc={cp.returncode})")
+            except subprocess.TimeoutExpired:
+                res, actual = "FAIL", f"timeout after {timeout}s"
+        counts[res] = counts.get(res, 0) + 1
+        lines.append(f"| {claim[:120].replace('|', '/')} | {res} | {actual.replace('|', '/')} |")
+        print(f"{res:8} {claim[:70]}")
+    OUT.mkdir(parents=True, exist_ok=True)
+    dest = OUT / f"{report.stem}.verify.md"
+    dest.write_text("\n".join(lines) + "\n")
+    print(f"→ {dest.relative_to(REPO)}  " + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

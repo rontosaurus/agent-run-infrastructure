@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""board — render the overlord's state as a static, read-only work-board page (initiative 80-work-board).
+
+A PROJECTION of agents/state/overlord.md, never a tracker: it reads, it never writes state.
+Runs on the node1 host (it needs live pids in agents/state/runs/ and uncommitted state).
+
+  board --out DIR            render DIR/index.html + board.json + files/{briefs,reports}/*.md
+  board --out DIR --json     also print the model to stdout
+  options: --repo PATH (state root, default: the main clone), --now ISO (test clock)
+
+Exit: 0 clean render · 2 rendered but a section failed to parse (the page carries a red banner
+naming the section and line) · 1 could not render at all.
+
+The table columns in overlord.md are a CONTRACT with this file (EXPECTED below). Stdlib only.
+Docs: docs/work-board.md.
+"""
+import argparse, datetime as dt, fcntl, hashlib, html, json, os, re, subprocess, sys
+
+DEFAULT_REPO = "/home/agent/framework"
+EXPECTED = {
+    "Open initiatives": ["id", "spec", "brief", "model", "dispatched", "status", "report"],
+    "Recently closed": ["id", "closed", "outcome", "report"],
+    "Ask the owner": ["#", "asked", "initiative", "what", "staged where", "answer"],
+}
+SECTIONS = list(EXPECTED) + ["Watching"]
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Watching bullet -> Staged column when it carries a gate / action word (documented heuristic; cosmetic)
+STAGED_RE = re.compile(r"\bapply\b|\bstaged\b|\bgate[ds]?\b|\bgating\b|≥\s*\d|\bwindow\b|\brun\b|\bruns\b|\bkill tests?\b|\bdue\b|\bexpiry\b", re.I)
+EXTRA_TOKEN = re.compile(r"\b(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{40,}\b"
+                         r"|\bBearer\s+[A-Za-z0-9._~+/=-]{16,}|[A-Za-z0-9+/]{42,43}[AEIMQUYcgkosw048]=(?![A-Za-z0-9])")  # 40+ mixed token · bearer · 44-char base64 (WireGuard-key shape)
+
+
+def load_h3(repo):
+    """The H3 secret pattern, read from the live pre-commit hook. None => fail closed (publish no files)."""
+    for base in (repo, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))):
+        p = os.path.join(base, "agents/hooks/git/pre-commit")
+        try:
+            for line in open(p, encoding="utf-8"):
+                if line.startswith("pat='"):
+                    v = line.rstrip("\n")[5:-1].replace("'\"'\"'", "'").replace("[[:space:]]", r"\s")
+                    return re.compile(v, re.I)
+        except OSError:
+            continue
+    return None
+
+
+def secretish(h3, text):
+    return h3 is None or bool(h3.search(text)) or bool(EXTRA_TOKEN.search(text))
+
+
+# ---------- parsing ----------
+def parse_state(text, errors):
+    lines = text.split("\n")
+    out = {"last_wake": "", "tables": {k: [] for k in EXPECTED}, "watching": []}
+    for i, l in enumerate(lines, 1):
+        m = re.match(r"^Last wake:\s*(.*)", l)
+        if m:
+            out["last_wake"] = m.group(1).strip()
+            break
+    else:
+        errors.append({"section": "header", "line": 0, "msg": "no 'Last wake:' line"})
+    # split into sections by '## '
+    secs, cur = {}, None
+    for i, l in enumerate(lines, 1):
+        if l.startswith("## "):
+            title = l[3:].strip()
+            cur = next((s for s in SECTIONS + ["Notes to self"] if title.lower().startswith(s.lower())), title)
+            secs[cur] = (i, [])
+        elif cur:
+            secs[cur][1].append((i, l))
+    for name in SECTIONS:
+        if name not in secs:
+            errors.append({"section": name, "line": 0, "msg": "section heading missing"})
+    for name, cols in EXPECTED.items():
+        if name in secs:
+            out["tables"][name] = parse_table(name, cols, secs[name][1], secs[name][0], errors)
+    if "Watching" in secs:
+        out["watching"] = parse_bullets(secs["Watching"][1])
+        if not out["watching"]:
+            errors.append({"section": "Watching", "line": secs["Watching"][0], "msg": "no bullets found"})
+    return out
+
+
+def split_row(l):
+    s = l.strip().strip("|")
+    s = s.replace("\\|", "\x00")
+    return [c.strip().replace("\x00", "|") for c in s.split("|")]
+
+
+def parse_table(name, cols, rows, head_line, errors):
+    tbl = [(n, l) for n, l in rows if l.lstrip().startswith("|")]
+    if len(tbl) < 2:
+        errors.append({"section": name, "line": head_line, "msg": "no table found"})
+        return []
+    hn, hl = tbl[0]
+    header = [c.lower() for c in split_row(hl)]
+    if header != cols:
+        errors.append({"section": name, "line": hn, "msg": "header columns changed — expected %s, got %s" % (" | ".join(cols), " | ".join(header))})
+        return []
+    out = []
+    for n, l in tbl[2:]:
+        c = split_row(l)
+        if len(c) != len(cols):
+            errors.append({"section": name, "line": n, "msg": "row has %d cells, expected %d (unescaped '|' in a cell?)" % (len(c), len(cols))})
+            continue
+        out.append(dict(zip(cols, c), _line=n))
+    return out
+
+
+def parse_bullets(rows):
+    out, cur = [], None
+    for n, l in rows:
+        if l.startswith("- "):
+            cur = {"text": l[2:].strip(), "_line": n}
+            out.append(cur)
+        elif cur and l.startswith("  ") and l.strip():
+            cur["text"] += " " + l.strip()
+        elif not l.strip() or l.startswith("*("):
+            cur = None
+    return out
+
+
+# ---------- helpers ----------
+def inline(s):
+    s = html.escape(s, quote=False)
+    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    return s
+
+
+def plain(s):
+    return re.sub(r"[*`]", "", s)
+
+
+def shorten(s, n):
+    s = plain(s)
+    if len(s) <= n:
+        return s
+    cut = s[:n].rsplit(" ", 1)[0]
+    return cut + " …"
+
+
+def parse_date(s):
+    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:[ T~]+(\d{1,2}):(\d{2}))?", s or "")
+    if not m:
+        return None
+    d = dt.datetime.strptime(m.group(1), "%Y-%m-%d")
+    if m.group(2):
+        d = d.replace(hour=int(m.group(2)), minute=int(m.group(3)))
+    return d
+
+
+def age_days(d, now):
+    return None if d is None else max(0, (now.replace(tzinfo=None) - d).days)
+
+
+def pid_alive(runs, id_):
+    """Live overseer = pid file whose pid is alive and whose run json has no 'finished'."""
+    try:
+        pid = int(open(os.path.join(runs, id_ + ".pid")).read().strip())
+    except (OSError, ValueError):
+        return None
+    meta = {}
+    try:
+        meta = json.load(open(os.path.join(runs, id_ + ".json")))
+    except (OSError, ValueError):
+        pass
+    if meta.get("finished") or not os.path.isdir("/proc/%d" % pid):
+        return None
+    return {"pid": pid, "started": meta.get("started"), "max_turns": meta.get("max_turns"), "max_budget_usd": meta.get("max_budget_usd")}
+
+
+def read_costs(path):
+    per, rows = {}, []
+    try:
+        for i, l in enumerate(open(path, encoding="utf-8")):
+            c = l.rstrip("\n").split("\t")
+            if i == 0 or len(c) < 5:
+                continue
+            try:
+                v = float(c[4])
+            except ValueError:
+                v = 0.0
+            per[c[1]] = per.get(c[1], 0.0) + v
+    except OSError:
+        pass
+    return per
+
+
+def last_plan(path):
+    try:
+        ls = [l.rstrip("\n").split("\t") for l in open(path, encoding="utf-8")][1:]
+        c = ls[-1]
+        return {"ts": c[0], "five_hour": float(c[2]), "seven_day": float(c[4])}
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def git_touch_map(repo):
+    """path -> newest commit time, for briefs/ and reports/, from ONE git call (not one per card)."""
+    m = {}
+    try:
+        r = subprocess.run(["git", "-C", repo, "log", "--format=@%cI", "--name-only", "--", "agents/state/briefs", "agents/state/reports"],
+                           capture_output=True, text=True, timeout=20)
+        cur = None
+        for l in r.stdout.splitlines():
+            if l.startswith("@"):
+                cur = dt.datetime.fromisoformat(l[1:]).replace(tzinfo=None)
+            elif l and cur and l not in m:  # log is newest-first
+                m[l] = cur
+    except Exception:
+        pass
+    return m
+
+
+def git_touched(tmap, paths):
+    ts = [tmap[p] for p in paths if p in tmap]
+    return max(ts) if ts else None
+
+
+def ceiling(repo):
+    exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ceiling")
+    if os.path.abspath(repo) != DEFAULT_REPO or not os.access(exe, os.X_OK):
+        return None
+    try:
+        r = subprocess.run([exe, "--json"], capture_output=True, text=True, timeout=10)  # exit 1 == spent; JSON still printed
+        return json.loads(r.stdout)
+    except Exception:
+        return None
+
+
+# ---------- model ----------
+def build(repo, now):
+    errors = []
+    st = os.path.join(repo, "agents/state")
+    try:
+        text = open(os.path.join(st, "overlord.md"), encoding="utf-8").read()
+    except OSError as e:
+        errors.append({"section": "overlord.md", "line": 0, "msg": "cannot read: %s" % e.strerror})
+        text = ""
+    parsed = parse_state(text, errors) if text else {"last_wake": "", "tables": {k: [] for k in EXPECTED}, "watching": []}
+    costs = read_costs(os.path.join(st, "costs.tsv"))
+    runs = os.path.join(st, "runs")
+    h3 = load_h3(repo)
+    tmap = git_touch_map(repo)
+    if h3 is None:
+        errors.append({"section": "publish", "line": 0, "msg": "H3 pattern not found in agents/hooks/git/pre-commit — no brief/report copies published"})
+    files = {}  # relpath under out -> text
+
+    def publish(kind, src_name, card, label):
+        """Copy a brief/report for serving as plain text, H3-scanned. Returns link dict or None."""
+        if not SAFE_NAME.match(src_name):
+            return None
+        src = os.path.join(st, kind, src_name)
+        try:  # regular files only, never through a symlink
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
+                if not os.path.isfile(src):
+                    return None
+                body = fh.read()
+        except OSError:
+            return None
+        if secretish(h3, body):
+            card["withheld"] = True
+            return {"label": label, "href": None}
+        rel = "files/%s/%s" % (kind, src_name)
+        files[rel] = body
+        return {"label": label, "href": rel}
+
+    def card(col, id_, title, status, extra=None, **kw):
+        c = {"col": col, "id": id_, "title": title, "status": status, "links": [], "cost": None, "touched": None, "age": None, "stale": False}
+        c.update(kw)
+        if extra:
+            c.update(extra)
+        return c
+
+    def attach(c, id_, brief_hint, report_hint, date_fallback):
+        if id_ in costs:
+            c["cost"] = round(costs[id_], 2)
+        reps = []
+        if report_hint:
+            reps = re.findall(r"reports/([A-Za-z0-9._-]+\.md)", report_hint)
+        if not reps and id_ and os.path.isdir(os.path.join(st, "reports")):
+            reps = sorted(f for f in os.listdir(os.path.join(st, "reports")) if f.startswith(id_ + "-") and f.endswith(".md"))[-1:]
+        briefs = [id_ + ".md"] if id_ and os.path.exists(os.path.join(st, "briefs", id_ + ".md")) else []
+        for b in briefs:
+            l = publish("briefs", b, c, "brief")
+            if l:
+                c["links"].append(l)
+        for r in reps[:2]:
+            l = publish("reports", r, c, "report")
+            if l:
+                c["links"].append(l)
+        paths = ["agents/state/briefs/" + b for b in briefs] + ["agents/state/reports/" + r for r in reps]
+        t = git_touched(tmap, paths)
+        if t is None:
+            t = date_fallback
+        c["touched"] = t.strftime("%Y-%m-%d") if t else None
+        c["touched_days"] = age_days(t, now)
+
+    cards = []
+    open_ids = set()
+    for r in parsed["tables"]["Open initiatives"]:
+        id_ = plain(r["id"]).strip()
+        open_ids.add(id_)
+        live = pid_alive(runs, id_)
+        d = parse_date(r["dispatched"])
+        c = card("running" if live else "open", id_, id_, r["status"], spec=shorten(r["spec"], 70), model=shorten(r["model"], 40),
+                 live=live, age=age_days(d, now), age_label="dispatched", line=r["_line"])
+        attach(c, id_, r["brief"], r["report"], d)
+        cards.append(c)
+    for r in parsed["tables"]["Ask the owner"]:
+        ans = plain(r["answer"]).strip()
+        answered = bool(ans) and not re.match(r"^(—|-|–|none|pending|open|n/?a|\?)?$", ans, re.I)
+        d = parse_date(r["asked"])
+        id_ = plain(r["initiative"]).strip()
+        c = card("waiting", "#" + plain(r["#"]), "#%s · %s" % (plain(r["#"]), id_), r["what"], answered=answered,
+                 age=age_days(d, now), age_label="asked", line=r["_line"], staged_where=shorten(r["staged where"], 160))
+        if id_ in costs:
+            c["cost"] = round(costs[id_], 2)
+        c["touched"], c["touched_days"] = (d.strftime("%Y-%m-%d") if d else None), age_days(d, now)
+        cards.append(c)
+    known = sorted(open_ids | {plain(r["id"]).strip() for r in parsed["tables"]["Recently closed"]}, key=len, reverse=True)
+    for i, b in enumerate(parsed["watching"]):
+        t = b["text"]
+        m = re.match(r"\*\*(.+?)\*\*", t)
+        title = plain(m.group(1)).rstrip(": ") if m else shorten(t, 56)
+        col = "staged" if STAGED_RE.search(plain(t)[:260]) else "watching"
+        c = card(col, "w%d" % (i + 1), title, t, line=b["_line"])
+        ref = next((k for k in known if k and k in t), None)
+        if ref:
+            c["ref"] = ref
+            if ref in costs:
+                c["cost"] = round(costs[ref], 2)
+        cards.append(c)
+    for r in parsed["tables"]["Recently closed"]:
+        id_ = plain(r["id"]).strip()
+        d = parse_date(r["closed"])
+        c = card("closed", id_, id_, r["outcome"], age=age_days(d, now), age_label="closed", line=r["_line"])
+        attach(c, id_, "", r["report"], d)
+        c["links"] = [l for l in c["links"] if l["label"] == "report" or l["href"] is None]
+        cards.append(c)
+    for c in cards:
+        for k in ("title", "status", "staged_where", "spec"):
+            if k in c and c[k] and secretish(h3, c[k]):
+                c[k] = "[withheld — H3 pattern]"
+        td = c.get("touched_days")
+        c["stale"] = bool(td is not None and td >= 3 and c["col"] in ("open", "waiting"))
+    asks_open = sum(1 for c in cards if c["col"] == "waiting" and not c.get("answered"))
+    return {
+        "rendered": now.strftime("%Y-%m-%dT%H:%M:%S"), "rendered_epoch": int(now.timestamp()),
+        "last_wake": shorten(parsed["last_wake"], 140), "asks_open": asks_open,
+        "ceiling": ceiling(repo), "plan": last_plan(os.path.join(st, "plan-usage.tsv")),
+        "errors": errors, "cards": cards,
+    }, files
+
+
+# ---------- html ----------
+COLS = [("running", "Running", "overseers with a live pid, then open initiatives with no live run"),
+        ("waiting", "Waiting on the owner", "open asks + staged A2s"),
+        ("staged", "Staged / time-gated", "ready, waiting on a gate"),
+        ("watching", "Watching", "checks and observations"),
+        ("closed", "Recently closed", "")]
+CSS = """:root{--bg:#080b10;--surface:#111520;--border:#252e42;--text:#e2e8f0;--muted:#8a96ab;--accent:#f59e0b;--blue:#38bdf8;--green:#4ade80;--red:#f87171;--purple:#a78bfa}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:10px}
+h1{font-size:17px;margin:2px 0 8px;color:var(--accent)}code{font:12.5px ui-monospace,Menlo,monospace;background:#0c1018;padding:0 3px;border-radius:3px;word-break:break-word}
+.strip{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.pill{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:5px 9px;font-size:12.5px;color:var(--muted)}
+.pill b{color:var(--text);font-weight:600}.pill.bad{border-color:var(--red);color:var(--red)}.pill.bad b{color:var(--red)}
+.banner{background:#3a1216;border:1px solid var(--red);color:#fecaca;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:13.5px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;align-items:start}
+.col h2{font-size:12.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:6px 2px;display:flex;gap:6px;align-items:baseline}
+.col h2 .n{color:var(--accent)}.col h2 small{text-transform:none;letter-spacing:0;font-weight:400}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:8px}
+.card.live{border-left:3px solid var(--green)}.card.stale{border-left:3px solid var(--accent)}.card.answered{opacity:.6}
+.card .t{font-weight:600;word-break:break-word}.card .s{color:#c3ccdb;font-size:13.5px;margin-top:2px}
+.meta{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px;font-size:12px;color:var(--muted)}.meta .live{color:var(--green)}.meta .warn{color:var(--accent)}
+.meta a{color:var(--blue);text-decoration:none}.meta .wh{color:var(--red)}
+details summary{cursor:pointer;color:var(--purple);font-size:12px;margin-top:5px}details div{font-size:13px;color:#c3ccdb;margin-top:4px}
+.sub{font-size:11.5px;color:var(--muted);margin:8px 2px 4px}.empty{color:var(--muted);font-size:13px;padding:4px 2px}
+@media(max-width:700px){.cols{display:flex;flex-direction:column}.col.c-waiting{order:-2}.col.c-running{order:-1}}"""
+JS = """(function(){var e=document.getElementById('rendered');if(!e)return;var t=+e.dataset.epoch,m=(Date.now()/1000-t)/60;
+if(m>10){e.parentNode.className+=' bad';e.textContent=e.textContent+' — STALE '+Math.round(m)+' min'}})();"""
+
+
+def money(v):
+    return "$%.2f" % v
+
+
+def render_card(c):
+    cls = ["card"] + (["live"] if c.get("live") else []) + (["stale"] if c.get("stale") else []) + (["answered"] if c.get("answered") else [])
+    short = shorten(c["status"], 170)
+    meta = []
+    if c.get("live"):
+        L = c["live"]
+        meta.append('<span class="live">● live pid %d%s</span>' % (L["pid"], (" · ≤%s turns/$%s" % (html.escape(str(L["max_turns"])), html.escape(str(L["max_budget_usd"])))) if L.get("max_turns") else ""))
+    if c.get("age") is not None:
+        meta.append("%s %dd ago" % (c["age_label"], c["age"]))
+    if c.get("touched") and c["col"] in ("open", "running", "waiting", "closed"):
+        td = c.get("touched_days")
+        meta.append('<span class="%s">touched %s</span>' % ("warn" if c.get("stale") else "", c["touched"] if td is None else "%s (%dd)" % (c["touched"], td)))
+    if c.get("answered"):
+        meta.append("answer recorded")
+    if c.get("cost") is not None:
+        meta.append("cost " + money(c["cost"]))
+    if c.get("model"):
+        meta.append(html.escape(c["model"]))
+    for l in c["links"]:
+        meta.append('<a href="%s">%s</a>' % (html.escape(l["href"]), l["label"]) if l["href"] else '<span class="wh">%s withheld (H3 pattern)</span>' % l["label"])
+    if c.get("withheld") and not any(l["href"] is None for l in c["links"]):
+        meta.append('<span class="wh">report withheld (H3 pattern)</span>')
+    full = ""
+    if len(plain(c["status"])) > len(short) or c.get("staged_where") or c.get("spec"):
+        bits = []
+        if c.get("spec"):
+            bits.append("<div><i>spec:</i> %s</div>" % html.escape(c["spec"]))
+        bits.append("<div>%s</div>" % inline(c["status"]))
+        if c.get("staged_where"):
+            bits.append("<div><i>staged:</i> %s</div>" % html.escape(c["staged_where"]))
+        full = "<details><summary>more</summary>%s</details>" % "".join(bits)
+    title = c["title"] if c["col"] != "waiting" else c["title"]
+    return '<div class="%s"><div class="t">%s</div><div class="s">%s</div><div class="meta">%s</div>%s</div>' % (
+        " ".join(cls), html.escape(title), html.escape(short), " ".join(meta), full)
+
+
+def render_html(m):
+    p = []
+    ts = m["rendered"].replace("T", " ")
+    strip = ['<span class="pill"><span id="rendered" data-epoch="%d">rendered <b>%s</b></span></span>' % (m["rendered_epoch"], ts),
+             '<span class="pill">last wake <b>%s</b></span>' % html.escape(m["last_wake"] or "unknown"),
+             '<span class="pill">open asks <b>%d</b></span>' % m["asks_open"]]
+    cg = m["ceiling"]
+    if cg:
+        strip.append('<span class="pill">today attended <b>%s</b></span>' % money(cg["attended_usd"]))
+        strip.append('<span class="pill%s">unattended <b>%s of %s</b></span>' % (" bad" if cg["spent"] else "", money(cg["usd_used"]), money(cg["usd_ceiling"])))
+    pl = m["plan"]
+    if pl:
+        strip.append('<span class="pill">plan 5 h <b>%d%%</b> · 7 d <b>%d%%</b> <small>(%s)</small></span>' % (round(pl["five_hour"] * 100), round(pl["seven_day"] * 100), html.escape(pl["ts"][5:16].replace("T", " "))))
+    p.append('<h1>agent board</h1><div class="strip">%s</div>' % "".join(strip))
+    for e in m["errors"]:
+        p.append('<div class="banner">⚠ parse error — <b>%s</b>%s: %s</div>' % (html.escape(e["section"]), (", line %d" % e["line"]) if e["line"] else "", html.escape(e["msg"])))
+    p.append('<div class="cols">')
+    for key, name, hint in COLS:
+        if key == "running":
+            cs = [c for c in m["cards"] if c["col"] in ("running", "open")]
+            live = [c for c in cs if c["col"] == "running"]
+            idle = [c for c in cs if c["col"] == "open"]
+            body = "".join(render_card(c) for c in live) or '<div class="empty">no live overseer</div>'
+            if idle:
+                body += '<div class="sub">open, no live run</div>' + "".join(render_card(c) for c in idle)
+            n = len(live)
+        else:
+            cs = [c for c in m["cards"] if c["col"] == key]
+            body = "".join(render_card(c) for c in cs) or '<div class="empty">nothing</div>'
+            n = len(cs)
+        p.append('<section class="col c-%s"><h2>%s <span class="n">%d</span><small>%s</small></h2>%s</section>' % (key, name, n, html.escape(hint), body))
+    p.append("</div>")
+    csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; script-src 'sha256-%s'" % __import__("base64").b64encode(hashlib.sha256(JS.encode()).digest()).decode()
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<meta http-equiv="Content-Security-Policy" content="%s"><meta http-equiv="refresh" content="60"><meta name="robots" content="noindex">'
+            '<title>agent board</title><style>%s</style></head><body>%s<script>%s</script></body></html>') % (csp, CSS, "".join(p), JS)
+
+
+# ---------- output ----------
+def write_atomic(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    try:  # unchanged file: leave inode/mtime alone (copies of briefs/reports rarely change)
+        if os.path.basename(path) not in ("index.html", "board.json") and open(path, encoding="utf-8").read() == data:
+            return
+    except OSError:
+        pass
+    tmp = path + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(data)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def emit(out, page, model, files):
+    marker = os.path.join(out, ".board-www")
+    if [f for f in os.listdir(out) if f != ".render.lock"] and not os.path.exists(marker):
+        sys.exit("board: %s is not empty and has no .board-www marker — refusing to write/prune there" % out)
+    os.makedirs(out, mode=0o755, exist_ok=True)
+    os.chmod(out, 0o755)
+    written = {".board-www", ".render.lock"}
+    write_atomic(marker, "board static output — written and pruned by agents/bin/board\n")
+    for rel, body in files.items():
+        write_atomic(os.path.join(out, rel), body)
+        written.add(rel)
+    write_atomic(os.path.join(out, "board.json"), json.dumps(model, indent=1))
+    written.add("board.json")
+    write_atomic(os.path.join(out, "index.html"), page)  # last: the page never links a file not yet there
+    written.add("index.html")
+    for root, dirs, fs in os.walk(out, topdown=False):
+        for f in fs:
+            rel = os.path.relpath(os.path.join(root, f), out)
+            if rel not in written:
+                os.unlink(os.path.join(root, f))
+        for d in dirs:
+            try:
+                os.rmdir(os.path.join(root, d))  # only succeeds when empty
+            except OSError:
+                pass
+    for d in ("files", "files/briefs", "files/reports"):
+        os.makedirs(os.path.join(out, d), mode=0o755, exist_ok=True)
+
+
+def pg_no_csp(page):
+    """The CSP script hash is itself a 44-char base64 string; don't let the scan trip on our own header."""
+    return re.sub(r'<meta http-equiv="Content-Security-Policy"[^>]*>', "", page)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--repo", default=DEFAULT_REPO)
+    ap.add_argument("--now", help="test clock, ISO local time")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now()
+    os.makedirs(a.out, mode=0o755, exist_ok=True)
+    lock = open(os.path.join(a.out, ".render.lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # path unit + timer never interleave
+    try:
+        model, files = build(a.repo, now)
+        page = render_html(model)
+        h3 = load_h3(a.repo)
+        scan = lambda pg: pg_no_csp(pg) + json.dumps(model)
+        if secretish(h3, scan(page)):  # last gate: nothing secret-shaped (or an unloadable pattern) reaches the output
+            model = dict(model, cards=[], last_wake="", ceiling=None, plan=None, errors=model["errors"] + [{"section": "publish", "line": 0, "msg": "page withheld — secret-shaped text in rendered output (H3)"}])
+            files = {}
+            page = render_html(model)
+            if secretish(h3, scan(page)):
+                raise RuntimeError("H3 pattern unavailable or matches the error page itself")
+        emit(a.out, page, model, files)
+    except SystemExit:
+        raise
+    except Exception as e:  # last resort: say so on the page rather than keep serving a stale one silently
+        print("board: render failed: %r" % e, file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(model, indent=1))
+    for e in model["errors"]:
+        print("board: parse error [%s] line %s: %s" % (e["section"], e["line"], e["msg"]), file=sys.stderr)
+    return 2 if model["errors"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

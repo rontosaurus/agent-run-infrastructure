@@ -87,8 +87,10 @@ def ledger_rows():
     head = lines[0].split("\t"); out = []
     for l in lines[1:]:
         cells = l.split("\t")
-        if len(cells) < len(head): continue
+        # legacy rows predate the "origin" column (8th, added 2026-09-30); treat them as attended
+        if len(cells) < len(head) - 1: continue
         d = dict(zip(head, cells))
+        d.setdefault("origin", "attended")
         for k in ("turns", "duration_s"):
             try: d[k] = int(d[k])
             except (ValueError, TypeError): d[k] = None
@@ -395,6 +397,14 @@ def cmd_rollup(args):
     else:
         lines.append("No golden run on record yet — `agents/bin/eval golden`.\n")
     EVALS.mkdir(parents=True, exist_ok=True)
+    # usage + cost by role / persona / model / initiative (agents/bin/usage, added 2026-09-30)
+    try:
+        ub = str(REPO / "agents/bin/usage")
+        subprocess.run([ub, "scan"], capture_output=True, text=True, timeout=300)
+        rep = subprocess.run([ub, "report", "--md"], capture_output=True, text=True, timeout=120).stdout
+        lines.append("\n" + rep.strip())
+    except Exception as e:
+        lines.append(f"\n## Usage and cost\n\n(agents/bin/usage failed: {e})")
     out = EVALS / "SCORECARD.md"; out.write_text("\n".join(lines) + "\n")
     print("\n".join(lines)); print(f"→ {out.relative_to(REPO)}")
     return 0

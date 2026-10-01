@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # ceiling — the circuit breaker (ROUTING §7). Reads agents/state/ceiling.json and today's rows of
 # agents/state/costs.tsv; prints what is left; exit 1 when the day's USD or turn ceiling is spent.
-#   ceiling            → status line, exit 0 (headroom) / 1 (spent)
-#   ceiling --json     → {"date","usd_used","usd_ceiling","turns_used","turns_ceiling","spent"}
+# The ceiling binds UNATTENDED runs only (origin col 8 == "unattended"); attended runs are unlimited
+# and are reported on an informational second line (the owner, 2026-09-30). Legacy rows with no col 8
+# predate the origin column and count as attended (no unattended dispatch has ever run).
+#   ceiling            → two status lines, exit 0 (unattended headroom) / 1 (unattended spent)
+#   ceiling --json     → adds attended_usd, attended_runs, attended_turns; "spent" still unattended-only
 # The ceiling is a file, not a judgment: only the owner edits ceiling.json (spec 80 step 4).
 set -euo pipefail
 REPO=/home/agent/framework
@@ -10,14 +13,25 @@ C="$REPO/agents/state/ceiling.json"; L="$REPO/agents/state/costs.tsv"
 [ -f "$C" ] || { echo "ceiling: $C missing — no unattended dispatch may run without it" >&2; exit 1; }
 today=$(date +%F)
 usd_c=$(jq -r '.daily_usd' "$C"); turns_c=$(jq -r '.daily_turns' "$C")
-read -r usd_u turns_u < <(awk -F'\t' -v d="$today" 'NR>1 && substr($1,1,10)==d {u+=($5=="null"?0:$5); t+=($4=="null"?0:$4)} END {printf "%.4f %d\n", u+0, t+0}' "$L" 2>/dev/null || echo "0 0")
+read -r usd_u turns_u att_usd att_runs att_turns < <(awk -F'\t' -v d="$today" '
+  NR>1 && substr($1,1,10)==d {
+    origin = (NF>=8 ? $8 : "attended")
+    cost = ($5=="null"?0:$5)+0; turns = ($4=="null"?0:$4)+0
+    if (origin=="unattended") { uu+=cost; ut+=turns }
+    else { au+=cost; ar++; at+=turns }
+  }
+  END { printf "%.4f %d %.4f %d %d\n", uu+0, ut+0, au+0, ar+0, at+0 }
+' "$L" 2>/dev/null || echo "0 0 0 0 0")
 spent=false
 awk -v u="$usd_u" -v c="$usd_c" 'BEGIN{exit !(u>=c)}' && spent=true
 [ "$turns_u" -ge "$turns_c" ] && spent=true
 if [ "${1:-}" = --json ]; then
   jq -n --arg d "$today" --arg uu "$usd_u" --arg uc "$usd_c" --arg tu "$turns_u" --arg tc "$turns_c" --argjson s "$spent" \
-    '{date:$d, usd_used:($uu|tonumber), usd_ceiling:($uc|tonumber), turns_used:($tu|tonumber), turns_ceiling:($tc|tonumber), spent:$s}'
+    --arg au "$att_usd" --arg ar "$att_runs" --arg at "$att_turns" \
+    '{date:$d, usd_used:($uu|tonumber), usd_ceiling:($uc|tonumber), turns_used:($tu|tonumber), turns_ceiling:($tc|tonumber), spent:$s,
+      attended_usd:($au|tonumber), attended_runs:($ar|tonumber), attended_turns:($at|tonumber)}'
 else
-  printf 'ceiling %s: $%.2f of $%s · %s of %s turns · %s\n' "$today" "$usd_u" "$usd_c" "$turns_u" "$turns_c" "$([ $spent = true ] && echo SPENT || echo headroom)"
+  printf 'unattended ceiling %s: $%.2f of $%s · %s of %s turns · %s\n' "$today" "$usd_u" "$usd_c" "$turns_u" "$turns_c" "$([ $spent = true ] && echo SPENT || echo headroom)"
+  printf 'attended today: $%.2f · %s runs · %s turns (no limit)\n' "$att_usd" "$att_runs" "$att_turns"
 fi
 [ "$spent" = true ] && exit 1 || exit 0

@@ -1,0 +1,80 @@
+# nas3 disk-temp monitor → HA sensor (spec 40 / nas3 runbook 08-30).
+#
+# Why: both Jonsbo N5 drive-cage fans were found physically jammed 2026-08-30 with
+# drives at 56 °C near-idle — and those fans are PSU-powered, invisible to the BMC,
+# so a re-stall would be silent. This closes that gap: node1 polls nas3's disk
+# temps every 5 min via the Unraid GraphQL API (key: bws `example-secret` →
+# k8s Secret `nas3-api`) and posts `sensor.nas3_max_disk_temp` to HA (token:
+# Secret `example-secret`). The ALERT lives in HA: automation `nas3_disk_temp_critical`
+# fires on crossing ≥55 °C → notify.mobile_app_owner_phone (the owner's phone — per the
+# standing rule, never notify.notify, never second_phone) + persistent_notification.
+# Crossing-trigger = one alert per excursion, not a barrage.
+#
+# Rule-8 posture: the monitor for nas3 runs on node1; the alert renders via HA
+# Green. A dead node1 silences the sensor (HA shows it stale/unavailable) — the
+# automation also alerts on the sensor going unavailable >30 min, so a dead monitor
+# is itself visible.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nas3-temp-monitor
+  namespace: monitoring
+  labels: { app.kubernetes.io/name: nas3-temp-monitor }
+spec:
+  schedule: "*/5 * * * *"
+  timeZone: America/Chicago
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      template:
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          containers:
+            - name: probe
+              image: python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+              env:
+                - { name: PYTHONUNBUFFERED, value: "1" }
+                - name: UNRAID_KEY
+                  valueFrom: { secretKeyRef: { name: nas3-api, key: key } }
+                - name: HA_TOKEN
+                  valueFrom: { secretKeyRef: { name: example-secret, key: token } }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { memory: 64Mi }
+              command: ["/usr/local/bin/python", "-u", "-c"]
+              args:
+                - |
+                  import json, os, urllib.request
+                  q = json.dumps({"query": "{ disks { device name temperature } }"}).encode()
+                  r = urllib.request.Request("http://192.0.2.85/graphql", data=q,
+                      headers={"x-api-key": os.environ["UNRAID_KEY"].strip(),
+                               "Content-Type": "application/json"})
+                  disks = json.load(urllib.request.urlopen(r, timeout=20))["data"]["disks"]
+                  temps = {d["device"].split("/")[-1]: d["temperature"]
+                           for d in disks if d["temperature"] is not None
+                           and "sd" in d["device"]}  # spinners only; nvme reported separately
+                  nvme = next((d["temperature"] for d in disks if "nvme" in d["device"]
+                               and d["temperature"] is not None), None)
+                  if not temps: raise SystemExit("no spinner temps returned")
+                  mx = max(temps.values())
+                  body = json.dumps({
+                      "state": mx,
+                      "attributes": {
+                          "unit_of_measurement": "°C",
+                          "friendly_name": "nas3 max disk temp",
+                          "device_class": "temperature",
+                          "state_class": "measurement",
+                          "per_disk": temps, "nvme": nvme,
+                      }}).encode()
+                  r2 = urllib.request.Request(
+                      "http://192.0.2.235:8123/api/states/sensor.nas3_max_disk_temp",
+                      data=body, method="POST",
+                      headers={"Authorization": "Bearer " + os.environ["HA_TOKEN"].strip(),
+                               "Content-Type": "application/json"})
+                  urllib.request.urlopen(r2, timeout=15)
+                  print(f"ok max={mx} {temps} nvme={nvme}")

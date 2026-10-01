@@ -1,0 +1,55 @@
+# Session titles and lifecycle — run first when /overlord, /overmind or a JOB starts (the owner's ask, 2026-09-30)
+
+Titles keep the claude.ai/code session list readable. Needs the `claude-code-remote` tools (Remote
+Control / claude.ai sessions). If `get_session` is unavailable (SSH+tmux `cs`, headless), skip every
+title step in this file without comment.
+
+| Title | Means |
+|---|---|
+| `* LORD - <what>` / `* MIND - <what>` | the newest open session of that role — the one to talk to |
+| `LORD - <what>` / `MIND - <what>` | older, still open (the star moved on) — prefer the starred one |
+| `JOB - <what>` | a one-off job session, running (no star: several can run at once) |
+| `? JOB - <what>` | the job is waiting on the owner (an A2 go, a question) — open it |
+| `✓ <ROLE> - <what>` | **finished — do not reopen.** The daily sweep archives it within a day |
+
+`ROLE` is `LORD` for the overlord, `MIND` for the overmind, `JOB` for a job session
+(`agents/prompts/job.md`). `<what>` is 2–5 words naming the owner's request ("review 4", "podcast app
+verify", "AC not cooling"); if he only said hello, use `wake`.
+
+## On start (LORD / MIND)
+
+1. `get_session` (no `session_id`) → this session's `id`.
+2. Read `agents/state/sessions/star-<ROLE>` (runtime, git-ignored; one line `<session_id>\t<title>`).
+   If it exists and names a different session whose stored title starts with `* `, call
+   `set_session_title` on that id with the stored title minus its leading `* `. If that call fails
+   (archived or gone), ignore it.
+3. `set_session_title` on this session: `* <ROLE> - <what>`.
+4. Overwrite `agents/state/sessions/star-<ROLE>` with `<this id>\t* <ROLE> - <what>`.
+
+If the topic changes substantially mid-session, repeat 3–4 with the new `<what>` (the star stays here).
+Do not list sessions to find stars — the state file is the cheap path (a session list costs ~10k tokens).
+
+A JOB titles itself `JOB - <what>` on start and touches no star file.
+
+## On close (every role — the last thing a session does)
+
+When the session's work is done — the overmind's step 6, the overlord's "Before you stop" after the
+push, a JOB's report written — and the owner has nothing further in it:
+
+1. `set_session_title` on this session: replace the leading `* ` (or `? `, or nothing) with `✓ `.
+2. LORD / MIND: if `agents/state/sessions/star-<ROLE>` names this session, delete that file.
+3. Say so in the last message ("closed — ✓ in the list; the sweep archives it").
+4. Run `agents/bin/usage session` and put its output, verbatim in a code block, at the end of that last
+   message — cost (API list-price equivalent), tokens, context now/peak, idle re-writes (the owner,
+   2026-09-30). Every role, JOBs too; if it errors, say so in one line rather than skipping silently.
+
+The `✓` stays visible until the next daily sweep (the owner's choice, 2026-09-30: finished work should
+be seen finishing). A session abandoned without this step is caught by the sweep's 3-day rule.
+
+## The daily sweep (`agents/prompts/sweep.md`)
+
+A Routine at 04:52 America/Chicago wakes the persistent Haiku session `SWEEP - daily`, which lists sessions once and: archives `✓` sessions idle > 12 h;
+archives anything idle > 3 days (skipping sessions that are working); before archiving an unfinished
+LORD/MIND/JOB it records a *Watching* line so no tracked work lives only in a session; and flags
+`JOB` / `? JOB` sessions older than 24 h as stale. **Ongoing work lives in `agents/state/overlord.md`
+(and the board), never only in a session** — that is what makes the 3-day archive safe.

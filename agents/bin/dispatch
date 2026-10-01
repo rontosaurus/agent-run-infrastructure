@@ -17,11 +17,18 @@ ts=$(date +%Y%m%d-%H%M)
 report="$REPO/agents/state/reports/$id-$ts.md"
 log="$REPO/agents/state/runs/$id-$ts.log"          # readable: the overseer's text, one block per line
 stream="$REPO/agents/state/runs/$id-$ts.jsonl"     # raw stream-json (tool calls, results, the final cost event)
-ledger="$REPO/agents/state/costs.tsv"              # committed: ts, id, model, turns, cost_usd, duration_s, subtype
-# circuit breaker (ROUTING §7): unattended callers stop when the day's ceiling is spent; humans are warned
-if ! "$REPO/agents/bin/ceiling" >/dev/null 2>&1; then
-  if [ "${AGENT_ROLE:-interactive}" != interactive ]; then echo "dispatch: daily ceiling spent ($("$REPO/agents/bin/ceiling" 2>&1 || true)) — no unattended dispatch" >&2; exit 3
-  else echo "warning: daily ceiling spent — $("$REPO/agents/bin/ceiling" 2>&1 || true) (interactive: proceeding)" >&2; fi
+ledger="$REPO/agents/state/costs.tsv"              # committed: ts, id, model, turns, cost_usd, duration_s, subtype, origin
+# origin: captured here, BEFORE the inner AGENT_ROLE=overseer assignment below, so it reflects the caller
+origin="attended"; [ "${AGENT_ROLE:-interactive}" != interactive ] && origin="unattended"
+# circuit breaker (ROUTING §7): binds unattended callers only; attended callers are never blocked or warned,
+# but always see both cost lines (unattended ceiling + attended-today total) before launch
+ceiling_out="$("$REPO/agents/bin/ceiling" 2>&1 || true)"
+if [ "$origin" = unattended ]; then
+  if ! "$REPO/agents/bin/ceiling" >/dev/null 2>&1; then
+    echo "dispatch: daily ceiling spent ($ceiling_out) — no unattended dispatch" >&2; exit 3
+  fi
+else
+  printf '%s\n' "$ceiling_out" >&2
 fi
 [ "$model" = opus ] && [ "$budget" = 5 ] && echo "warning: --model opus with the default --budget 5 — both 09-17 Opus design briefs outran it (spec 80 Q2); consider --budget 15" >&2
 wt="$WT_ROOT/$id"
@@ -39,7 +46,7 @@ if [ ! -d "$wt" ]; then
 fi
 prompt="$(printf 'Initiative id: %s\nYour worktree (already on branch init/%s): %s\nMain repo (read-only for you; the state dir is writable): %s\nWrite your report to exactly: %s\n\n# Brief\n\n%s\n' "$id" "$id" "$wt" "$REPO" "$report" "$(cat "$brief")")"
 cd "$wt"
-[ -f "$ledger" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\n' > "$ledger"
+[ -f "$ledger" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n' > "$ledger"
 # the run: stream-json to $stream; a readable rendering to $log; on exit, the result event → run record + ledger
 AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
   set -o pipefail
@@ -52,8 +59,10 @@ AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
   r=$(jq -c "select(.type==\"result\") | {cost:(.total_cost_usd//null),turns:(.num_turns//null),duration_s:((.duration_ms//0)/1000|floor),subtype:(.subtype//null),is_error:(.is_error//false)}" "$6" | tail -1)
   [ -n "$r" ] || r="{\"cost\":null,\"turns\":null,\"duration_s\":null,\"subtype\":\"no-result-event\",\"is_error\":true}"
   jq -c --argjson r "$r" --arg rc "$rc" --arg t "$(date -Is)" ". + {finished:\$t, exit:(\$rc|tonumber), result:\$r}" "$8" > "$8.tmp" && mv "$8.tmp" "$8"
-  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$(date -Is)" "$9" "$2" "$(jq -r .turns <<<"$r")" "$(jq -r .cost <<<"$r")" "$(jq -r .duration_s <<<"$r")" "$(jq -r .subtype <<<"$r")" >> "${10}"
-  ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" >/dev/null 2>&1 &
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$(date -Is)" "$9" "$2" "$(jq -r .turns <<<"$r")" "$(jq -r .cost <<<"$r")" "$(jq -r .duration_s <<<"$r")" "$(jq -r .subtype <<<"$r")" "${11}" >> "${10}"
+  # plan usage windows as the CLI reported them during this run (added 2026-09-30, owner: track toward the Pro goal)
+  jq -r "select(.type==\"rate_limit_event\") | .rate_limit_info.unifiedWindows | [(.five_hour.utilization // \"\"), (.five_hour.resetsAt // \"\"), (.seven_day.utilization // \"\"), (.seven_day.resetsAt // \"\")] | @tsv" "$6" 2>/dev/null | tail -1 | sed "s|^|$(date -Is)\t$9\t|" >> "$5/agents/state/plan-usage.tsv"
+  ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" "$origin" >/dev/null 2>&1 &
 pid=$!
 echo "$pid" > "$REPO/agents/state/runs/$id.pid"
 jq -n --arg id "$id" --arg model "$model" --arg t "$(date -Is)" --arg pid "$pid" --arg report "$report" --arg log "$log" --arg stream "$stream" --arg wt "$wt" --arg turns "$turns" --arg budget "$budget" \

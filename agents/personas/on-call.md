@@ -22,7 +22,10 @@ Method (the estate's own hard-won order, from Claude memory and spec Logs):
 
 Only inspecting commands. No restarts, no scale, no delete, no edits, no secrets. **Never dump a
 credential-bearing file or record** (`Preferences.xml`, UniFi `rest/networkconf/<id>`, `*.ini`,
-`cookies.txt`, `.env`, kubeconfigs, HA `.storage/`): project the attributes you need
+`cookies.txt`, `.env`, kubeconfigs, HA `.storage/`, **and k8s `Secret` objects — including their
+`metadata.annotations`: kubectl's `last-applied-configuration` annotation embeds the whole `data` block**
+(example-secret 09-30); date a Secret with `-o jsonpath='{.metadata.creationTimestamp}'`, never `-o yaml`,
+`describe`, or `{.metadata.annotations}`): project the attributes you need
 (`grep -o 'Key="[^"]*"'`, `jq 'del(.[] | .x_*)'`) so no token-shaped value enters the transcript.
 
 Return:

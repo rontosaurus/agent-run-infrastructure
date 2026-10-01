@@ -1,0 +1,166 @@
+"""Unit tests for agents/bin/board.   python3 -m unittest discover -s agents/tests/board -v"""
+import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BOARD = os.path.normpath(os.path.join(HERE, "../../bin/board"))
+FIXTURE = os.path.join(HERE, "overlord.fixture.md")
+loader = importlib.machinery.SourceFileLoader("board", BOARD)
+board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))
+loader.exec_module(board)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="board-test-")
+        self.repo = os.path.join(self.tmp, "repo")
+        st = os.path.join(self.repo, "agents/state")
+        for d in ("runs", "reports", "briefs"):
+            os.makedirs(os.path.join(st, d))
+        shutil.copy(FIXTURE, os.path.join(st, "overlord.md"))
+        open(os.path.join(st, "costs.tsv"), "w").write("ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n"
+                                                         "2026-09-30T10:00:00-05:00\t40-podcast-app\tsonnet\t5\t1.50\t9\tsuccess\tattended\n"
+                                                         "2026-09-30T11:00:00-05:00\t40-podcast-app\tsonnet\t5\t0.25\t9\tsuccess\tattended\n")
+        self.st, self.out = st, os.path.join(self.tmp, "out")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def state(self, text=None):
+        p = os.path.join(self.st, "overlord.md")
+        if text is not None:
+            open(p, "w").write(text)
+        return open(p).read()
+
+    def run_board(self, *extra):
+        r = subprocess.run([sys.executable, BOARD, "--repo", self.repo, "--out", self.out, "--now", "2026-10-01T09:00:00"] + list(extra),
+                           capture_output=True, text=True)
+        page = open(os.path.join(self.out, "index.html")).read() if os.path.exists(os.path.join(self.out, "index.html")) else ""
+        model = json.load(open(os.path.join(self.out, "board.json"))) if os.path.exists(os.path.join(self.out, "board.json")) else None
+        return r, page, model
+
+
+class Parse(Base):
+    def test_fixture_clean_and_card_counts(self):
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        errs = []
+        parsed = board.parse_state(self.state(), errs)
+        self.assertEqual(errs, [])
+        want = len(parsed["tables"]["Open initiatives"]) + len(parsed["tables"]["Ask the owner"]) + len(parsed["watching"]) + len(parsed["tables"]["Recently closed"])
+        self.assertGreaterEqual(want, 20)
+        self.assertEqual(len(re.findall(r'class="card', page)), want)
+        self.assertNotIn('class="banner"', page)
+
+    def test_cost_sum_and_age(self):
+        _, _, m = self.run_board()
+        c = next(c for c in m["cards"] if c["id"] == "40-podcast-app")
+        self.assertAlmostEqual(c["cost"], 1.75)
+        self.assertEqual(c["age"], 0)  # dispatched 2026-09-30 21:22, now 10-01 09:00 → 0 full days
+
+    def test_broken_row_partial_render(self):
+        txt = self.state()
+        lines = txt.split("\n")
+        i = next(n for n, l in enumerate(lines) if l.startswith("| 22 |"))
+        lines[i] = lines[i] + " extra |"
+        self.state("\n".join(lines))
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('class="banner"', page)
+        self.assertIn("Ask the owner", page)
+        self.assertIn("line %d" % (i + 1), page)
+        self.assertTrue(any(c["col"] == "closed" for c in m["cards"]))  # the other sections still rendered
+        self.assertTrue(any(c["col"] == "waiting" for c in m["cards"]))  # the other ask rows still rendered
+        self.assertFalse(any(c["id"] == "#22" for c in m["cards"]))
+
+    def test_header_change_is_visible(self):
+        self.state(self.state().replace("| # | asked | initiative | what | staged where | answer |", "| # | asked | initiative | what | answer |"))
+        r, page, _ = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("header columns changed", page)
+
+    def test_missing_section_and_last_wake(self):
+        self.state(re.sub(r"^## Watching.*?(?=^## )", "", self.state(), flags=re.S | re.M).replace("Last wake:", "Woke:"))
+        r, page, _ = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("section heading missing", page)
+        self.assertIn("Last wake", page)
+
+    def test_escaped_pipe_in_cell(self):
+        errs = []
+        t = "## Recently closed\n\n| id | closed | outcome | report |\n|---|---|---|---|\n| x | 2026-09-30 | a \\| b | r |\n"
+        rows = board.parse_table("Recently closed", board.EXPECTED["Recently closed"], [(i + 1, l) for i, l in enumerate(t.split("\n")[2:])], 1, errs)
+        self.assertEqual(errs, [])
+        self.assertEqual(rows[0]["outcome"], "a | b")
+
+
+class Columns(Base):
+    def test_watching_staged_heuristic(self):
+        _, _, m = self.run_board()
+        by = {c["title"]: c["col"] for c in m["cards"] if c["id"].startswith("w")}
+        self.assertEqual(by.get("40-subscription-site-audio apply gate"), "staged")
+        self.assertEqual(by.get("50-readeck"), "watching")
+
+    def test_live_pid_means_running(self):
+        pid = os.getpid()
+        runs = os.path.join(self.st, "runs")
+        open(os.path.join(runs, "40-podcast-app.pid"), "w").write(str(pid))
+        json.dump({"started": "x", "max_turns": 9, "max_budget_usd": 2}, open(os.path.join(runs, "40-podcast-app.json"), "w"))
+        _, _, m = self.run_board()
+        self.assertEqual(next(c for c in m["cards"] if c["id"] == "40-podcast-app")["col"], "running")
+        json.dump({"finished": "y"}, open(os.path.join(runs, "40-podcast-app.json"), "w"))  # finished run with a leftover pid file
+        _, _, m = self.run_board()
+        self.assertEqual(next(c for c in m["cards"] if c["id"] == "40-podcast-app")["col"], "open")
+
+
+class Publish(Base):
+    def test_h3_withholds_and_never_copies(self):
+        # shape assembled at runtime so this test file itself is not secret-shaped
+        secret = "sk-ant-" + "A1b2C3d4E5f6G7h8"
+        open(os.path.join(self.st, "reports/70-pod-sweep-1.md"), "w").write("report body " + secret + "\n")
+        open(os.path.join(self.st, "reports/20-outage-detection-1.md"), "w").write("clean report\n")
+        shutil.copy(os.path.join(HERE, "../../hooks/git/pre-commit"), os.path.join(self.tmp, "x"))  # H3 pattern source exists
+        self.state(self.state().replace("`reports/70-pod-sweep-20260930-2128.md`", "`reports/70-pod-sweep-1.md`").replace("`reports/20-outage-detection-20260930-1204.md`", "`reports/20-outage-detection-1.md`"))
+        _, page, m = self.run_board()
+        self.assertIn("withheld (H3 pattern)", page)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "files/reports/70-pod-sweep-1.md")))
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files/reports/20-outage-detection-1.md")))
+        self.assertNotIn(secret, open(os.path.join(self.out, "index.html")).read() + open(os.path.join(self.out, "board.json")).read())
+
+    def test_whole_page_gate_and_symlink(self):
+        secret = "sk-ant-" + "Zz9Yy8Xx7Ww6Vv5U"
+        self.state(self.state().replace("Last wake: ", "Last wake: " + secret + " ", 1))
+        _, page, m = self.run_board()
+        self.assertNotIn(secret, page + json.dumps(m))
+        self.assertIn("page withheld", page)
+        self.state(self.state().replace(secret + " ", ""))
+        os.symlink("/etc/hostname", os.path.join(self.st, "reports/70-pod-sweep-ln.md"))
+        self.state(self.state().replace("`reports/70-pod-sweep-20260930-2128.md`", "`reports/70-pod-sweep-ln.md`"))
+        self.run_board()
+        self.assertFalse(os.path.exists(os.path.join(self.out, "files/reports/70-pod-sweep-ln.md")))
+
+    def test_only_briefs_and_reports_published(self):
+        open(os.path.join(self.st, "runs/x.json"), "w").write('{"log":"/secret/path"}')
+        self.run_board()
+        for root, _, fs in os.walk(os.path.join(self.out, "files")):
+            for f in fs:
+                self.assertIn(os.path.basename(root), ("briefs", "reports"))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "runs")))
+
+    def test_prune_and_marker_guard(self):
+        self.run_board()
+        stray = os.path.join(self.out, "files/reports/stale.md")
+        open(stray, "w").write("old")
+        open(os.path.join(self.out, "junk.html"), "w").write("old")
+        self.run_board()
+        self.assertFalse(os.path.exists(stray))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "junk.html")))
+        other = os.path.join(self.tmp, "home")
+        os.makedirs(other)
+        open(os.path.join(other, "precious.txt"), "w").write("keep")
+        r = subprocess.run([sys.executable, BOARD, "--repo", self.repo, "--out", other], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(other, "precious.txt")))
+
+
+if __name__ == "__main__":
+    unittest.main()

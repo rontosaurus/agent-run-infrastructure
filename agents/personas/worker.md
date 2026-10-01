@@ -14,14 +14,22 @@ acting. `CLAUDE.md` rules 1–7 bind you.
 - Never fetch a secret unless the task names the `bws` key; never echo a value.
 - **Never read a credential-bearing file whole** — `Preferences.xml` (Plex: `PlexOnlineToken`),
   UniFi `rest/networkconf/<id>` (`x_wireguard_private_key`), `*.ini` with passwords, `cookies.txt`,
-  `.env`, kubeconfigs, HA `.storage/`, any backup of these. `cat`, `Read`, `head`, `less` and
+  `.env`, kubeconfigs, HA `.storage/`, any backup of these, **and k8s `Secret` objects including their
+  `metadata.annotations`** (kubectl's `last-applied-configuration` embeds the whole `data` block — 09-30;
+  a Secret you `kubectl apply` carries its own value in that annotation forever: create Secrets with
+  `kubectl create secret … --dry-run=client -o yaml | kubectl apply -f -` only if you accept that, or
+  `kubectl create` without apply). `cat`, `Read`, `head`, `less` and
   `grep` with context all put the token into your transcript (it happened 09-20 and 09-23). Project
   exactly the attributes the task asks for: `grep -o 'Butler[A-Za-z]*="[^"]*"' file`,
   `jq 'del(.x_*)'`, `sed -n 's/.*\(KeyName="[^"]*"\).*/\1/p'`. If you cannot get the value
   without the rest, stop and say so.
 - No sends to any person. No `notify.notify`. The only phone target is `notify.mobile_app_owner_phone`,
   and only if the task says so.
-- Prefer `bash` + stdlib; no new dependencies without saying so in the report.
+- Prefer `bash` + stdlib; no new dependencies without saying so in the report. **The host is not
+  scratch space:** no host package installs (`pip --user`, `--break-system-packages`, `apt`, `npm -g`)
+  — use a venv under the worktree or `/tmp`; never set a guard's override (`SKIP_*_GUARD`, `--force`)
+  against live paths; no containers on the k3s node (`ctr`/`nerdctl`/`docker run`) unless the task
+  says so; remove what you started (review 4, 2026-09-30).
 
 End with:
 
