@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# push — one phone notification to the owner (added 2026-10-01, overmind with owner: the DESK pushes
+# when an ask arrives). The target is HARD-CODED to notify.mobile_app_owner_phone (the owner's phone);
+# there is no option to change it (CLAUDE.md: second_phone is a household member, notify.notify broadcasts).
+# The HA token is read from k8s Secret monitoring/example-secret in-process and never printed.
+#
+# usage: agents/bin/push "<title>" "<message>"
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: push <title> <message>" >&2; exit 2; }
+HA=http://192.0.2.235:8123
+tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' | base64 -d | tr -d '[:space:]')
+[ -n "$tok" ] || { echo "push: no token in monitoring/example-secret" >&2; exit 1; }
+body=$(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "message": sys.argv[2]}))' "$1" "$2")
+code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
+  -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+  -d "$body" "$HA/api/services/notify/mobile_app_owner_phone")
+unset tok
+[ "$code" = 200 ] || { echo "push: HA returned $code" >&2; exit 1; }
+echo "push: sent to owner_phone"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # merge <id> [--waive "<why>"] — after gates pass: fast-forward init/<id> into main, drop the worktree
 # and branch. Refuses if the overseer is still running, the merge is not a fast-forward, or the
-# record is missing: the newest report for <id> must have a committed verifier table at
-# agents/state/evals/reports/<stem>.verify.md (overmind review 4, 2026-09-30 — three evening merges
+# record is missing: a verifier table agents/state/evals/reports/<id>-*.verify.md with no code
+# commit on the branch after it (review 5, 2026-10-01; was: the newest report's <stem>.verify.md — overmind review 4, 2026-09-30 — three evening merges
 # that day were verified in-session only and the scorecard could not see it). `--waive "<why>"`
 # merges anyway and writes a `waived-verify` drift line. `eval report` runs after the merge (scripted,
 # no model) and its flags print here; commit its .json with the merge bookkeeping.
@@ -20,9 +20,21 @@ report="$(ls -t agents/state/reports/"$id"-[0-9]*.md 2>/dev/null | head -1 || tr
 [ -n "$report" ] || report="$(git ls-tree --name-only "init/$id" agents/state/reports/ 2>/dev/null | grep -E "/$id-[0-9]+-[0-9]+\.md$" | sort | tail -1 || true)"
 [ -n "$report" ] || { echo "no report for $id in main or on init/$id — nothing to merge against" >&2; exit 1; }
 stem="$(basename "$report" .md)"
-if [ ! -f "agents/state/evals/reports/$stem.verify.md" ]; then
+# any committed verifier table for <id> (report stem or a later fold, e.g. <id>-fold-<date>.verify.md)
+# committed after the branch's last commit counts — keying on the newest report alone missed
+# verified follow-ups on the same branch (overlord note 10-01; overmind review 5)
+# — commits after it that touch only docs/specs/state (*.md, roadmap/, docs/, agents/state/) don't stale it
+vfresh=""
+for v in agents/state/evals/reports/"$id"-*.verify.md; do
+  [ -f "$v" ] || continue
+  vt="$(git log -1 --format=%ct -- "$v" 2>/dev/null)"; [ -n "$vt" ] || continue
+  # author dates, not --since: a rebase onto main resets every committer date (10-01 had two such rebases)
+  later="$(git log --format='@%at' --name-only "main..init/$id" | awk -v t="$vt" '/^@/{a=substr($0,2)+0; next} NF && a>t' | grep -Ev '^(roadmap|docs|agents/state)/|\.md$' || true)"
+  [ -z "$later" ] && { vfresh="$v"; break; }
+done
+if [ -n "$vfresh" ]; then echo "verify record: $vfresh"; else
   if [ -z "$waive" ]; then
-    echo "refusing: no verifier table at agents/state/evals/reports/$stem.verify.md — save the verify run (agents/bin/verify or the verifier persona) and commit it, or pass --waive \"<why>\"" >&2; exit 1
+    echo "refusing: no verifier table for $id newer than init/$id's last code commit (agents/state/evals/reports/$id-*.verify.md) — save the verify run (agents/bin/verify or the verifier persona) and commit it, or pass --waive \"<why>\"" >&2; exit 1
   fi
   "$REPO/agents/bin/drift" waived-verify "$id" "merge without a saved verifier table: $waive" >/dev/null
   echo "WAIVED verify for $id (drift line written): $waive"

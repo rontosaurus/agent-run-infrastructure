@@ -11,7 +11,7 @@ the spec disagree, this file is what runs and the spec gets corrected.*
 | **overmind** | interactive session **with the owner**, `/overmind` | Fable | all | `agents/**`, spec 80 |
 | **overlord** | interactive session, `/overlord` (later: heartbeat timer) | Opus | read-only + **verification commands** + `agents/bin/*` | `agents/state/overlord.md`, notes, drift, merges |
 | **overseer** | headless `claude -p` via `agents/bin/dispatch`, one per initiative | Sonnet (Opus when the brief says `design`) | all, on branch `init/<id>` | the spec it executes, its report |
-| **worker** | subagent of an overseer | Sonnet | all except Agent | working tree |
+| **worker** | subagent of an overseer, or of the attended overlord to execute a change (2026-10-01) | Sonnet | all except Agent | working tree; an A2 only on a quoted go (§3) |
 | **scout** | subagent | Haiku | read-only | nothing |
 | **verifier** | subagent (overlord or overseer) | Haiku | read-only Bash | nothing |
 | **security** | subagent, specialist | Opus | read-only | nothing (returns a review) |
@@ -19,7 +19,7 @@ the spec disagree, this file is what runs and the spec gets corrected.*
 | **household-impact** | subagent, specialist | Sonnet | read-only | nothing (returns a review) |
 | **optimization** | subagent, specialist | Sonnet | read-only | nothing (returns a review) |
 | **design-review** | subagent, the F-gate reviewer | Fable | read-only | nothing (returns a verdict) |
-| **job** | its own claude.ai session, started by the overlord with `create_session` (added 2026-09-30) | Sonnet (Opus if the brief says judgement) | all; A2 staged, never run without the owner's go in that session | its result file `state/jobs/`, its *Watching* line |
+| **job** | its own claude.ai session, started by the overlord with `create_session` (added 2026-09-30); standalone one-offs only, initiative always `-` (2026-10-01) | Sonnet (Opus if the brief says judgement) | all; A2 staged, never run without the owner's go in that session | its result file `state/jobs/`, its *Watching* line |
 | **sweep** | one persistent session `SWEEP - daily`, woken by a Routine at 04:52 America/Chicago (added 2026-09-30) | Haiku | session tools + Edit | archives sessions; *Watching* lines; `state/sweep.log` |
 | **researcher** | subagent, specialist (added 2026-09-30) | Sonnet | read-only + WebSearch/WebFetch | nothing (returns a fact table: claim · URL · verbatim quote · status) |
 
@@ -73,7 +73,7 @@ waived it and why.
 |---|---|---|
 | **A0** read-only | inspect, list, get, diff, dry-run | anyone, anytime |
 | **A1** reversible and logged | `rollout restart`, scale, `kubectl apply` of a **reviewed** manifest, edits on a git branch, moves within staging dirs (`_TO_DELETE`), HA `persistent_notification.create` | overseer/worker unattended, **every one recorded in the report** |
-| **A2** irreversible | delete (files, PVCs, namespaces, DNS records), decision-log edits, sends to any person, storage/array layout, secret rotation, purchases, `git push --force`, host reboot/shutdown, `kubectl apply` under `k8s/tls` or `k8s/tunnel-agent` or `k8s/pocket-id` | **never unattended** — queued in `overlord.md` § Ask the owner; hook H4 blocks the command shape. **An attended session may execute a staged A2 after the owner's explicit go for that row, and records the go in the row** *(clarified 2026-09-30 after the nas3 power-on)* |
+| **A2** irreversible | delete (files, PVCs, namespaces, DNS records), decision-log edits, sends to any person, storage/array layout, secret rotation, purchases, `git push --force`, host reboot/shutdown, `kubectl apply` under `k8s/tls` or `k8s/tunnel-agent` or `k8s/pocket-id` | **never unattended** — queued in `overlord.md` § Ask the owner; hook H4 blocks the command shape. **An attended session may execute a staged A2 after the owner's explicit go for that row, and records the go in the row** *(clarified 2026-09-30 after the nas3 power-on)*; the attended overlord may hand that go to a `worker` subagent as `GO ask #N: "<verbatim>"` + `RUN:` exact commands, and the worker runs only those *(2026-10-01)* |
 
 Staging is the pattern: an unattended run stages the irreversible thing (a `_TO_DELETE` folder, a
 prepared manifest, a drafted DNS change) and the human executes it.
@@ -156,7 +156,8 @@ Titles (`agents/prompts/session-title.md`): `* LORD` / `* MIND` = newest open of
 | Rule | Detail |
 |---|---|
 | **Close marks ✓** | Every LORD / MIND / JOB session retitles itself `✓ …` as its last step and clears its star file. Hooks cannot do it — no shell path renames a claude.ai session — so it is a procedure step. |
-| **One-offs are JOBs** | The overlord sends a bounded one-off task to a fresh `JOB` session (`agents/prompts/job.md`) instead of growing its own context. Larger than a JOB (branch, spec, review) → initiative. |
+| **One-offs are JOBs — and only one-offs** | The overlord sends a standalone one-off (initiative `-`, not an apply) to a fresh `JOB` session (`agents/prompts/job.md`) instead of growing its own context. Initiative work never goes to a JOB: building → `dispatch`; executing (applies, kill tests, a staged A2 on the owner's go) → a `worker` subagent of the attended overlord (§3). *(Narrowed 2026-10-01, overmind with owner: 7 of the day's 8 JOBs carried an initiative id and skipped the cost ledger, the verifier and the merge gate.)* |
 | **Work lives in state, not sessions** | Anything still owed is a row in `agents/state/overlord.md` (and on the board). A session's transcript is never the only record — that is what makes archiving safe. |
+| **JOBs talk to their parent, never to the owner** | A JOB's A2 or question goes by `send_message` to the starred LORD (`state/sessions/star-LORD`), else to the **DESK**: a persistent Haiku relay (`prompts/desk.md`, id in `state/sessions/desk`) that writes the *Ask the owner* row, pushes to the owner's phone via `agents/bin/push`, and relays his answer verbatim. One queue (*Ask the owner*); the DESK holds no state, and the sweep rotates it weekly. *(2026-10-01, overmind with owner: JOBs were each asking the owner in their own sessions.)* |
 | **Daily sweep** | `agents/prompts/sweep.md`, Haiku: archive `✓` idle > 12 h (so the owner sees them finish first); archive anything idle > 3 days except working sessions, recording a *Watching* line first for unfinished LORD/MIND/JOB; flag JOBs older than 24 h as stale; log to `state/sweep.log`. |
 | **Audit** | The overmind's monthly review reads `sweep.log` and `state/jobs/`: JOBs opened / finished / stale and their cost. Archiving is reversible (`unarchive_session`). |

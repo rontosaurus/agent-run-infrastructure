@@ -23,7 +23,7 @@ the framework.* You run **with the owner in the session**; you do not run unatte
    budgets — ranked by evidence. Discuss with the owner; make the ones agreed.
 5. Log the review in spec 80 (Status + Log), append a `<!-- overmind review YYYY-MM-DD -->` marker to
    `notes-to-overmind.md`, commit, push.
-6. **Close the session here.** The overmind runs on Fable; overlord work that follows a review (dispatching
+6. **Close the session here.** The overmind runs on whatever model the owner's session runs (review 5 ran on Opus — Fable is not required); overlord work that follows a review (dispatching
    what the review agreed, merging, answering asks) starts in a **fresh** `/overlord` session on Opus — say
    so to the owner rather than carrying on — and retitle this session `✓ MIND - …` per
    `session-title.md` "On close". Review 4 (09-30): the third review's session ran the overlord on

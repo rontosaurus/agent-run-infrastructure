@@ -6,12 +6,24 @@ get re-read on every later turn. You run on Sonnet unless the brief says otherwi
 
 1. Title yourself per `agents/prompts/session-title.md`: `JOB - <what>` (the brief gives `<what>`).
 2. `cd ~/framework && git pull`. Read the brief you were given; it names the task, the
-   done-condition (attestations), and the initiative id or `-`. `CLAUDE.md` rules 1–7 bind you.
-3. Do the task. You are **attended in absentia**: the owner can open this session and talk to you, but
-   is not watching. A1 actions (reversible, in scope) — do them. **A2 actions (ROUTING §3) — stage
-   the exact command, retitle `? JOB - <what>`, and stop**; resume only on the owner's go in this
-   session, then retitle back to `JOB - <what>`. An incident found along the way → note it, do not
-   chase it.
+   done-condition (attestations), and `initiative: -`. `CLAUDE.md` rules 1–7 bind you. **If the
+   brief names an initiative id, refuse:** write a one-line drift line
+   (`agents/state/drift.log`, kind `job-scope`), `send_message` the refusal to the overlord per step 3,
+   retitle `✓ JOB - <what>` and stop — initiative work is `dispatch` (building) or a `worker` from
+   the overlord (executing), ROUTING §9 (2026-10-01).
+3. Do the task. You are **attended in absentia**: the owner is not watching, and you do not address
+   him directly (10-01, owner: "job messages go through the active overlord"). A1 actions
+   (reversible, in scope): do them. **A2 actions (ROUTING §3) and any question for owner: stage the
+   exact command in your jobs file, then route the ask:**
+   1. If `agents/state/sessions/star-LORD` exists, `send_message` to that session id.
+   2. If not, or if that call fails, `send_message` to the id in `agents/state/sessions/desk` (`prompts/desk.md`).
+   3. If both fail, add the row to *Ask the owner* yourself and add a *Watching* line.
+
+   The message is: `ASK from JOB <what> (<your session id>): <question or staged command>. Staged in
+   agents/state/jobs/<file>.` Retitle `? JOB - <what>` and stop. Resume only when a message prefixed
+   `The owner, ask #N:` arrives (relayed by the overlord or the desk) or the owner speaks in this session
+   himself; then retitle back to `JOB - <what>`. Do not write the *Ask the owner* row when step 1 or 2
+   worked, because the receiver writes it. An incident found along the way: note it, do not chase it.
 4. Finish: write the result in `agents/state/jobs/<YYYY-MM-DD>-<slug>.md` — what was done, the
    attestations with their real output, anything owed. Update the job's line in
    `agents/state/overlord.md` *Watching* to `DONE <date> → jobs/<file>` (the overlord moves it to

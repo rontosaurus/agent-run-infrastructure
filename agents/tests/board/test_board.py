@@ -48,7 +48,9 @@ class Parse(Base):
         self.assertEqual(errs, [])
         want = len(parsed["tables"]["Open initiatives"]) + len(parsed["tables"]["Ask the owner"]) + len(parsed["watching"]) + len(parsed["tables"]["Recently closed"])
         self.assertGreaterEqual(want, 20)
-        self.assertEqual(len(re.findall(r'class="card', page)), want)
+        # History duplicates every "Recently closed" row (no archive/reports/spec-log dirs in the bare fixture)
+        want_total = want + len(parsed["tables"]["Recently closed"])
+        self.assertEqual(len(re.findall(r'class="card', page)), want_total)
         self.assertNotIn('class="banner"', page)
 
     def test_cost_sum_and_age(self):
@@ -160,6 +162,81 @@ class Publish(Base):
         r = subprocess.run([sys.executable, BOARD, "--repo", self.repo, "--out", other], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertTrue(os.path.exists(os.path.join(other, "precious.txt")))
+
+
+class History(Base):
+    def by_id(self, m, id_, spec_prefix=None):
+        cs = [c for c in m["cards"] if c["col"] == "history" and c["id"] == id_ and (spec_prefix is None or (c.get("spec") or "").startswith(spec_prefix))]
+        return cs[0] if cs else None
+
+    def test_closed_rows_duplicated_into_history(self):
+        _, _, m = self.run_board()
+        closed_ids = {c["id"] for c in m["cards"] if c["col"] == "closed"}
+        hist_ids = {c["id"] for c in m["cards"] if c["col"] == "history" and (c.get("spec") or "").startswith("overlord.md")}
+        self.assertEqual(closed_ids, hist_ids)
+        self.assertTrue(hist_ids)
+
+    def test_archive_table_rows(self):
+        os.makedirs(os.path.join(self.repo, "agents/state/archive"))
+        open(os.path.join(self.repo, "agents/state/archive/initiatives-test.md"), "w").write(
+            "# archive\n\n## Open initiatives (verbatim)\n\n"
+            "| id | spec | brief | model | dispatched | status | report |\n|---|---|---|---|---|---|---|\n"
+            "| 99-gone | 99 | `briefs/99-gone.md` | sonnet | 2026-08-01 10:00 | DONE and archived | pending |\n\n"
+            "## Recently closed (verbatim)\n\n"
+            "| id | closed | outcome | report |\n|---|---|---|---|\n"
+            "| 98-also-gone | 2026-08-02 | Superseded | pending |\n")
+        _, _, m = self.run_board()
+        c1 = self.by_id(m, "99-gone", "archive/")
+        self.assertIsNotNone(c1)
+        self.assertEqual(c1["status"], "DONE and archived")
+        self.assertEqual(c1["touched"], "2026-08-01")
+        c2 = self.by_id(m, "98-also-gone", "archive/")
+        self.assertIsNotNone(c2)
+        self.assertEqual(c2["status"], "Superseded")
+        self.assertEqual(c2["touched"], "2026-08-02")
+
+    def test_every_report_file_becomes_a_history_card(self):
+        open(os.path.join(self.st, "reports/40-podcast-app-20260101-0000.md"), "w").write("clean report body\n")
+        _, _, m = self.run_board()
+        c = self.by_id(m, "40-podcast-app", "reports/")
+        self.assertIsNotNone(c)
+        self.assertEqual(c["touched"], "2026-01-01")
+        self.assertEqual(c["links"], [{"label": "report", "href": "files/reports/40-podcast-app-20260101-0000.md"}])
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files/reports/40-podcast-app-20260101-0000.md")))
+
+    def test_spec_log_entries_parsed(self):
+        specs = os.path.join(self.repo, "roadmap/specs")
+        os.makedirs(specs)
+        open(os.path.join(specs, "90-test.md"), "w").write(
+            "# spec 90\n\n## Status\nsomething\n\n## Log\n"
+            "- 2026-05-01 (worker) — **First entry.** Body text here\n  continuation line, still part of entry 1.\n\n"
+            "- 2026-05-02 — **Second entry.** More body.\n\n## Decision log\nunrelated\n")
+        _, _, m = self.run_board()
+        e1 = next(c for c in m["cards"] if c["col"] == "history" and c["id"] == "log:90-test:0")
+        self.assertEqual(e1["title"], "First entry.")
+        self.assertEqual(e1["touched"], "2026-05-01")
+        self.assertIn("continuation line", e1["status"])
+        e2 = next(c for c in m["cards"] if c["col"] == "history" and c["id"] == "log:90-test:1")
+        self.assertEqual(e2["title"], "Second entry.")
+        self.assertEqual(e2["touched"], "2026-05-02")
+        # the "Decision log" section must not leak in as more Log bullets
+        self.assertFalse(any(c["col"] == "history" and c["id"] == "log:90-test:2" for c in m["cards"]))
+
+    def test_history_sorted_newest_first_and_capped_in_html(self):
+        errs = []
+        parsed = board.parse_state(self.state(), errs)
+        base_total = sum(len(parsed["tables"][k]) for k in ("Open initiatives", "Ask the owner", "Recently closed")) + len(parsed["watching"])
+        reports = os.path.join(self.st, "reports")
+        for i in range(board.HISTORY_LIMIT + 10):
+            open(os.path.join(reports, "9-filler-%03d-202601%02d-0000.md" % (i, i % 28 + 1)), "w").write("x\n")
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        hist = [c for c in m["cards"] if c["col"] == "history"]
+        self.assertGreater(len(hist), board.HISTORY_LIMIT)
+        days = [c["touched_days"] for c in hist if c.get("touched_days") is not None]
+        self.assertEqual(days, sorted(days))
+        self.assertIn("more — full history in board.json", page)
+        self.assertEqual(len(re.findall(r'<div class="card', page)), base_total + board.HISTORY_LIMIT)
 
 
 if __name__ == "__main__":

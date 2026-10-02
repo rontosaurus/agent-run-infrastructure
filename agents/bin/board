@@ -107,6 +107,26 @@ def parse_table(name, cols, rows, head_line, errors):
     return out
 
 
+def find_md_tables(text):
+    """Every markdown table in a free-form file (archive/*.md): list of row-blocks, each
+    [(line_no, line), ...] including the header + separator rows. Shape-agnostic — the caller
+    matches headers against known column lists."""
+    lines = text.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("|") and i + 1 < len(lines) and re.match(r"^\s*\|?\s*-{2,}", lines[i + 1]):
+            j = i
+            block = []
+            while j < len(lines) and lines[j].lstrip().startswith("|"):
+                block.append((j + 1, lines[j]))
+                j += 1
+            out.append(block)
+            i = j
+        else:
+            i += 1
+    return out
+
+
 def parse_bullets(rows):
     out, cur = [], None
     for n, l in rows:
@@ -340,6 +360,86 @@ def build(repo, now):
         attach(c, id_, "", r["report"], d)
         c["links"] = [l for l in c["links"] if l["label"] == "report" or l["href"] is None]
         cards.append(c)
+
+    # ---- history: a Done/History feed, wider than "Recently closed" — same closed rows plus
+    # whatever already fell off that table (agents/state/archive/*.md), every report filed
+    # (not just the 1-2 a card links), and dated entries from each roadmap spec's own Log.
+    for c in [c for c in cards if c["col"] == "closed"]:
+        c2 = dict(c, col="history", spec="overlord.md § Recently closed")
+        cards.append(c2)
+    archive_dir = os.path.join(st, "archive")
+    for fn in sorted(os.listdir(archive_dir)) if os.path.isdir(archive_dir) else []:
+        if not fn.endswith(".md"):
+            continue
+        try:
+            text = open(os.path.join(archive_dir, fn), encoding="utf-8").read()
+        except OSError:
+            continue
+        for block in find_md_tables(text):
+            header = [h.lower() for h in split_row(block[0][1])]
+            if header == EXPECTED["Open initiatives"]:
+                date_col, out_col = "dispatched", "status"
+            elif header == EXPECTED["Recently closed"]:
+                date_col, out_col = "closed", "outcome"
+            else:
+                continue
+            for n, l in block[2:]:
+                cells = split_row(l)
+                if len(cells) != len(header):
+                    continue
+                row = dict(zip(header, cells))
+                id_ = plain(row["id"]).strip()
+                if not id_:
+                    continue
+                d = parse_date(row[date_col])
+                hc = card("history", id_, id_, shorten(row[out_col], 300), spec="archive/%s" % fn)
+                hc["touched"] = d.strftime("%Y-%m-%d") if d else None
+                hc["touched_days"] = age_days(d, now)
+                cards.append(hc)
+    for fn in sorted(os.listdir(os.path.join(st, "reports"))) if os.path.isdir(os.path.join(st, "reports")) else []:
+        m = re.match(r"^(.+)-(\d{8}-\d{4})\.md$", fn)
+        if not m:
+            continue
+        rid, ts = m.group(1), m.group(2)
+        try:
+            d = dt.datetime.strptime(ts, "%Y%m%d-%H%M")
+        except ValueError:
+            continue
+        hc = card("history", rid, rid, "report filed", spec="reports/%s" % fn)
+        hc["touched"], hc["touched_days"] = d.strftime("%Y-%m-%d"), age_days(d, now)
+        l = publish("reports", fn, hc, "report")
+        if l:
+            hc["links"].append(l)
+        cards.append(hc)
+    specs_dir = os.path.join(repo, "roadmap/specs")
+    for fn in sorted(os.listdir(specs_dir)) if os.path.isdir(specs_dir) else []:
+        if not fn.endswith(".md"):
+            continue
+        try:
+            lines = open(os.path.join(specs_dir, fn), encoding="utf-8").read().split("\n")
+        except OSError:
+            continue
+        try:
+            start = next(i for i, l in enumerate(lines) if l.strip() == "## Log")
+        except StopIteration:
+            continue
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        for i, b in enumerate(parse_bullets([(n + 1, lines[n]) for n in range(start + 1, end)])):
+            t = b["text"]
+            dm = re.match(r"^(\d{4}-\d{2}-\d{2})", t)
+            if not dm:
+                continue
+            try:
+                d = dt.datetime.strptime(dm.group(1), "%Y-%m-%d")
+            except ValueError:
+                continue
+            bm = re.search(r"\*\*(.+?)\*\*", t)
+            title = plain(bm.group(1)) if bm else shorten(t, 60)
+            hc = card("history", "log:%s:%d" % (fn[:-3], i), title, shorten(t, 300), spec="roadmap/specs/%s" % fn)
+            hc["touched"], hc["touched_days"] = d.strftime("%Y-%m-%d"), age_days(d, now)
+            cards.append(hc)
+    cards.sort(key=lambda c: -1 if c["col"] != "history" else (c["touched_days"] if c.get("touched_days") is not None else 10**9))
+
     for c in cards:
         for k in ("title", "status", "staged_where", "spec"):
             if k in c and c[k] and secretish(h3, c[k]):
@@ -360,7 +460,9 @@ COLS = [("running", "Running", "overseers with a live pid, then open initiatives
         ("waiting", "Waiting on the owner", "open asks + staged A2s"),
         ("staged", "Staged / time-gated", "ready, waiting on a gate"),
         ("watching", "Watching", "checks and observations"),
-        ("closed", "Recently closed", "")]
+        ("closed", "Recently closed", ""),
+        ("history", "History", "closed + archive/*.md + every report + dated spec Log entries")]
+HISTORY_LIMIT = 80  # page stays phone-sized as Log entries accumulate; board.json carries the rest
 CSS = """:root{--bg:#080b10;--surface:#111520;--border:#252e42;--text:#e2e8f0;--muted:#8a96ab;--accent:#f59e0b;--blue:#38bdf8;--green:#4ade80;--red:#f87171;--purple:#a78bfa}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:10px}
 h1{font-size:17px;margin:2px 0 8px;color:var(--accent)}code{font:12.5px ui-monospace,Menlo,monospace;background:#0c1018;padding:0 3px;border-radius:3px;word-break:break-word}
@@ -395,7 +497,7 @@ def render_card(c):
         meta.append('<span class="live">● live pid %d%s</span>' % (L["pid"], (" · ≤%s turns/$%s" % (html.escape(str(L["max_turns"])), html.escape(str(L["max_budget_usd"])))) if L.get("max_turns") else ""))
     if c.get("age") is not None:
         meta.append("%s %dd ago" % (c["age_label"], c["age"]))
-    if c.get("touched") and c["col"] in ("open", "running", "waiting", "closed"):
+    if c.get("touched") and c["col"] in ("open", "running", "waiting", "closed", "history"):
         td = c.get("touched_days")
         meta.append('<span class="%s">touched %s</span>' % ("warn" if c.get("stale") else "", c["touched"] if td is None else "%s (%dd)" % (c["touched"], td)))
     if c.get("answered"):
@@ -448,6 +550,13 @@ def render_html(m):
             if idle:
                 body += '<div class="sub">open, no live run</div>' + "".join(render_card(c) for c in idle)
             n = len(live)
+        elif key == "history":
+            cs = [c for c in m["cards"] if c["col"] == key]
+            n = len(cs)
+            shown = cs[:HISTORY_LIMIT]
+            body = "".join(render_card(c) for c in shown) or '<div class="empty">nothing</div>'
+            if n > len(shown):
+                body += '<div class="sub">+%d more — full history in board.json</div>' % (n - len(shown))
         else:
             cs = [c for c in m["cards"] if c["col"] == key]
             body = "".join(render_card(c) for c in cs) or '<div class="empty">nothing</div>'

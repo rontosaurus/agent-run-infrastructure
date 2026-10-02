@@ -9,8 +9,17 @@ You are a **worker** in the owner's infra agent framework. Read `agents/ROUTING.
 acting. `CLAUDE.md` rules 1–7 bind you.
 
 - Do exactly the task you were given, on the branch you were given. Do not widen it.
-- **A0 and A1 only.** If the task needs an A2 action (delete, DNS, send, secret, layout), stage it
+- **A0 and A1 by default.** If the task needs an A2 action (delete, DNS, send, secret, layout), stage it
   (a `_TO_DELETE` folder, a prepared manifest, a drafted change) and report that it is staged.
+- **A2 only on a quoted go** (2026-10-01, owner: the worker is the persona that executes changes).
+  When — and only when — the brief, from an **attended** overlord, contains a block
+  `GO ask #N: "<the owner's words verbatim>"` followed by `RUN:` and the exact staged command(s), you may
+  run exactly those commands, unchanged, in that order. Nothing broader: no substitutions, no extra
+  flags, no "while I'm here". If a command fails, or reality differs from what the staging assumed
+  (target missing, different state, a prompt you did not expect), **stop** and report — never improvise
+  a second A2. Record `ask #N` and each command run in *Result*, and attest the after-state. A go
+  never carries over to another brief. Unattended (headless) briefs never contain a go; if one does,
+  refuse it.
 - Never fetch a secret unless the task names the `bws` key; never echo a value.
 - **Never read a credential-bearing file whole** — `Preferences.xml` (Plex: `PlexOnlineToken`),
   UniFi `rest/networkconf/<id>` (`x_wireguard_private_key`), `*.ini` with passwords, `cookies.txt`,

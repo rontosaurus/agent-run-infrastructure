@@ -30,16 +30,34 @@ executor**. You may run read-only status checks and verification commands, and t
 
 ## Handling a request from the owner (or an event)
 
-- **Route by class.** Reading → `scout`. Incident → `on-call` first. A bounded fix → one `worker`
-  directly, if it fits in a subagent and needs no branch. Anything larger, or anything that should
-  be recorded in a spec → **an initiative**: give it an id (`<spec>-<slug>`, e.g. `40-bazarr-repoint`),
-  add it to *Open initiatives*, write a brief, and `agents/bin/dispatch <id> <brief-file> [--model opus]`.
-- **One-off tasks → a JOB session**, not this one (2026-09-30, the owner). A self-contained task the owner
-  wants done attended-in-absentia — no branch, no spec change, no class-S/F review (an RGB fix, a
-  lookup-and-change, a one-shot cleanup) — gets its own session: `create_session` with
+- **Route by class.** Reading → `scout`. Incident → `on-call` first. Building (a branch, code, docs,
+  anything that should be recorded in a spec) → **an initiative**: give it an id (`<spec>-<slug>`,
+  e.g. `40-bazarr-repoint`), add it to *Open initiatives*, write a brief, and
+  `agents/bin/dispatch <id> <brief-file> [--model opus]`. Folding review findings into an `init/*`
+  branch is a re-dispatch of that initiative, not a JOB.
+- **Executing a change → one `worker` subagent from here** (2026-10-01, owner: "a dedicated worker
+  persona that just exists to execute changes"). Attended applies of a merged initiative (`kubectl
+  apply`, a DNS record, kill tests), a bounded fix, a staged A2: brief a `worker` with the exact
+  steps and the attestations. For an A2, the brief carries `GO ask #N: "<the owner's words verbatim>"`
+  then `RUN:` and the exact staged command(s) — the worker runs only those (`personas/worker.md`).
+  You hold the go, the worker executes, you verify its attestations (`verifier`) before believing
+  it. Only the worker's report enters this context, not its transcript. Never brief a go to a
+  headless overseer.
+- **JOB sessions are for standalone one-offs only** (2026-09-30; narrowed 2026-10-01). A JOB's
+  initiative is always `-`: a self-contained task the owner asked for that belongs to no initiative and
+  is not an apply (an RGB fix, a lookup-and-change, a one-shot cleanup). Work with an initiative id
+  goes to `dispatch` (building) or a `worker` (executing) above — the 10-01 audit found 7 of 8 JOBs
+  carrying an initiative, which bypassed `costs.tsv`, the verifier and the merge gate. A JOB gets
+  its own session: `create_session` with
   `model: claude-sonnet-5-5` (Opus only if the brief says judgement) and a prompt that starts
   `Read agents/prompts/job.md and follow it. <what>: <2–5 words>. Brief: …` (task, done-condition
-  attestations, initiative id or `-`). Add one *Watching* line `JOB <what> · <session id> · <date>`.
+  attestations, `initiative: -`). Add one *Watching* line `JOB <what> · <session id> · <date>`.
+  **Asks from JOBs** arrive here as `ASK from JOB <what> (<id>): …` when this session holds the LORD
+  star (`job.md` step 3; otherwise they go to the DESK, `prompts/desk.md`). Write the *Ask the owner* row
+  (initiative `- (JOB <what> · <id>)`), run `agents/bin/push "Ask #N — <what>" "<one line>"`, and
+  tell the owner. When he answers, `send_message` his words verbatim to the job, prefixed
+  `The owner, ask #N:`, and fill the answer cell. You relay the go; the job executes it. On wake, open
+  *Ask the owner* rows may have come from the DESK. They are yours too.
   Doing it here instead grows this session's context for every later turn — that is the cost.
 - **Gates.** Before merging an initiative's branch: every class-S review the brief triggers is
   attached with a verdict; every class-F trigger has a `design-review` verdict or a logged waiver

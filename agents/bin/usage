@@ -14,7 +14,7 @@ as one number per dispatch. Tokens per model let any row be re-priced at any pri
 and compared across time. Subscription usage is not billed in dollars — `list_usd` is an API-equivalent measure of
 work, not money spent.
 
-Roles: project dir `…-framework-wt-<id>` = an overseer for initiative <id>; any other project = interactive (the owner's
+Roles: project dir `…-framework-wt-<id>` = an overseer for initiative <id>; a session whose first turn is a JOB brief = job; any other project = interactive (the owner's
 sessions, the overlord/overmind when attended); a `subagents/agent-*.jsonl` file = a subagent, persona from its
 `.meta.json` `agentType`. Eval replays (`agents/bin/eval golden`) run under /tmp and show as project `-tmp-…`.
 """
@@ -56,6 +56,25 @@ def cost(prices, row, day=None):
          + int(row["output"]) * pr["output"]) / 1e6 + int(row["web_search"]) * prices.get("web_search_per_1k", 0) / 1000
     return c, basis
 
+_JOB_CACHE = {}
+def _is_job(main):
+    # a JOB session's first user turn is the overlord's brief: "Read agents/prompts/job.md and follow it." (2026-10-01)
+    if main not in _JOB_CACHE:
+        hit = False
+        try:
+            with open(main, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try: ev = json.loads(line)
+                    except Exception: continue
+                    if ev.get("type") != "user": continue
+                    c = (ev.get("message") or {}).get("content")
+                    text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict))
+                    hit = "agents/prompts/job.md and follow it" in text[:400]
+                    break
+        except OSError: pass
+        _JOB_CACHE[main] = hit
+    return _JOB_CACHE[main]
+
 def classify(path):
     rel = path.relative_to(PROJECTS)
     project = rel.parts[0]
@@ -73,7 +92,8 @@ def classify(path):
     elif project.startswith("-tmp-"):
         role, initiative = "eval", ""
     else:
-        role, initiative = "interactive", ""
+        main = PROJECTS / project / (rel.parts[1] + ".jsonl" if agent != "main" else rel.parts[-1])
+        role, initiative = ("job" if _is_job(main) else "interactive"), ""
     if agent != "main":
         role = role + "/subagent"
     return project, agent, role, initiative, persona
