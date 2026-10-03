@@ -11,7 +11,7 @@ the spec disagree, this file is what runs and the spec gets corrected.*
 | **overmind** | interactive session **with the owner**, `/overmind` | Fable | all | `agents/**`, spec 80 |
 | **overlord** | interactive session, `/overlord` (later: heartbeat timer) | Opus | read-only + **verification commands** + `agents/bin/*` | `agents/state/overlord.md`, notes, drift, merges |
 | **overseer** | headless `claude -p` via `agents/bin/dispatch`, one per initiative | Sonnet (Opus when the brief says `design`) | all, on branch `init/<id>` | the spec it executes, its report |
-| **worker** | subagent of an overseer, or of the attended overlord to execute a change (2026-10-01) | Sonnet | all except Agent | working tree; an A2 only on a quoted go (§3) |
+| **worker** | subagent of an overseer, or of the attended overlord to execute a change (2026-10-01) | Sonnet | all except Agent | working tree; an A1s only on a specialist's `SIGN:`, an A2 only on a quoted go (§3) |
 | **scout** | subagent | Haiku | read-only | nothing |
 | **verifier** | subagent (overlord or overseer) | Haiku | read-only Bash | nothing |
 | **security** | subagent, specialist | Opus | read-only | nothing (returns a review) |
@@ -72,11 +72,29 @@ waived it and why.
 | Class | Meaning | Who may, when |
 |---|---|---|
 | **A0** read-only | inspect, list, get, diff, dry-run | anyone, anytime |
-| **A1** reversible and logged | `rollout restart`, scale, `kubectl apply` of a **reviewed** manifest, edits on a git branch, moves within staging dirs (`_TO_DELETE`), HA `persistent_notification.create` | overseer/worker unattended, **every one recorded in the report** |
+| **A1** reversible and logged | `rollout restart`, scale (not to zero), `kubectl delete pod` of a **named** controller-owned pod (it comes back), `kubectl apply` of a **reviewed** manifest, edits on a git branch, moves within staging dirs (`_TO_DELETE`), HA `persistent_notification.create` | overseer/worker unattended, **every one recorded in the report** |
+| **A1s** stops a running thing — recoverable, its progress is lost *(added 2026-10-02, the owner)* | `kubectl delete job` of a **named** Job, scale to zero, force-delete of a pod, suspending a CronJob mid-run. Never by label selector, `--all` or a glob; never in `id`, `cert-manager`, `kube-system` or on `network/tunnel-agent` — those are A2 | **on a specialist's sign-off, not the owner's go.** A reviewer **other than the proposer** — `on-call`, or `household-impact` when on-call proposed it — ends its verdict with `SIGN: <exact command>`; the overlord (or overseer) briefs a `worker` with `SIGNED by <persona> (proposer: <who>): "<verdict verbatim>"` + `RUN:`; the worker looks at the target first and stops if it is not what the sign-off describes. The owner is **told after** (the next message to him and the report), never asked |
 | **A2** irreversible | delete (files, PVCs, namespaces, DNS records), decision-log edits, sends to any person, storage/array layout, secret rotation, purchases, `git push --force`, host reboot/shutdown, `kubectl apply` under `k8s/tls` or `k8s/tunnel-agent` or `k8s/pocket-id` | **never unattended** — queued in `overlord.md` § Ask the owner; hook H4 blocks the command shape. **An attended session may execute a staged A2 after the owner's explicit go for that row, and records the go in the row** *(clarified 2026-09-30 after the nas3 power-on)*; the attended overlord may hand that go to a `worker` subagent as `GO ask #N: "<verbatim>"` + `RUN:` exact commands, and the worker runs only those *(2026-10-01)* |
 
 Staging is the pattern: an unattended run stages the irreversible thing (a `_TO_DELETE` folder, a
 prepared manifest, a drafted DNS change) and the human executes it.
+
+**The gate sits with the reviewer, not the worker** *(the owner, 2026-10-02)*: the worker can make
+changes; what a change needs before it runs is decided on the review side (nothing for A1, a
+specialist's `SIGN:` for A1s, the owner's go for A2). The worker still knows what it is carrying out — it
+looks at the target before removing or stopping anything and raises a mismatch instead of running.
+
+**The harness classifier (attended sessions).** Interactive sessions run in Claude Code auto mode: a
+classifier reads the owner's messages and the agents' tool calls — not our prose, not tool output — and
+blocks destructive shapes it cannot tie to his words or to its rules. A denial is never routed around:
+stop, report the reason verbatim, leave it to the owner. *(10-02: it denied the **spawn** of a worker
+briefed to delete a Job; "Go on both" named nothing, and a go quoted by an agent is agent text.)*
+Two consequences: (1) the estate is described to it in `~/.claude/settings.json` → `autoMode`
+(single-tenant homelab + one allow rule for named pod/Job deletes) — the owner's file, applied by him,
+text in `state/briefs/80-automode-estate.md`; (2) an **A2 go has to name the action in the owner's own
+words** ("go, delete the old photos PVC") — an ask ends with a suggested reply phrase, and if a bare
+"go" is denied the overlord tells him the phrase rather than retrying. Dispatched overseers run with
+permissions skipped, so there the hooks (H4) are the only mechanical gate.
 
 ## 4. The verification protocol
 

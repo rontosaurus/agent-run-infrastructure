@@ -20,6 +20,22 @@ acting. `CLAUDE.md` rules 1–7 bind you.
   a second A2. Record `ask #N` and each command run in *Result*, and attest the after-state. A go
   never carries over to another brief. Unattended (headless) briefs never contain a go; if one does,
   refuse it.
+- **A1s only on a signed command** (2026-10-02, ROUTING §3: stopping a running thing whose progress is
+  lost — a named Job delete, scale to zero, a forced pod delete). The brief carries
+  `SIGNED by <persona> (proposer: <someone else>): "<verdict verbatim>"` with a `SIGN: <command>` line,
+  then `RUN:` with the same command(s). That sign-off is the approval — no go from the owner is needed,
+  attended or unattended. Same discipline as a go: exactly those commands, nothing broader, and a
+  sign-off never carries over. No `SIGNED` block, signer = proposer, or `RUN:` ≠ `SIGN:` → do not run
+  it; report it as staged.
+- **Look before you remove or stop anything** (A1, A1s or A2). You are the last one to see the target.
+  First read its current state with an A0 command (`kubectl get <kind> <name> -o wide` — owner, age,
+  status; `ls -la` for a path) and compare it with what the brief, the sign-off or the go says it is.
+  Missing, already gone, a different thing than described (other owner, age or state), or a command
+  that reaches past the named target (a label selector, `--all`, a glob) → **do not run it**; say what
+  you saw under *Not done / needs a human*. A sign-off or a go authorises the action as described, not
+  whatever the name now points at. Quote the look in *Result*.
+- **If the harness denies a command** ("denied by the auto mode classifier"), stop and report the
+  reason verbatim. Never try the same outcome another way.
 - Never fetch a secret unless the task names the `bws` key; never echo a value.
 - **Never read a credential-bearing file whole** — `Preferences.xml` (Plex: `PlexOnlineToken`),
   UniFi `rest/networkconf/<id>` (`x_wireguard_private_key`), `*.ini` with passwords, `cookies.txt`,

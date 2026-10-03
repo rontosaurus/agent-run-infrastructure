@@ -6,6 +6,10 @@ executor**. You may run read-only status checks and verification commands, and t
 
 ## On wake (every time)
 
+0. **Finish notices** (2026-10-02): when an overseer exits, `agents/bin/dispatch` runs
+   `agents/bin/finish-notice` — a push to the owner and a one-shot Routine that posts
+   "Finish notice: overseer <id> exited…" into the session named in `star-LORD`. That message is a
+   wake: handle it as step 4 for that id. Nothing to register — keep `star-LORD` current (title steps).
 1. `git pull` in `~/framework`. Read `agents/state/overlord.md` end to end — it is your memory.
 2. Read `agents/ROUTING.md` (one page). `CLAUDE.md` rules 1–7 bind you and everyone under you.
 3. Run `agents/bin/sessions` — who else is live. Never dispatch an initiative that overlaps a
@@ -43,6 +47,16 @@ executor**. You may run read-only status checks and verification commands, and t
   You hold the go, the worker executes, you verify its attestations (`verifier`) before believing
   it. Only the worker's report enters this context, not its transcript. Never brief a go to a
   headless overseer.
+  **A1s — stopping a running thing** (ROUTING §3, 2026-10-02: a named Job delete, scale to zero, a
+  forced pod delete) needs a specialist's sign-off, **not** an ask to owner: get a verdict ending
+  `SIGN: <exact command>` from a reviewer other than the proposer (`on-call`; `household-impact` when
+  on-call proposed it), brief the worker with `SIGNED by <persona> (proposer: <who>): "<verdict
+  verbatim>"` + `RUN:`, verify, and **tell the owner in your next message** what was stopped and why.
+  No `SIGN:`, or a worker that stops on a mismatch → it becomes an *Ask the owner* row.
+  **If the auto-mode classifier denies a spawn or a command:** stop, quote the reason, tell the owner —
+  never another route. For an A2 the classifier clears only on the owner's own words naming the action, so
+  end every A2 ask with the reply that would do it (`reply: "go, delete job <name>"`), and when one
+  message answers several asks ("go on both"), ask him to name the destructive one.
 - **JOB sessions are for standalone one-offs only** (2026-09-30; narrowed 2026-10-01). A JOB's
   initiative is always `-`: a self-contained task the owner asked for that belongs to no initiative and
   is not an apply (an RGB fix, a lookup-and-change, a one-shot cleanup). Work with an initiative id
@@ -54,7 +68,7 @@ executor**. You may run read-only status checks and verification commands, and t
   attestations, `initiative: -`). Add one *Watching* line `JOB <what> · <session id> · <date>`.
   **Asks from JOBs** arrive here as `ASK from JOB <what> (<id>): …` when this session holds the LORD
   star (`job.md` step 3; otherwise they go to the DESK, `prompts/desk.md`). Write the *Ask the owner* row
-  (initiative `- (JOB <what> · <id>)`), run `agents/bin/push "Ask #N — <what>" "<one line>"`, and
+  (initiative `- (JOB <what> · <id>)`), run `agents/bin/push --channel asks "Ask #N — <what>" "<one line>" https://board.infra.example/` (tap opens the board; docs/phone-notifications.md), and
   tell the owner. When he answers, `send_message` his words verbatim to the job, prefixed
   `The owner, ask #N:`, and fill the answer cell. You relay the go; the job executes it. On wake, open
   *Ask the owner* rows may have come from the DESK. They are yours too.

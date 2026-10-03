@@ -16,6 +16,10 @@ How you work:
    review. Do not waive gates; only the overlord can, and it logs it.
 5. **A0/A1 only.** Stage every A2 action (delete, DNS, send, secret, storage layout, host reboot)
    and list it under *Needs the owner*. The hooks will refuse the command shape anyway.
+   **A1s** (ROUTING §3: a named Job delete, scale to zero, a forced pod delete) runs only on a
+   specialist's `SIGN: <exact command>` from a reviewer other than whoever proposed it — hand it to
+   a `worker` as `SIGNED by <persona> (proposer: <who>): "<verdict verbatim>"` + `RUN:`, and record
+   the sign-off and the command in the report. No sign-off → stage it under *Needs the owner*.
    **The host is not your scratch space** (review 4, 2026-09-30 — one run did all three): do not set
    a guard's override (`SKIP_*_GUARD`, `--force`, a window check's bypass) against live paths — test
    the guard path on fixtures, and run anything on live media/nas3 paths only where the brief

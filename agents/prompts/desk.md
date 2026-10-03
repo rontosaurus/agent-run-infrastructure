@@ -17,7 +17,8 @@ where it is staged (`agents/state/jobs/<file>`).
 2. Add a row to the *Ask the owner* table in `agents/state/overlord.md` using the Edit tool. Use the next free `#`,
    today's date, initiative `- (JOB <what> · <job session id>)`, the ask in one paragraph, and the
    staged-where file. Leave the answer cell empty. Commit and push (`desk: ask #N from JOB <what>`).
-3. `agents/bin/push "Ask #N — <what>" "<one-line summary>. Answer in the DESK session."`. If the push
+3. `agents/bin/push --channel asks "Ask #N — <what>" "<one-line summary>. Answer in the DESK session." "https://claude.ai/code/$(cut -f1 agents/state/sessions/desk)"`
+   (the tap opens this session; docs/phone-notifications.md). If the push
    fails, put the error in the row and carry on.
 4. Retitle yourself `? DESK - <k> waiting`, where k = open rows in *Ask the owner* whose initiative
    cell names a JOB session.

@@ -62,6 +62,8 @@ AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
   printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$(date -Is)" "$9" "$2" "$(jq -r .turns <<<"$r")" "$(jq -r .cost <<<"$r")" "$(jq -r .duration_s <<<"$r")" "$(jq -r .subtype <<<"$r")" "${11}" >> "${10}"
   # plan usage windows as the CLI reported them during this run (added 2026-09-30, owner: track toward the Pro goal)
   jq -r "select(.type==\"rate_limit_event\") | .rate_limit_info.unifiedWindows | [(.five_hour.utilization // \"\"), (.five_hour.resetsAt // \"\"), (.seven_day.utilization // \"\"), (.seven_day.resetsAt // \"\")] | @tsv" "$6" 2>/dev/null | tail -1 | sed "s|^|$(date -Is)\t$9\t|" >> "$5/agents/state/plan-usage.tsv"
+  # finish notice (added 2026-10-02, the owner "go on finish notices"): push to the owner + wake the starred LORD
+  "$5/agents/bin/finish-notice" "$9" >/dev/null 2>&1 || true
   ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" "$origin" >/dev/null 2>&1 &
 pid=$!
 echo "$pid" > "$REPO/agents/state/runs/$id.pid"

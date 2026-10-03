@@ -4,15 +4,56 @@
 # there is no option to change it (CLAUDE.md: second_phone is a household member, notify.notify broadcasts).
 # The HA token is read from k8s Secret monitoring/example-secret in-process and never printed.
 #
-# usage: agents/bin/push "<title>" "<message>"
+# usage: agents/bin/push [--channel <name>] [--dry-run] "<title>" "<message>" [<url>]
+#   <url>      tap target -> data.clickAction. Must be https:// on an allow-list host (claude.ai,
+#              infra.example and *.infra.example); anything else is refused.
+#   --channel  Android notification channel (asks | alerts | info); default none (HA's own default).
+#   --dry-run  print the JSON body that would be POSTed and exit; no token read, no network.
+# (url + --channel added 2026-10-02, initiative 50-notify-tap-targets.)
 set -euo pipefail
-[ $# -eq 2 ] || { echo "usage: push <title> <message>" >&2; exit 2; }
+export LC_ALL=C   # the URL regex below is the security check: ASCII ranges only
+usage() { echo "usage: push [--channel asks|alerts|info] [--dry-run] <title> <message> [<https-url>]" >&2; exit 2; }
+chan="" dry=0 pos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --channel) [ $# -ge 2 ] || usage; chan=$2; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    --) shift; pos+=("$@"); break ;;
+    -*) usage ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+[ ${#pos[@]} -eq 2 ] || [ ${#pos[@]} -eq 3 ] || usage
+if [ -n "$chan" ]; then
+  case "$chan" in asks|alerts|info) ;; *) echo "push: channel must be asks, alerts or info" >&2; exit 2 ;; esac
+fi
+url=${pos[2]:-}
+if [ -n "$url" ]; then
+  # https only; host (no userinfo, no port) must be claude.ai, infra.example, *.infra.example
+  re='^https://([A-Za-z0-9.-]+)(/[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*)?$'
+  [[ "$url" =~ $re ]] \
+    || { echo "push: url refused (https:// + plain host required)" >&2; exit 2; }
+  host=${BASH_REMATCH[1]}
+  case "$host" in
+    claude.ai|infra.example|*.infra.example) ;;
+    *) echo "push: url refused (host not on allow-list)" >&2; exit 2 ;;
+  esac
+fi
+body=$(python3 -c '
+import json, sys
+t, m, chan, url = sys.argv[1:5]
+b = {"title": t, "message": m}
+d = {}
+if url: d["clickAction"] = url
+if chan: d["channel"] = chan
+if d: b["data"] = d
+print(json.dumps(b))' "${pos[0]}" "${pos[1]}" "$chan" "$url")
+if [ "$dry" = 1 ]; then echo "$body"; exit 0; fi
 HA=http://192.0.2.235:8123
 tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' | base64 -d | tr -d '[:space:]')
 [ -n "$tok" ] || { echo "push: no token in monitoring/example-secret" >&2; exit 1; }
-body=$(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "message": sys.argv[2]}))' "$1" "$2")
 code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
-  -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+  -H @<(printf 'Authorization: Bearer %s\n' "$tok") -H 'Content-Type: application/json' \
   -d "$body" "$HA/api/services/notify/mobile_app_owner_phone")
 unset tok
 [ "$code" = 200 ] || { echo "push: HA returned $code" >&2; exit 1; }

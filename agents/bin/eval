@@ -270,6 +270,8 @@ def cmd_golden(args):
         elif a == "--persona": persona = next(it)
         elif a == "--model": model = next(it)
         elif a == "--dry-run": dry = True
+        else:  # 10-02: `golden --help` used to fall through and run the whole suite
+            print("usage: eval golden [--case id] [--persona p] [--model m] [--dry-run]", file=sys.stderr); return 2
     cases = sorted(d for d in (AG / "eval" / "golden").iterdir() if (d / "case.json").exists())
     if only: cases = [d for d in cases if d.name == only]
     if not cases: print("no matching golden case", file=sys.stderr); return 2

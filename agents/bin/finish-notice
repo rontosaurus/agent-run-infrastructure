@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# finish-notice <id> [--dry-run] — tell the owner and the starred LORD session that an overseer exited
+# (added 2026-10-02, overmind with owner: "go on finish notices" — two reports sat ~1 h unseen).
+# Called by agents/bin/dispatch's on-exit step; never fails the run (every step is best-effort).
+#
+#  1. phone push to the owner (agents/bin/push — target hard-coded to his the owner's phone inside push):
+#     title "<id> finished", message = the report's "## Outcome:" line.
+#  2. wake the starred LORD (agents/state/sessions/star-LORD): create a one-shot Routine bound to that
+#     session, due in ~1 min — a send_later equivalent. Bash cannot reach the claude-code-remote tools,
+#     so a headless Haiku call with ONLY the RemoteTrigger tool does the one POST. Only the validated
+#     <id> and session id reach the model —
+#     never report text (a report is overseer-written; no injection path into a tool that can
+#     create Routines).
+#
+# Cost: one Haiku call (~1-2 cents), NOT written to costs.tsv — outside the unattended ceiling by design.
+# Log: agents/state/runs/finish-notices.log (one line per step).
+set -uo pipefail
+REPO=/home/agent/framework
+id="${1:?usage: finish-notice <id> [--dry-run]}"; dry=0; [ "${2:-}" = --dry-run ] && dry=1
+[[ "$id" =~ ^[0-9]{2}-[a-z0-9-]+$ ]] || { echo "finish-notice: bad id" >&2; exit 2; }
+log="$REPO/agents/state/runs/finish-notices.log"; mkdir -p "$(dirname "$log")"
+say() { printf '%s\t%s\t%s\n' "$(date -Is)" "$id" "$*" | tee -a "$log"; }
+
+run="$REPO/agents/state/runs/$id.json"
+report=$(jq -r '.report // empty' "$run" 2>/dev/null)
+outcome=""
+[ -n "$report" ] && [ -f "$report" ] && outcome=$(grep -m1 -E '^#* *\**Outcome' "$report" | sed -E 's/^#* *\**Outcome:?\**:? *//')
+if [ -z "$outcome" ]; then
+  outcome="no report — $(jq -r '"exit \(.exit // "?"), \(.result.subtype // "?")"' "$run" 2>/dev/null)"
+fi
+outcome=$(printf '%s' "$outcome" | sed 's/\xe2\x80\x94/-/g; s/\xe2\x80\x93/-/g' | tr -cd '[:print:]' | cut -c1-160)
+
+# 1. push. The tap-target form exists once init/50-notify-tap-targets is merged; detect it.
+if grep -q -- '--channel' "$REPO/agents/bin/push"; then
+  pushcmd=("$REPO/agents/bin/push" --channel info "$id finished" "$outcome" "https://board.infra.example/")
+else
+  pushcmd=("$REPO/agents/bin/push" "$id finished" "$outcome")
+fi
+if [ $dry = 1 ]; then say "dry-run push: ${pushcmd[*]:1}"
+elif out=$("${pushcmd[@]}" 2>&1); then say "push ok: $outcome"
+else say "push FAILED: $out"; fi
+
+# 2. wake the starred LORD: a one-shot Routine (run_once_at ~1 min out) bound to the star-LORD session.
+# Tested 10-02: a scheduled one-shot posts INTO the bound session; RemoteTrigger "run" on a session-bound
+# Routine does NOT (it spawns a fresh Opus session, ~$0.23) — so never fire, always create.
+star=${FN_TARGET:-$(cut -f1 "$REPO/agents/state/sessions/star-LORD" 2>/dev/null)}   # FN_TARGET: tests only
+[[ "$star" =~ ^session_[A-Za-z0-9]+$ ]] || { say "wake skipped: no starred LORD session"; exit 0; }
+ENV_ID=env_01QTSnAzMAc8pxwdrqJVfJiK   # node1's Remote Control (bridge) environment
+at=$(date -u -d '+150 sec' +%Y-%m-%dT%H:%M:00Z)
+text="Finish notice: overseer $id exited. Newest agents/state/reports/$id-*.md; run record agents/state/runs/$id.json. Verify before believing (overlord.md step 4)."
+body=$(jq -cn --arg n "Finish notice $id" --arg at "$at" --arg s "$star" --arg e "$ENV_ID" --arg t "$text" --arg u "$(cat /proc/sys/kernel/random/uuid)" \
+  '{name:$n, run_once_at:$at, persistent_session_id:$s, persist_session:true, mcp_connections:[],
+    job_config:{ccr:{environment_id:$e, events:[{data:{isSynthetic:true, type:"user", uuid:$u, parent_tool_use_id:null, message:{role:"user", content:$t}}}]}}}')
+if [ $dry = 1 ]; then say "dry-run wake: would create one-shot at $at -> $star: $body"; exit 0; fi
+res=$(cd /tmp && AGENT_ROLE=notifier timeout 120 /home/agent/.local/bin/claude -p \
+  "Call the RemoteTrigger tool exactly once with action \"create\" and this exact JSON object as body: $body
+Then reply with only the created trigger id (trig_...) if it returned HTTP 200, otherwise FAIL plus the status line. Do nothing else." \
+  --model haiku --allowedTools RemoteTrigger --max-turns 3 2>&1 | tail -3 | tr '\n' ' ')
+if [[ "$res" =~ (trig_[A-Za-z0-9]+) ]]; then say "wake ok: one-shot ${BASH_REMATCH[1]} at $at -> $star"
+else say "wake FAILED: $res"; fi
+exit 0
