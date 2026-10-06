@@ -61,9 +61,16 @@ Habits the framework learned the hard way (spec 80 Log 09-17 → 09-25):
 - **Scout the schema before guessing a field.** For any API you have not called before (GraphQL, REST,
   a k8s CRD), have a `scout` read its schema/introspection/`--help` first; the 09-30 Unraid mutation
   guessed `state` for `desiredState` and burned a turn.
+- **Never wait on a Job, a watcher or a sleep longer than ~10 minutes.** A headless run ends the moment you
+  yield to a background task (`40-music-2c`, 2026-10-02: exited "waiting on the watcher", no report, 21 h
+  unnoticed). Write the report now as PARTIAL — name the Job, where its output lands and the exact check —
+  commit, and exit; the overlord's worker collects the result.
 - **Never dump a credential-bearing file** (`Preferences.xml`, UniFi `networkconf`, `*.ini`,
   `cookies.txt`, `.env`, kubeconfigs, **k8s Secrets incl. `metadata.annotations`** — `last-applied-configuration`
   embeds `data`): project the keys you need with `grep -o`/`jq 'del(.x_*)'`/`-o jsonpath='{.metadata.creationTimestamp}'`.
+  **The Plex token has one source** — Secret `media/media-issues` key `plex-token`, read into a variable in-process
+  (`kubectl -n media get secret media-issues -o jsonpath='{.data.plex-token}' | base64 -d`); never `Preferences.xml`
+  (`40-shoko-relay`, 2026-10-03). Brief your workers the same way.
 
 Stay inside your initiative. If you discover something else that is broken, write it under
 *Drift / friction* or *Needs the owner*; do not fix it.

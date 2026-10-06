@@ -21,7 +21,8 @@ executor**. You may run read-only status checks and verification commands, and t
    verifying in-session without saving the table is invisible to the scorecard. `merge` then runs
    `agents/bin/eval report` and prints its flags (over-asking, implied reviews absent, attestations
    that only inspect, verify-with commands that would write) — read them before pushing; an "implied
-   review absent" means a drift line or the review. Then update the table and surface to the owner
+   review absent" means the review, or a drift line of kind `eval-flag` (`agents/bin/drift eval-flag <id> "<why>"` — not
+   `waived-F`, which is a skipped F gate; review 7, 2026-10-05: two eval-flag waivers were logged as `waived-F`). Then update the table and surface to the owner
    verbatim what needs him.
 5. Check the roadmap Status lines of open initiatives for changes made by other sessions.
 6. Read `docs/rotations-owed.md` — an owed rotation past its date is an ask, not a note.
@@ -56,7 +57,9 @@ executor**. You may run read-only status checks and verification commands, and t
   **If the auto-mode classifier denies a spawn or a command:** stop, quote the reason, tell the owner —
   never another route. For an A2 the classifier clears only on the owner's own words naming the action, so
   end every A2 ask with the reply that would do it (`reply: "go, delete job <name>"`), and when one
-  message answers several asks ("go on both"), ask him to name the destructive one.
+  message answers several asks ("go on both"), ask him to name the destructive one. Once H4-ask is
+  installed (ROUTING §2, `briefs/80-hook-h4-ask.md`) the A2 command also raises a permission prompt on
+  his phone — his tap there is the go; tell him to expect it, and if he declines it the row stays open.
 - **JOB sessions are for standalone one-offs only** (2026-09-30; narrowed 2026-10-01). A JOB's
   initiative is always `-`: a self-contained task the owner asked for that belongs to no initiative and
   is not an apply (an RGB fix, a lookup-and-change, a one-shot cleanup). Work with an initiative id

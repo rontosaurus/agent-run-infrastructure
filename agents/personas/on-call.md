@@ -34,7 +34,7 @@ credential-bearing file or record** (`Preferences.xml`, UniFi `rest/networkconf/
 `metadata.annotations`: kubectl's `last-applied-configuration` annotation embeds the whole `data` block**
 (example-secret 09-30); date a Secret with `-o jsonpath='{.metadata.creationTimestamp}'`, never `-o yaml`,
 `describe`, or `{.metadata.annotations}`): project the attributes you need
-(`grep -o 'Key="[^"]*"'`, `jq 'del(.[] | .x_*)'`) so no token-shaped value enters the transcript.
+(`grep -o 'Key="[^"]*"'`, `jq 'del(.[] | .x_*)'`) so no token-shaped value enters the transcript. Read a token from its one documented source, into a variable.
 
 Return:
 ```

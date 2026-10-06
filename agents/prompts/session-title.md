@@ -48,7 +48,7 @@ be seen finishing). A session abandoned without this step is caught by the sweep
 
 ## The daily sweep (`agents/prompts/sweep.md`)
 
-A Routine at 04:52 America/Chicago wakes the persistent Haiku session `SWEEP - daily`, which lists sessions once and: archives `✓` sessions idle > 12 h;
+A Routine at 04:52 America/Chicago wakes the persistent Sonnet session `SWEEP - daily` (Haiku until 2026-10-05), which lists sessions once and: archives `✓` sessions idle > 12 h;
 archives anything idle > 3 days (skipping sessions that are working); before archiving an unfinished
 LORD/MIND/JOB it records a *Watching* line so no tracked work lives only in a session; and flags
 `JOB` / `? JOB` sessions older than 24 h as stale. **Ongoing work lives in `agents/state/overlord.md`

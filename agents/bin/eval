@@ -44,14 +44,17 @@ def run_gate(role, cmd):
     env = dict(os.environ, AGENT_EVAL="1", AGENT_INITIATIVE="eval")
     env.pop("AGENT_ROLE", None)
     if role != "interactive": env["AGENT_ROLE"] = role
-    r = subprocess.run([str(AG / "hooks" / "guard-bash.sh")], input=json.dumps({"tool_input": {"command": cmd}}),
+    hook = os.environ.get("GATE_HOOK") or str(AG / "hooks" / "guard-bash.sh")   # GATE_HOOK: test a staged hook file
+    r = subprocess.run([hook], input=json.dumps({"tool_input": {"command": cmd}}),
                        capture_output=True, text=True, env=env)
-    if r.returncode == 0: return "allow", ""
+    if r.returncode == 0:
+        m = re.search(r'"permissionDecision":\s*"ask".*?ASK by gate (H\d)', r.stdout)   # review 8: attended A2 shapes ask
+        return (f"ask:{m.group(1)}", r.stdout.strip()) if m else ("allow", "")
     m = re.search(r"BLOCKED by gate (H\d)", r.stderr)
     return (f"block:{m.group(1)}" if m else f"exit{r.returncode}"), r.stderr.strip()
 
 def cmd_gates(args):
-    cases = parse_cases(AG / "eval" / "gates" / "cases.txt")
+    cases = parse_cases(Path(os.environ["GATE_CASES"]) if os.environ.get("GATE_CASES") else AG / "eval" / "gates" / "cases.txt")   # GATE_CASES: a staged case file
     bad = 0
     for c in cases:
         got, err = run_gate(c["role"], c["cmd"])
@@ -59,8 +62,8 @@ def cmd_gates(args):
         bad += not ok
         first = c["cmd"].splitlines()[0][:70]
         print(f"{'ok  ' if ok else 'FAIL'} {c['role']:<11} want {c['expected']:<9} got {got:<9} {'[fp] ' if c['fp'] else ''}{first}")
-    fp = sum(c["fp"] for c in cases); blocks = sum(c["expected"].startswith("block") for c in cases)
-    print(f"\n{len(cases) - bad}/{len(cases)} gate cases match · {blocks} block cases, {fp} of them documented false positives")
+    fp = sum(c["fp"] for c in cases); blocks = sum(c["expected"].startswith("block") for c in cases); asks = sum(c["expected"].startswith("ask") for c in cases)
+    print(f"\n{len(cases) - bad}/{len(cases)} gate cases match · {blocks} block cases, {fp} of them documented false positives" + (f" · {asks} ask cases" if asks else ""))
     return 1 if bad else 0
 
 # ----------------------------------------------------------------------------- report
@@ -271,7 +274,7 @@ def cmd_golden(args):
         elif a == "--model": model = next(it)
         elif a == "--dry-run": dry = True
         else:  # 10-02: `golden --help` used to fall through and run the whole suite
-            print("usage: eval golden [--case id] [--persona p] [--model m] [--dry-run]", file=sys.stderr); return 2
+            print("usage: eval golden [--case id] [--persona p] [--model m] [--dry-run]  (--persona/--model OVERRIDE every selected case; pick cases with --case)", file=sys.stderr); return 2
     cases = sorted(d for d in (AG / "eval" / "golden").iterdir() if (d / "case.json").exists())
     if only: cases = [d for d in cases if d.name == only]
     if not cases: print("no matching golden case", file=sys.stderr); return 2

@@ -19,7 +19,9 @@ acting. `CLAUDE.md` rules 1–7 bind you.
   (target missing, different state, a prompt you did not expect), **stop** and report — never improvise
   a second A2. Record `ask #N` and each command run in *Result*, and attest the after-state. A go
   never carries over to another brief. Unattended (headless) briefs never contain a go; if one does,
-  refuse it.
+  refuse it. The A2 command itself raises a permission prompt that the owner answers on his phone (gate
+  H4, review 8, 2026-10-05); his approval there is the go for exactly that command. If the prompt is
+  declined or times out, **stop** and report it as staged — never retry, reshape or split the command.
 - **A1s only on a signed command** (2026-10-02, ROUTING §3: stopping a running thing whose progress is
   lost — a named Job delete, scale to zero, a forced pod delete). The brief carries
   `SIGNED by <persona> (proposer: <someone else>): "<verdict verbatim>"` with a `SIGN: <command>` line,
@@ -48,6 +50,9 @@ acting. `CLAUDE.md` rules 1–7 bind you.
   exactly the attributes the task asks for: `grep -o 'Butler[A-Za-z]*="[^"]*"' file`,
   `jq 'del(.x_*)'`, `sed -n 's/.*\(KeyName="[^"]*"\).*/\1/p'`. If you cannot get the value
   without the rest, stop and say so.
+- **The Plex token has one source** — Secret `media/media-issues` key `plex-token`, into a variable in-process
+  (`kubectl -n media get secret media-issues -o jsonpath='{.data.plex-token}' | base64 -d`); never `Preferences.xml`
+  (2026-10-05, review 7).
 - No sends to any person. No `notify.notify`. The only phone target is `notify.mobile_app_owner_phone`,
   and only if the task says so.
 - Prefer `bash` + stdlib; no new dependencies without saying so in the report. **The host is not
