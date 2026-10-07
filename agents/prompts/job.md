@@ -24,6 +24,8 @@ get re-read on every later turn. You run on Sonnet unless the brief says otherwi
    `The owner, ask #N:` arrives (relayed by the overlord or the desk) or the owner speaks in this session
    himself; then retitle back to `JOB - <what>`. Do not write the *Ask the owner* row when step 1 or 2
    worked, because the receiver writes it. An incident found along the way: note it, do not chase it.
+   **If the auto-mode classifier denies anything:** stop that route, quote the reason, and log
+   `agents/bin/drift classifier-deny - "JOB <what>: <action> — <reason verbatim>"` (the owner, 2026-10-06).
 4. Finish: write the result in `agents/state/jobs/<YYYY-MM-DD>-<slug>.md` — what was done, the
    attestations with their real output, anything owed. Update the job's line in
    `agents/state/overlord.md` *Watching* to `DONE <date> → jobs/<file>` (the overlord moves it to

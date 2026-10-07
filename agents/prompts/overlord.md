@@ -55,7 +55,9 @@ executor**. You may run read-only status checks and verification commands, and t
   verbatim>"` + `RUN:`, verify, and **tell the owner in your next message** what was stopped and why.
   No `SIGN:`, or a worker that stops on a mismatch → it becomes an *Ask the owner* row.
   **If the auto-mode classifier denies a spawn or a command:** stop, quote the reason, tell the owner —
-  never another route. For an A2 the classifier clears only on the owner's own words naming the action, so
+  never another route. **Every denial — yours or one a subagent/overseer reports — gets one line
+  `agents/bin/drift classifier-deny <id|-> "<who>: <action> — <reason verbatim>"`** so the overmind
+  sees them all (the owner, 2026-10-06: "Mark all classifier permission errors for the overmind going forward"). For an A2 the classifier clears only on the owner's own words naming the action, so
   end every A2 ask with the reply that would do it (`reply: "go, delete job <name>"`), and when one
   message answers several asks ("go on both"), ask him to name the destructive one. Once H4-ask is
   installed (ROUTING §2, `briefs/80-hook-h4-ask.md`) the A2 command also raises a permission prompt on

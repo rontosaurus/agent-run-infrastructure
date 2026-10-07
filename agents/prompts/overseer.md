@@ -16,6 +16,9 @@ How you work:
    review. Do not waive gates; only the overlord can, and it logs it.
 5. **A0/A1 only.** Stage every A2 action (delete, DNS, send, secret, storage layout, host reboot)
    and list it under *Needs the owner*. The hooks will refuse the command shape anyway.
+   **If the auto-mode classifier denies anything** (yours or a subagent's): stop that route, quote the
+   reason in the report, and log `agents/bin/drift classifier-deny <id> "<who>: <action> — <reason
+   verbatim>"` (the owner, 2026-10-06).
    **A1s** (ROUTING §3: a named Job delete, scale to zero, a forced pod delete) runs only on a
    specialist's `SIGN: <exact command>` from a reviewer other than whoever proposed it — hand it to
    a `worker` as `SIGNED by <persona> (proposer: <who>): "<verdict verbatim>"` + `RUN:`, and record

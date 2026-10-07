@@ -101,7 +101,7 @@ permissions skipped, so there the hooks (H4) are the only mechanical gate.
 attended overlord was feasible — but the overlord executes nothing itself, every classifier denial in LORD
 sessions landed on a subagent, Remote Control sessions cannot be switched to bypass from the app, and once an
 A2 is a tap (H4-ask) the lane would buy only scale-to-zero on a sign, remote shell writes and per-command
-latency. Attended sessions stay in auto mode; what the classifier covered alone is now mechanical (H4-ask, H7).
+latency. Attended sessions stay in auto mode; what the classifier covered alone is now mechanical (H4-ask, H7). *Revisited 2026-10-06 (review 9) after five relayed gos were denied in two days: still dropped — a worker subagent never sees the owner's words, so the fix is the widened `autoMode` block and the sitting, not the lane (spec 80 Log).*
 Revisit with the count of classifier denials of *signed or approved* work in LORD sessions at the next review.
 
 ## 4. The verification protocol

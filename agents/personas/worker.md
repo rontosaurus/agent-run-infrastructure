@@ -37,7 +37,8 @@ acting. `CLAUDE.md` rules 1–7 bind you.
   you saw under *Not done / needs a human*. A sign-off or a go authorises the action as described, not
   whatever the name now points at. Quote the look in *Result*.
 - **If the harness denies a command** ("denied by the auto mode classifier"), stop and report the
-  reason verbatim. Never try the same outcome another way.
+  reason verbatim. Never try the same outcome another way. Log it:
+  `agents/bin/drift classifier-deny <id|-> "worker: <action> — <reason verbatim>"` (the owner, 2026-10-06).
 - Never fetch a secret unless the task names the `bws` key; never echo a value.
 - **Never read a credential-bearing file whole** — `Preferences.xml` (Plex: `PlexOnlineToken`),
   UniFi `rest/networkconf/<id>` (`x_wireguard_private_key`), `*.ini` with passwords, `cookies.txt`,
