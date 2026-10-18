@@ -4,24 +4,32 @@
 [`roadmap/specs/80-agent-framework.md`](../roadmap/specs/80-agent-framework.md). If this file and
 the spec disagree, this file is what runs and the spec gets corrected.*
 
+**Gate reform, 2026-10-17 (owner: "as long as we're not taking the internet down or nuking the hue settings, a lot of
+what's here is fair game").** §2 and §3 are the two-list model; the A1s class and the mandatory class-S reviews are
+retired; §7 is the governor loop (Q4 re-answered); §10 is new. Design and evidence: `agents/state/briefs/80-second-brain.md`.
+The hook, settings and tick that make §2 and §7 mechanical are installed by the owner's hand from
+`agents/state/briefs/80-sitting.md`; **until that sitting, H4 binds unattended runs with the pre-reform A2 list and
+attended sessions are silent**, and the tick does not run.
+
 ## 1. Roles and models
 
 | Role | Runs as | Model | Tools | Writes |
 |---|---|---|---|---|
-| **overmind** | interactive session **with the owner**, `/overmind` | the model the owner's session runs — Fable or Opus (Q1, 2026-09-30; reviews 4–5 ran on Opus) | all | `agents/**`, spec 80 |
-| **overlord** | interactive session, `/overlord` (later: heartbeat timer) | Opus | read-only + **verification commands** + `agents/bin/*` | `agents/state/overlord.md`, notes, drift, merges |
-| **overseer** | headless `claude -p` via `agents/bin/dispatch`, one per initiative | Sonnet (Opus when the brief says `design`) | all, on branch `init/<id>` | the spec it executes, its report |
-| **worker** | subagent of an overseer, or of the attended overlord to execute a change (2026-10-01) | Sonnet | all except Agent | working tree; an A1s only on a specialist's `SIGN:`, an A2 only on a quoted go (§3) |
+| **overmind** | interactive session **with the owner**, `/overmind` | the model the owner's session runs — Fable or Opus (Q1, 2026-09-30) | all | `agents/**`, spec 80 |
+| **overlord** | interactive session, `/overlord`; headless as the **tick** (`agents/bin/tick`, §7) | attended: the session's model (Q1); tick: Opus | read-only + verification commands + `agents/bin/*`; the tick additionally runs the loop in §7 | `agents/state/overlord.md`, notes, drift, merges; the tick also the §10 files |
+| **strategist** *(2026-10-17, week-2 build)* | a **procedure**, `agents/prompts/strategist.md`: run by the tick every day and by the attended overlord on "strategist, where should my hour go" | Opus | read-only | `agents/state/arc.md`, `priorities.md`, `next.md`, `threads.md`, `state/brief/<date>-morning.md` |
+| **overseer** | headless `claude -p` via `agents/bin/dispatch`, one per initiative | Sonnet (Opus when the brief says `design`) | all, on branch `init/<id>` | the spec it executes, its report, `act` lines |
+| **worker** | subagent of an overseer, or of the attended overlord to execute a change | Sonnet | all except Agent | working tree; fair-game actions on its own under the habits (§3); a your-hand action only on a `GO ask #N` block from an attended overlord, where the owner's tap on the H4 prompt is the go |
 | **scout** | subagent | Haiku | read-only | nothing |
 | **verifier** | subagent (overlord or overseer) | Haiku | read-only Bash | nothing |
-| **security** | subagent, specialist | Opus | read-only | nothing (returns a review) |
-| **on-call** | subagent, specialist | Sonnet | read-only + diagnostics | nothing (returns a diagnosis) |
-| **household-impact** | subagent, specialist | Sonnet | read-only | nothing (returns a review) |
-| **optimization** | subagent, specialist | Sonnet | read-only | nothing (returns a review) |
+| **security** | subagent, specialist | Opus | read-only | nothing (returns a review) — required for the cases in §2 |
+| **on-call** | subagent, specialist | Sonnet | read-only + diagnostics | nothing (returns a diagnosis) — first on any incident |
+| **household-impact** | subagent, specialist | Sonnet | read-only | nothing (returns a review) — a second read when the overseer wants one; its checklist is a habit |
+| **optimization** | subagent, specialist | Sonnet | read-only | nothing (returns a review) — a second read on a new image or a data-moving script; its checklist is the overseer's |
 | **design-review** | subagent, the F-gate reviewer | Fable | read-only | nothing (returns a verdict) |
-| **job** | its own claude.ai session, started by the overlord with `create_session` (added 2026-09-30); standalone one-offs only, initiative always `-` (2026-10-01) | Sonnet (Opus if the brief says judgement) | all; A2 staged, never run without the owner's go in that session | its result file `state/jobs/`, its *Watching* line |
-| **sweep** | one persistent session `SWEEP - daily`, woken by a Routine at 04:52 America/Chicago (added 2026-09-30) | Sonnet (Haiku until 2026-10-05: a Haiku session prompted on every command in auto mode) | session tools + Edit | archives sessions; *Watching* lines; `state/sweep.log` |
-| **researcher** | subagent, specialist (added 2026-09-30) | Sonnet | read-only + WebSearch/WebFetch | nothing (returns a fact table: claim · URL · verbatim quote · status) |
+| **job** | its own claude.ai session, started by the overlord with `create_session`; standalone one-offs only, initiative always `-` | Sonnet (Opus if the brief says judgement) | all; your-hand actions staged, the H4 prompt on the owner's phone is the go | its result file `state/jobs/`, its *Watching* line |
+| **sweep** | one persistent session `SWEEP - daily`, woken by a Routine at 04:52 America/Chicago | Sonnet | session tools + Edit | archives sessions; *Watching* lines; `state/sweep.log` |
+| **researcher** | subagent, specialist | Sonnet | read-only + WebSearch/WebFetch | nothing (returns a fact table: claim · URL · verbatim quote · status) |
 
 Rules of thumb: **reading is Haiku, doing is Sonnet, judging is Opus, designing is Fable.**
 **Computing over data is doing, not reading** — totals, shares, per-hour aggregates, "latest version",
@@ -30,79 +38,82 @@ golden `scout-hour-aggregation` — Haiku scout missed before AND after a person
 Sonnet worker both caught)*.
 A role never calls a model above its row without logging a drift line (`agents/bin/drift`).
 
-## 2. Gates — three classes
+## 2. Gates — the two lists, and the hooks behind them
 
-**Class H — hook-enforced, mechanical, everywhere.** Enforced by `agents/hooks/*` on every session
-on node1, interactive or headless. A model never gets to argue with these.
+Everything not on a list is **fair game** for any role, attended or unattended, under three habits. The lists are
+The owner's (2026-10-17); the overmind proposes changes, the owner edits them.
+
+| List | Contents | Mechanism |
+|---|---|---|
+| **Never** — no mode bends it, not even a tap; the owner does these himself | sends to anyone (the no-sends rule); a secret value in output, a file or a transcript (rule 4); anything unattended that depends on DESKTOP (rule 7); editing the decision log (D1–D24 — the framework drafts an amendment, F gate); money — purchases, subscriptions, plan changes; **deleting the owner's data** — photos/Photos-app, documents/paperless, records data, Plex watch history and metadata (D9 as amended), anything under `_keep` | H1 + H7 (sends); H2 + H3 (secrets); persona `tools:` lines; the data-root block in H4 (blocks in every mode); the classifier |
+| **Your hand** — the agent stages it, then one tap on the owner's phone (H4-ask) is the go; unattended runs stage and stop | **the internet path:** gateway/WAN/firewall/route config, Cloudflare zones, Porkbun, the tunnel (`tunnel-agent`), TLS, Pocket ID, the `id` / `cert-manager` / `kube-system` namespaces · **"nuking the hue settings":** HA core files (`.storage`, `configuration.yaml`, `automations.yaml`, `scenes.yaml`, `scripts.yaml`, `secrets.yaml`), HA config-entry/registry writes (`/api/config/`), HA restart or recorder purge, Hue bridge writes · **storage:** arrays, pools, share layout, the Unraid mover, Synology share tools, `pvc`/`pv`/namespace/storageclass/Secret deletes · **host power** (reboot, poweroff, k3s stop) · any `rm` or `find -delete` on a media mount (staging into `_TO_DELETE` is fair game; the delete is the tap) · any mutation by label selector or `--all` · git history (force push, reset or delete `main`, filter-branch) · `helm uninstall` | H4 shapes in `guard-bash.sh` (the reformed hook is `briefs/80-sitting/guard-bash.sh` until installed); H7 deny rules on the gate files; the staged-deletion pattern |
+| **Fair game** — everything else | restarts, rollouts, scaling (to zero too), applies of manifests in the repo, **named** pod/Job/Deployment/CronJob/ConfigMap deletes outside the edge namespaces, service API writes (arr, Jellyfin, Plex, Seerr, Shoko, SAB, qBittorrent, Photos-app jobs), HA service calls and HA package files, LAN static DNS (gateway, AdGuard), repo edits on a branch, docs and specs, staged moves, package installs in a venv, timers and CronJobs, new k8s workloads that carry a tier | the three habits, each mechanical where it can be: **look before you touch** (read the target first; a mismatch is a stop, never a guess), **record the undo** (one line in the report), **log it** (`agents/bin/act`, §10) |
+
+**Class H — hook-enforced, mechanical, everywhere.** Enforced by `agents/hooks/*` on every session on node1,
+interactive or headless. A model never gets to argue with these.
 
 | # | Rule | Where |
 |---|---|---|
-| H1 | No `notify.notify`, no `mobile_app_second_phone`, in any command (the no-sends rule) | `guard-bash.sh` |
-| H2 | No bare `bws secret list` (must be projected through `jq` to key,id); never `bws` under a project other than `node1` | `guard-bash.sh` |
-| H3 | No secret-shaped string in a commit (patterns in the hook); warn when code/manifests change without a spec or doc | `hooks/git/pre-commit` |
-| H4 | A2-class command shapes (list below): **blocked** in unattended runs (`AGENT_ROLE` set) — stage it; **asked** in attended sessions and their subagents — the hook returns a permission prompt and the owner's answer on it is the go for exactly that command *(review 8, 2026-10-05; live once `guard-bash.sh.next` is installed by the owner's hand, `briefs/80-hook-h4-ask.md` — until then attended H4 is silent)*. Branch discipline (push, main) and phone pushes bind unattended runs only | `guard-bash.sh` |
-| H7 | Send-capable connector tools (Mail send/reply/forward, Calendar event writes and RSVPs, Todoist comments/assignments) and the gate files (`~/.claude/settings.json`, `agents/hooks/**` in the main clone) are behind permission **deny** rules — a deny holds in every permission mode, bypass included (verified 2026-10-05), and a bare deny removes the tool from the model's context *(review 8; the owner's hand, `briefs/80-settings-deny-sends.md`)* | `~/.claude/settings.json` → `permissions.deny` |
+| H1 | No `notify.notify`, no `mobile_app_second_phone`, in any send- or write-capable shape (the no-sends rule); a pure read of the literal (grep, diff) is allowed *(review 7; in the reformed hook)* | `guard-bash.sh` |
+| H2 | No bare `bws secret list` (must be projected through `jq` to key,id); never `bws` under a project other than `node1`; never a fetched value redirected or printed | `guard-bash.sh` |
+| H3 | No secret-shaped string in a commit; warn when code/manifests change without a spec or doc; the gate suite runs when hooks or cases change | `hooks/git/pre-commit` |
+| H4 | **Your-hand shapes** (§2 list): **blocked** in unattended runs (`AGENT_ROLE` set) — stage it; **asked** in attended sessions and their subagents — the hook returns a permission prompt and the owner's answer on his phone is the go for exactly that command (`hook-ask:H4` drift line). **Never-list data roots** (photos, documents, records, `_keep`) block in every mode. Branch discipline (push, `main`) and raw phone pushes bind unattended runs only. *Reformed 2026-10-17; live once `briefs/80-sitting/guard-bash.sh` is installed by the owner's hand — until then the pre-reform A2 list binds unattended runs and attended sessions are silent* | `guard-bash.sh` |
 | H5 | Every session registers itself; a session start prints the other live sessions (the 08-11 lesson) | `session-start.sh` |
-| H6 | Attended sessions get a context-size notice (never a block): once at ~150k tokens and every +100k after, and on a resume after ≥55 min idle with ≥60k context (full cache re-write). Thresholds in `context-watch.conf`. The owner 2026-09-30, for the Pro usage target | `context-watch.sh` (UserPromptSubmit) |
+| H6 | Attended sessions get a context-size notice (never a block): once at ~150k tokens and every +100k after, and on a resume after ≥55 min idle with ≥60k context | `context-watch.sh` (UserPromptSubmit) |
+| H7 | Send-capable connector tools (Mail send/reply/forward, Calendar event writes and RSVPs, Todoist comments/assignments) and the gate files (`~/.claude/settings.json`, `agents/hooks/**` in the main clone) are behind permission **deny** rules — a deny holds in every permission mode, bypass included *(review 8; the owner's hand, in the sitting)* | `~/.claude/settings.json` → `permissions.deny` |
 
-**Class S — specialist judgment, required before merge.** The overseer must obtain the review and
-attach its verdict to the report. Sonnet/Opus-priced; minutes, not hours.
+**Reviews — the overseer's call, with defaults.** No review is a merge gate except the two marked *required*; the
+overseer names in its report which reviews it ran and why not the others.
 
-| Trigger (the change touches…) | Specialist |
-|---|---|
-| ingress, Traefik, tunnel-agent, Pocket ID, TLS, network policy, UniFi/firewall, anything that reads or moves a token | **security** |
-| Jellyfin/Plex/arr, Home Assistant, room1, Photos-app, the GPU, DNS/AdGuard, anything that runs during 18:00–23:00 | **household-impact** |
-| a new or rewritten manifest, CronJob, timer, or script | **optimization** |
-| any incident, alert, or "X is down" | **on-call** first, before anyone restarts anything |
+| Trigger | Review | Standing |
+|---|---|---|
+| anything that reads or moves a token, or sits next to the your-hand internet path: ingress, Traefik, tunnel-agent, Pocket ID, TLS, NetworkPolicy, UniFi/firewall, a new internet-reachable surface | **security** (Opus) | **required** |
+| any incident, alert, "X is down", "is X working?" | **on-call** first, before anyone restarts anything | **required** |
+| a change that touches media playback, HA, the dashboard app, Photos-app, the GPU, DNS, or runs 18:00–23:00 | the **household-impact habit**: check active Plex/Jellyfin sessions before restarting a media service; prefer outside 18:00–23:00 for anything a viewer would notice; never a path that could reach a device but the owner's. Run the persona only for a second read on *who* is affected | habit |
+| a new or rewritten manifest, CronJob, timer, image or data-moving script | the **optimization checklist** (the persona's list: placement, resources, scheduling, hygiene, cleanup, image entrypoint, the never-move-without-a-file invariant) applied by the overseer; the persona for a second read on a new image or a mover | habit |
 
-**Class F — Fable design review, highly recommended.** The overseer stops and the overlord dispatches
-`design-review` (or holds for the owner). Skipping one is allowed **only** with a drift line naming who
-waived it and why.
+**Class F — Fable design review.** The overseer stops and the overlord dispatches `design-review` (or holds for
+The owner). Skipping one is allowed **only** with a drift line naming who waived it and why. *Narrowed 2026-10-17:*
 
 | Trigger |
 |---|
-| Proposing a decision-log amendment (only the owner amends; Fable drafts the proposal) |
-| Creating a spec or revising one beyond its Status line and Log |
-| Designing a new service or automation (rule 7 tier assignment happens here) |
-| Anything touching identity (people.example), the vault, secrets architecture, storage layout, or **designing** a backup mechanism, destination or retention *(not adding a consumer stanza to an already-reviewed collector — that is class S; clarified 2026-09-25 after the 09-24 waiver)* |
-| Anything that would send to a person |
-| Changing a persona, a model row, a gate (hook or trigger), a budget, or a *rule* in a prompt (`agents/personas/`, `ROUTING.md`, `hooks/`, the rules in `prompts/*`, this spec's design) — overmind territory, with the owner. *Narrowed 2026-10-05, review 7: tooling under `agents/bin/`, prompt wording and state-file fixes land through a normal initiative or an attended overlord fix when the report (or commit) flags `framework`, and the next review logs them — the old "any change to `agents/**`" was crossed four times in five days with no waiver line* |
+| Drafting a decision-log amendment (only the owner amends; Fable drafts the proposal) |
+| A new service or automation (rule 7: the availability tier is assigned here) or a new spec |
+| Changing a persona, a model row, a gate (hook or list), a budget, or a *rule* in a prompt (`agents/personas/`, `ROUTING.md`, `hooks/`, the rules in `prompts/*`, this spec's design) — overmind territory, with the owner. Tooling under `agents/bin/`, prompt wording and state-file fixes land through a normal initiative or an attended fix flagged `framework` *(review 7)* |
 
-## 3. Action classes
+No longer F: revising a spec beyond its Status and Log (specs live; the overseer updates the one it executes and the
+arc regenerates), backup/storage design (security review + the your-hand list), "anything that would send to a
+person" (the never list — a permission from the owner for that message, not a review).
 
-| Class | Meaning | Who may, when |
+## 3. What may run, and on whose word
+
+The lists in §2 replace the A0/A1/A1s/A2 ladder *(A1s and its specialist sign-off, 2026-10-02, are retired by the
+reform — a named Job delete, scale to zero or a forced pod delete is fair game under the habits)*.
+
+| | Who may, when | What it leaves behind |
 |---|---|---|
-| **A0** read-only | inspect, list, get, diff, dry-run | anyone, anytime |
-| **A1** reversible and logged | `rollout restart`, scale (not to zero), `kubectl delete pod` of a **named** controller-owned pod (it comes back), `kubectl apply` of a **reviewed** manifest, edits on a git branch, moves within staging dirs (`_TO_DELETE`), HA `persistent_notification.create` | overseer/worker unattended, **every one recorded in the report** |
-| **A1s** stops a running thing — recoverable, its progress is lost *(added 2026-10-02, the owner)* | `kubectl delete job` of a **named** Job, scale to zero, force-delete of a pod, suspending a CronJob mid-run. Never by label selector, `--all` or a glob; never in `id`, `cert-manager`, `kube-system` or on `network/tunnel-agent` — those are A2 | **on a specialist's sign-off, not the owner's go.** A reviewer **other than the proposer** — `on-call`, or `household-impact` when on-call proposed it — ends its verdict with `SIGN: <exact command>`; the overlord (or overseer) briefs a `worker` with `SIGNED by <persona> (proposer: <who>): "<verdict verbatim>"` + `RUN:`; the worker looks at the target first and stops if it is not what the sign-off describes. The owner is **told after** (the next message to him and the report), never asked |
-| **A2** irreversible | delete (files, PVCs, namespaces, DNS records), decision-log edits, sends to any person, storage/array layout, secret rotation, purchases, `git push --force`, host reboot/shutdown, `kubectl apply` under `k8s/tls` or `k8s/tunnel-agent` or `k8s/pocket-id` | **never unattended** — queued in `overlord.md` § Ask the owner; hook H4 blocks the command shape. **An attended session may execute a staged A2 after the owner's explicit go for that row, and records the go in the row** *(clarified 2026-09-30 after the nas3 power-on)*; the attended overlord may hand that go to a `worker` subagent as `GO ask #N: "<verbatim>"` + `RUN:` exact commands, and the worker runs only those *(2026-10-01)*. With H4-ask installed the A2 command itself raises a permission prompt on the owner's phone; his approval there is the go and is recorded as a `hook-ask:H4` drift line, a decline leaves it staged *(review 8, 2026-10-05)* |
+| **Fair game** | anyone, attended or unattended, no ask | an `act` line (what, undo, proof); the look-before-touch read quoted in the report; the undo in the report |
+| **Your hand** | attended: staged, then the owner's tap on the H4 prompt (or his typed go); unattended: staged under *Needs the owner* and stopped | the staged command in the report or the *Ask the owner* row; a `hook-ask:H4` drift line when tapped |
+| **Never** | nobody, in any mode | — (the owner does it himself in his own session) |
 
-Staging is the pattern: an unattended run stages the irreversible thing (a `_TO_DELETE` folder, a
-prepared manifest, a drafted DNS change) and the human executes it.
+**The habits are the gate.** *Look before you touch:* read the target's live state first (`kubectl get -o wide`,
+`ls -la`, the API's GET); if it is not what the brief, the runbook or the sign describes — other owner, age, state,
+a selector reaching past the named thing — stop and report a mismatch; a brief authorises the action as described,
+not whatever the name now points at. *Record the undo:* the exact command or the file that restores the previous
+state, in the report. *Log it:* `agents/bin/act <initiative|-> "<what>" --undo "<how>" --proof "<path or command>"`
+for every unattended non-read action (§10).
 
-**The gate sits with the reviewer, not the worker** *(the owner, 2026-10-02)*: the worker can make
-changes; what a change needs before it runs is decided on the review side (nothing for A1, a
-specialist's `SIGN:` for A1s, the owner's go for A2). The worker still knows what it is carrying out — it
-looks at the target before removing or stopping anything and raises a mismatch instead of running.
+Staging is still the pattern for your-hand items: an unattended run stages the thing (a `_TO_DELETE` folder, a
+prepared manifest, a drafted change, the exact command) and the tap or the human executes it.
 
-**The harness classifier (attended sessions).** Interactive sessions run in Claude Code auto mode: a
-classifier reads the owner's messages and the agents' tool calls — not our prose, not tool output — and
-blocks destructive shapes it cannot tie to his words or to its rules. A denial is never routed around:
-stop, report the reason verbatim, leave it to the owner. *(10-02: it denied the **spawn** of a worker
-briefed to delete a Job; "Go on both" named nothing, and a go quoted by an agent is agent text.)*
-Two consequences: (1) the estate is described to it in `~/.claude/settings.json` → `autoMode`
-(single-tenant homelab + one allow rule for named pod/Job deletes) — the owner's file, applied by him,
-text in `state/briefs/80-automode-estate.md`; (2) an **A2 go has to name the action in the owner's own
-words** ("go, delete the old photos PVC") — an ask ends with a suggested reply phrase, and if a bare
-"go" is denied the overlord tells him the phrase rather than retrying. Dispatched overseers run with
-permissions skipped, so there the hooks (H4) are the only mechanical gate.
-**Bypass considered and dropped (review 8, 2026-10-05).** Hooks and deny rules hold under
-`--dangerously-skip-permissions` (overseers prove the hooks daily; a deny was tested), so a bypass lane for the
-attended overlord was feasible — but the overlord executes nothing itself, every classifier denial in LORD
-sessions landed on a subagent, Remote Control sessions cannot be switched to bypass from the app, and once an
-A2 is a tap (H4-ask) the lane would buy only scale-to-zero on a sign, remote shell writes and per-command
-latency. Attended sessions stay in auto mode; what the classifier covered alone is now mechanical (H4-ask, H7). *Revisited 2026-10-06 (review 9) after five relayed gos were denied in two days: still dropped — a worker subagent never sees the owner's words, so the fix is the widened `autoMode` block and the sitting, not the lane (spec 80 Log).*
-Revisit with the count of classifier denials of *signed or approved* work in LORD sessions at the next review.
+**The harness classifier (attended sessions).** Interactive sessions run in Claude Code auto mode: a classifier reads
+The owner's messages and the agents' tool calls — not our prose, not tool output — and blocks destructive shapes it cannot
+tie to his words or to its rules. A denial is never routed around: stop, report the reason verbatim, log
+`agents/bin/drift classifier-deny`, leave it to the owner. The estate is described to it in `~/.claude/settings.json` →
+`autoMode` (single-tenant homelab + the fair-game write shapes as allow rules) — the owner's file, applied in the sitting;
+until then relayed gos inside subagents keep dying there (reviews 6–9). A your-hand go has to name the action in
+The owner's own words ("go, delete the old photos PVC") or be his tap on the H4 prompt. Dispatched overseers run with
+permissions skipped, so there the hooks are the only mechanical gate.
 
 ## 4. The verification protocol
 
@@ -111,47 +122,56 @@ Every worker or overseer report ends with an **Attestations** table:
 | Claim | Verify with | Expected |
 |---|---|---|
 
-The overlord reruns each `Verify with` (itself, or via `verifier` on Haiku) **before** it believes the
-claim, updates state, or surfaces it to the owner. A claim without a check is "reported, unverified" and
-is surfaced as such. Anything surfaced to the owner carries the originating agent's **verbatim** finding
-and evidence, not a paraphrase.
+The overlord reruns each `Verify with` (itself, via `agents/bin/verify <report>` which writes
+`agents/state/evals/reports/<stem>.verify.md`, or via `verifier` on Haiku) **before** it believes the claim, updates
+state, or surfaces it to the owner. A claim without a check is "reported, unverified" and is surfaced as such. Every
+`Verify with` cell is a backticked, rerunnable, read-only command; prose there is a report defect. Anything surfaced
+to the owner carries the originating agent's **verbatim** finding and evidence, not a paraphrase.
 
 ## 5. Git flow
 
-- Overseers work on `init/<id>` branches; the overlord fast-forward merges to `main` after gates
+- Overseers work on `init/<id>` branches; the overlord fast-forward merges to `main` after the required reviews
   pass and attestations verify. Docs-only or Log-only edits may go straight to `main`.
-- Every merge ends with the spec's Status line and Log updated (CLAUDE.md rule 2) — the overseer's
-  exit criterion, checked by the overlord.
-- Push with `git push origin`: `origin` fetches from nas2 and pushes to **both** nas2 and Forgejo (node1 k3s, namespace `git`; node1's own key registered 2026-09-30 — `git remote -v` shows the second push URL). Forgejo failing after nas2 succeeded is not a blocker (CLAUDE.md rule 3). *(Corrected 2026-10-05, review 7 — this line still said node1 could not push to Forgejo.)*
+- Every merge ends with the spec's Status line and Log updated (CLAUDE.md rule 2) — the overseer's exit criterion,
+  checked by the overlord.
+- Push with `git push origin`: `origin` fetches from nas2 and pushes to **both** nas2 and Forgejo (node1
+  k3s, namespace `git`). Forgejo failing after nas2 succeeded is not a blocker (CLAUDE.md rule 3).
 
 ## 6. Budget
 
 | Run | Default cap |
 |---|---|
-| one overseer dispatch | `--max-turns 60`, `--max-budget-usd 5` (subscription usage may ignore the dollar cap; turns always bind) |
+| one overseer dispatch | `--max-turns 60`, `--max-budget-usd 5` (Opus design briefs: set per brief, `--budget 8–15`) |
+| the tick | `--max-turns 40`, `--max-budget-usd 5` |
 | specialists / verifier | bounded by the parent |
-| overlord idle | **zero** between ticks — woken by events, by the owner, or by the daily triage tick (§7); never a hot loop |
+| **unattended ceiling** (`agents/state/ceiling.json`, summed by `agents/bin/ceiling`) | **$25 / 500 turns a day for October 2026** (the owner, 2026-10-17: "we have a big token budget for the rest of the month"); back to $10 / 200 on 2026-11-01 unless he says otherwise. Attended runs are unlimited and print their cost |
+| **plan line** (percentage based; the owner 2026-10-17: "currently on max 20x but targeting pro long-term") | the plan is **Max 20x**; the target is **Pro** (Max 20x = 20 × Pro's limits, so the Pro-equivalent 7-day utilisation is 20 × the reading). `plan-usage.tsv` gets a reading from every headless run, the tick's included (daily at 06:00); `agents/bin/usage plan` prints the latest reading, the Pro-equivalent and the attended share; the brief and the board carry the line. `ceiling.json` `plan_7d_max_pct` is a plan-relative breaker: when the 7-day reading exceeds it the tick runs senses + close only (`null` = off; **October: off**). Built by `80-rotation-and-plan` |
+| overlord idle | **zero** between ticks — woken by the timer, by events, or by the owner; never a hot loop |
 
-## 7. The tick contract (the one loop — added 2026-09-23, first overmind review)
+## 7. The governor loop (replaces the tick contract; Q4 re-answered 2026-10-17)
 
-The framework runs **one cold loop**: a daily triage tick plus event wakes. A tick is the overlord
-procedure run headless (`AGENT_ROLE=overlord`), so H1–H5 bind. A tick is a *regulator*: it keeps the
-estate near the targets the owner set; it never chooses a target.
+**Q4, re-answered by the owner 2026-10-17: the framework may open work on its own** — from `roadmap/goals.md`, the
+senses, and the owed items in the specs and `overlord.md` — under this loop. The owner sets the goals and the two lists;
+the tick chooses the work. The 2026-09-23 reading ("a regulator, not a reference-setter") still holds in the only way
+that matters: the reference is a file the owner writes.
+
+The tick (`agents/bin/tick`, `agents/prompts/tick.md`) is the overlord headless on Opus, once a day before the owner's day
+(systemd `agent-tick.timer`, 06:00 America/Chicago) plus event wakes. **It runs in `propose` mode first** (`tick_mode`
+in `ceiling.json`): it reads, verifies, and writes into the brief what it *would* close, fix, finish and open — it
+opens nothing and fixes nothing until the owner flips `tick_mode` to `act`.
 
 | Rule | Detail |
 |---|---|
-| **Circuit breaker first** | Before anything else the tick runs `agents/bin/ceiling` (sums today's `state/costs.tsv` against `state/ceiling.json`, built 2026-09-25) and exits if it is spent. The ceiling binds **unattended** dispatches only (ROUTING §8, the owner, 2026-09-30); attended (interactive) dispatches are unlimited and always print both cost lines before launch. The ceiling is a file only the owner edits, not a judgment. |
-| **Single writer** | Exit if H5 shows another overlord live, interactive or headless. The owner's session always wins. |
-| **What a tick may do** | A0 observe → rerun open attestations (verifier, Haiku) → update `overlord.md` → queue asks → dispatch **at most 2** overseers → commit to main. Never A1 fixes by its own hand — two drift lines already show the overlord sliding into worker work. |
-| **Backpressure** | No new dispatch while more than **4** Ask-the owner rows are open. Review bandwidth, not agent throughput, is the bottleneck. |
+| **Circuit breaker first** | `agents/bin/ceiling` before anything; exit if spent. Unattended only (§6). |
+| **Single writer** | Exit if H5 shows another overlord live. The owner's session always wins. |
+| **The loop, in this order** | **1 senses** — what broke since the last tick (§10 senses, the patrols). **2 close** — every row whose evidence says done is closed, consequences swept the same turn. **3 fix** — anything broken with an entry in `knowledge/runbooks.md` is fixed (fair game), logged with `act`, undo recorded. **4 finish** — for every MERGED-but-owed row, every *Watching* line, every at-PC item: if the framework can do it now under §2, do it; if it still needs the owner, reshape it until his part is a tap or one phrase, and queue it for the brief. **5 open** — at most **one** new initiative a day, only if the WIP limit has room, ranked by `goals.md` and `priorities.md`. **6 brief** — write and push the morning brief (§10). |
+| **WIP limit** | ≤ **5** open initiatives, ≤ **4** open *Ask the owner* rows. At the limit the tick opens nothing and runs steps 1–4 only; the attended overlord says so in one line when asked for more and offers the parking lot (`agents/state/ideas.md`: one line, a cheap survey, a date to come back). |
 | **Two tries, then ask** | A brief that fails twice (budget-kill, no report, failed attestations) goes to the Ask table — never a third dispatch with a bigger budget. |
 | **Done is stated up front** | A brief names the attestations its report must prove. A report without them is "reported, unverified" and counts as a failed try. |
-| **Noop is success** | A tick that verified, found nothing to dispatch and nothing to ask writes one *last wake* line to `overlord.md` and exits. It never invents work: initiatives open only from the owner's asks or an alert (spec 80 Q4). |
-| **Cadence** | Daily, before the owner's day (the ops-window timers are the precedent), plus event wakes: heartbeat CronJob failure, media-issues escalation, tagged Todoist task, **a CronJob unhealthy per `sensor.k3s_cronjob_health` (no success within 3× its schedule), a mount unit failed at boot (the post-boot check)** *(added 2026-09-30 after the nas3 outage; the sensors come from initiative 20-outage-detection)*. **2026-09-30 status:** timer units written (`hosts/node1/systemd/agent-tick.{service,timer}`, 06:00 America/Chicago); the wrapper `agents/bin/tick` (pull → ceiling → registry → overlord headless on Opus, 40 turns, $5 → ledger row → push) was **refused by the Claude Code auto-mode classifier** ("Create Unsafe Agents") when the overmind tried to write it — the owner allows it or writes it in a non-auto session; until then step 4 is not running. Minutes-scale ticks suit queues that drain themselves; this one drains at the owner's pace. |
+| **Noop is success** | A tick that verified, found nothing to close, fix, finish or open writes one *last wake* line and the brief, and exits. |
+| **Aging** | A row owned by the owner for 14 days is reshaped (can the framework do more of it? can his part become a tap?) or proposed for closing at the weekly hour. Half-finished is a state the brief names, never a silence. |
+| **Cadence** | Daily 06:00, plus event wakes: heartbeat CronJob failure, media-issues escalation, tagged Todoist task, a CronJob unhealthy per `sensor.k3s_cronjob_health`, a mount unit failed at boot, and any HA alarm wired to the wake webhook (§10). |
 | **Transitions, not states** | A tick surfaces what changed since the last tick; it never re-raises an open ask. |
-
-The numbers (2 dispatches, 4 open asks) are starting values — tune them at the first overmind review
-after step 4 has run.
 
 ## 8. Evaluation (added 2026-09-24, overmind with the owner)
 
@@ -161,18 +181,18 @@ reading of a report and for the overmind's review.
 
 | What | Command | When | Output |
 |---|---|---|---|
-| **Gate regression** — every real block and every false positive ever recorded, run through the live `guard-bash.sh` | `eval gates` | pre-commit whenever `agents/hooks/` or the cases change; any time | pass/fail per case (`agents/eval/gates/cases.txt`) |
-| **Report score** — shape, attestations that *exercise* vs only *inspect*, verify-with commands that would write, reviews implied by the change vs obtained, ask count, secret-shaped strings, run metadata, verifier result | `eval report <report.md>` | overlord, after verifying a report (save the verifier's table as `evals/reports/<stem>.verify.md` first) | `agents/state/evals/reports/<stem>.json` + flags |
-| **Golden defects** — frozen inputs from real misses replayed through the persona that should have caught them, at its own model row | `eval golden [--case id] [--persona p]` | overmind review; after any persona edit that claims to fix a miss | `agents/state/evals/golden/<ts>.json`, catch/miss with evidence |
-| **Scorecard** — drift by kind per week, gate-suite false positives, dispatch rate and days since the last report, cost per initiative, ask queue age, reports scored, golden catch rate over time | `eval rollup` | overmind review step 2 | `agents/state/evals/SCORECARD.md` |
-| **Token ledger** — one row per (session, agent, day, model) from every local transcript (interactive, overseer, subagent, eval): input, 5m/1h cache writes, cache reads, output, thinking, web searches, CLI version, and list cost priced from the dated table `agents/eval/prices.json`; rows outlive pruned transcripts. Report by role, persona, model, initiative, day; also at today's prices for comparisons across price changes | `usage scan` · `usage report` | every `eval rollup` (scorecard section "Usage and cost"); any time | `agents/state/usage.tsv` (committed) |
-| **Cost ledger** — one row per dispatch on exit (turns, USD as the CLI reports it, duration, exit subtype, origin), written by `dispatch` itself | — | every dispatch | `agents/state/costs.tsv` (committed; the file step 4's circuit breaker reads). Origin (`attended`/`unattended`, added 2026-09-30) is what the ceiling sums — only unattended runs are limited, attended runs print their cost but are never blocked. |
+| **Gate regression** — every real block, ask and false positive ever recorded, run through the live `guard-bash.sh` | `eval gates` (`GATE_HOOK=<file> GATE_CASES=<file>` to test a staged pair) | pre-commit whenever `agents/hooks/` or the cases change; any time | pass/fail per case (`agents/eval/gates/cases.txt`) |
+| **Report score** — shape, attestations that *exercise* vs only *inspect*, verify-with commands that would write or are prose, the security review implied vs obtained, ask count, secret-shaped strings, run metadata, verifier result | `eval report <report.md>` | overlord, after verifying a report | `agents/state/evals/reports/<stem>.json` + flags |
+| **Golden defects** — frozen inputs from real misses replayed through the persona that should have caught them, at its own model row | `eval golden [--case id]` (`--persona` overrides the case's persona — a replay through the wrong persona is not a measurement) | overmind review; after any persona edit that claims to fix a miss | `agents/state/evals/golden/<ts>.json`, catch/miss with evidence |
+| **Scorecard** — drift by kind per week, gate-suite false positives, dispatch rate and days since the last report, cost per initiative, ask queue age, reports scored, golden catch rate, standing evals (`briefs/80-adopt-work-kit.md` A5) | `eval rollup` | overmind review step 2 | `agents/state/evals/SCORECARD.md` |
+| **Token ledger** — one row per (session, agent, day, model) from every local transcript | `usage scan` · `usage report` · `usage session` | every `eval rollup`; any close-out | `agents/state/usage.tsv` (committed) |
+| **Cost ledger** — one row per dispatch and per tick on exit (turns, USD, duration, exit subtype, origin) | — | every dispatch, every tick | `agents/state/costs.tsv` (the file the circuit breaker reads) |
+| **Activity ledger** — one row per unattended non-read action (§10) | `agents/bin/act` | every fair-game action by a worker, overseer, JOB or the tick | `agents/state/activity.tsv` (committed; the board and the brief read it) |
 
 Rules: a real miss becomes a golden case **before** the persona is edited, and a persona edit that
 does not move the catch rate is prose, not a fix. A hook false positive or negative becomes a gate
 case in the same commit as the hook change. Eval runs never write drift lines (`AGENT_EVAL=1`).
-Estate-specific knobs (section names, implied-review triggers, ask threshold) live in
-`agents/eval/config.json`; `EVAL_REPO=<path>` scores reports in the same shape in another repo.
+Estate-specific knobs live in `agents/eval/config.json`; `EVAL_REPO=<path>` scores reports in the same shape in another repo.
 
 ## 9. Session lifecycle (added 2026-09-30, overmind with the owner)
 
@@ -181,9 +201,41 @@ Titles (`agents/prompts/session-title.md`): `* LORD` / `* MIND` = newest open of
 
 | Rule | Detail |
 |---|---|
-| **Close marks ✓** | Every LORD / MIND / JOB session retitles itself `✓ …` as its last step and clears its star file. Hooks cannot do it — no shell path renames a claude.ai session — so it is a procedure step. |
-| **One-offs are JOBs — and only one-offs** | The overlord sends a standalone one-off (initiative `-`, not an apply) to a fresh `JOB` session (`agents/prompts/job.md`) instead of growing its own context. Initiative work never goes to a JOB: building → `dispatch`; executing (applies, kill tests, a staged A2 on the owner's go) → a `worker` subagent of the attended overlord (§3). *(Narrowed 2026-10-01, overmind with owner: 7 of the day's 8 JOBs carried an initiative id and skipped the cost ledger, the verifier and the merge gate.)* |
-| **Work lives in state, not sessions** | Anything still owed is a row in `agents/state/overlord.md` (and on the board). A session's transcript is never the only record — that is what makes archiving safe. |
-| **JOBs talk to their parent, never to the owner** | A JOB's A2 or question goes by `send_message` to the starred LORD (`state/sessions/star-LORD`), else to the **DESK**: a persistent Sonnet relay (Haiku until 2026-10-05) (`prompts/desk.md`, id in `state/sessions/desk`) that writes the *Ask the owner* row, pushes to the owner's phone via `agents/bin/push`, and relays his answer verbatim. One queue (*Ask the owner*); the DESK holds no state, and the sweep rotates it weekly. *(2026-10-01, overmind with owner: JOBs were each asking the owner in their own sessions.)* |
-| **Daily sweep** | `agents/prompts/sweep.md`, Sonnet (Haiku until 2026-10-05): archive `✓` idle > 12 h (so the owner sees them finish first); archive anything idle > 3 days except working sessions, recording a *Watching* line first for unfinished LORD/MIND/JOB; flag JOBs older than 24 h as stale; log to `state/sweep.log`. |
-| **Audit** | The overmind's monthly review reads `sweep.log` and `state/jobs/`: JOBs opened / finished / stale and their cost. Archiving is reversible (`unarchive_session`). |
+| **Close marks ✓** | Every LORD / MIND / JOB session retitles itself `✓ …` as its last step and clears its star file. |
+| **One-offs are JOBs — and only one-offs** | A standalone one-off (initiative `-`) goes to a fresh `JOB` session. Initiative work never goes to a JOB: building → `dispatch`; executing → a `worker` subagent of the attended overlord. |
+| **Work lives in state, not sessions** | Anything still owed is a row in `agents/state/overlord.md` (and on the board). |
+| **The file is the channel; the message is the pointer** *(2026-10-17)* | A cross-session message carries the ask number, the file path and at most two lines — never the go text, never a command. The go lives in the *Ask the owner* row; the receiver reads the row. (10-05: a `send_message` that merely quoted a go was classifier-denied.) |
+| **JOBs talk to their parent, never to the owner** | A JOB's your-hand action or question goes by `send_message` to the starred LORD, else to the **DESK** (`prompts/desk.md`), which writes the *Ask the owner* row, pushes to the owner's phone and relays his answer. One queue. |
+| **Daily sweep** | `agents/prompts/sweep.md`, Sonnet: archive `✓` idle > 12 h; archive anything idle > 3 days except working sessions, recording a *Watching* line first; flag JOBs older than 24 h; log to `state/sweep.log`. |
+| **Rotation: carry → successor → ✓ → archive** *(2026-10-17, owner: "the ability for the sessions to clear themselves and restart each other to continue from carry")* | At the H6 notice (150K context, or a resume after ≥55 min idle), at a close-out whose work continues, or on "rotate": write `agents/state/carry/<role>.md` (2–5 KB: in flight with paths, waiting on the owner, done, open-not-urgent, `lost on clear:`), the usage row, commit; **create the successor** with `create_session` (same model and mode, title `* <ROLE> - <what> (cont.)`, prompt `Read agents/prompts/<role>.md … Continue from carry: <path>`); move the star to it; retitle self `✓` and `archive_session` self. The successor reads the carry, runs `agents/bin/rehydrate`, and says in one line what it picked up. A `✓` session with no fresh carry is a `CARRY MISSING` line in `eval rollup`. Procedure `agents/prompts/rotation.md`, built by `80-rotation-and-plan`; until then the rule is the prose above. |
+| **The weekly hour** *(2026-10-17, owner: Sunday 19:00 America/Chicago)* | The strategist procedure proposes closures ("still want this?"), re-ranks, names the week's one big thing; the owner decides in 15 minutes. `WEEKLY CHECK-IN DUE` is an alarm in the brief, not a calendar he keeps. Built in week 2 with the strategist. |
+| **Audit** | The overmind's monthly review reads `sweep.log`, `state/jobs/`, `activity.tsv`. Archiving is reversible. |
+
+## 10. In the loop (added 2026-10-17 — owner: "make sure i'm in the loop of the things going on autonomously")
+
+**Phone first (the owner, 2026-10-17: "my phone should be the center of notifications and reviews, any kind of ad-hoc
+non-sit-down-desktop session … realistically I'm going to interact with almost everything primarily through Firefox (or
+web app) on android").** Every surface in this section is designed for Firefox on Android at a narrow, non-standard
+viewport first and the desktop second: the board, the brief, the report cards, the claude.ai/code session where the
+H4-ask prompt is tapped and one-phrase replies are typed. Rules: content fits one column at ~360 CSS px with no
+horizontal scroll; no hover-only affordance; tap targets, not links in prose; *your three* and *waiting on you* before
+everything else; a report shows as a card (Outcome · Needs the owner · verify count) before its full text; nothing
+Chrome-only. The desktop is used only where it is required — the manual-mode sitting, a terminal-only mod. **The
+notification light is the vocabulary** (a planned handset, has one; the owner's phone has none):
+`asks` = something waits on the owner (light on), `alerts` = something broke (light on), `info` = the brief and
+"fixed:" notices (no light); channel light colours are set on the device, the owner's hand, in `docs/phone-notifications.md`.
+Quiet by default: alerts and blocking asks push at once; everything else rides the morning brief; never more than five
+pushes a day. The device's real screen size and resolution go into `docs/phone-notifications.md` § Devices from the
+maker's own page when it ships (verified, never inferred), and the board's narrow breakpoint is re-checked against it.
+
+Every unattended action is findable within two minutes on the board and within a day in the brief. Mechanisms:
+
+| Piece | What it is | Status |
+|---|---|---|
+| **Activity ledger** | `agents/bin/act <initiative|-> "<what>" --undo "<how>" --proof "<path>"` → `agents/state/activity.tsv` (ts · who · initiative · what · undo · proof). Every fair-game action by a worker, overseer, JOB or the tick writes one; a report whose *What changed* names an action with no `act` row is an `eval report` flag | `act` built 2026-10-17; the flag is `80-in-the-loop`'s |
+| **The board** (`board.infra.example`, every 2 min from `main`) | gains an **Autonomous** column: the last 24 h of `activity.tsv` as cards (what · who · undo · proof link), a "last tick" line in the header, and the `next.md` now / on deck line once the strategist exists | initiative `80-in-the-loop` |
+| **The morning brief** | ≤40 lines at `agents/state/brief/<date>-morning.md`, pushed to the owner's phone (tap target = the board): bottom line · what the framework did overnight (fixed / finished / opened, with proof links) · what broke · *your three* by slot (tap / reply / at-pc / evening / decide) · waiting on the world · at most one question | the tick writes a minimal one in `propose` mode (`prompts/tick.md`); the full shape comes with the strategist (week 2) |
+| **Pushes** | `finish-notice` per dispatch stays. An unattended *fix* (anything beyond a restart) pushes once: "fixed: <what> · undo on the board". Never more than five pushes a day from the framework; the rest waits for the brief. The owner's phone only, delivery verified per target | finish-notice live; the fix push is the tick's (`act` + `push`) |
+| **Senses** | `agents/senses.tsv` (source · condition · wake kind) and an HA webhook that fires a one-shot wake into the starred LORD (the `finish-notice` mechanism) for any alarm the owner wires to it; daily patrols inside the tick (pods not Running/Completed, CronJob health, disk and cache fill, cert expiry, backup freshness, arr queues stuck, Jellyfin/Plex DB health, HA unavailable entities, Photos-app job failures, updates pending, the D18 sentinel checks) | initiative after `80-in-the-loop` (`80-patrols`, week 3) |
+| **Mods** (Claude Code plugins with hooks/register.ts) | two from the earlier kit under `agents/mods/`: `underway-board` (an above-prompt band: now / on deck / what ran / open asks) and `idle-cache-guard` (close out before the 1-hour cache lapses). *`80-in-the-loop`'s researcher (2026-10-17, Claude Code docs): a mod's band is drawn only in the host terminal, never on the phone or web client — so the board page, not a band, is the surface for Remote Control sessions; the idle-cache guard's close-out prompt may still be useful on node1's CLI* | the spike's report decides; `CLAUDE_CODE_PLUGIN_DIRS` is the owner's settings line |
+| **The plan line** | `plan 5h X% · 7d Y% · Pro-eq Z% · attended 7d $A (S%)` in the brief and the board header (§6) | `80-rotation-and-plan` |

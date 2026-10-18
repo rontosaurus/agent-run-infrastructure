@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""rotate — the file side of the clear-and-carry rotation (agents/prompts/rotation.md; spec 80, 2026-10-17). stdlib only.
+
+  rotate check <carry.md>      validate a carry file: 2–5 KB, header line (role · date · why · session id), the five sections.
+                               Exit 1 and say what is missing; 0 and one `ok` line otherwise.
+  rotate record --role LORD|MIND|JOB --old <sid> --carry <path> --title "<✓ title>" [--new <sid>] [--kind rotate|done]
+                               append the close row to agents/state/carry/closed.tsv (what `eval carry` reads) and, for kind
+                               rotate with --new, write agents/state/sessions/star-<ROLE> = "<new sid>\\t<title>" (the star moves
+                               to the successor; the title written there is the successor's `* <ROLE> - <what> (cont.)` via --star-title).
+                               Idempotent per (old sid, kind): a second call replaces its row.
+
+ROTATE_STATE=<dir> points both files at a fixture's state dir. The create_session / set_session_title / archive_session calls
+are the session's own tool calls (the procedure), not this script's.
+"""
+import os, re, sys, datetime as dt
+from pathlib import Path
+
+STATE = Path(os.environ.get("ROTATE_STATE") or "/home/agent/framework/agents/state")
+SECTIONS = ["URGENT in flight", "waiting on the owner", "done this session", "open, not urgent", "lost on clear"]
+
+def check(path):
+    p = Path(path)
+    if not p.exists():
+        print(f"rotate check: {path} does not exist"); return 1
+    t = p.read_text(); n = len(t.encode()); bad = []
+    if n < 2000 or n > 5000: bad.append(f"size {n} B outside 2000–5000")
+    head = t.splitlines()[0] if t else ""
+    if len(head.split("·")) < 4 or not re.search(r"[0-9a-f]{8}", head): bad.append("header line lacks role · date · why · session id")
+    low = t.lower()
+    bad += [f"missing section: {s}" for s in SECTIONS if s.lower() not in low]
+    if bad:
+        print("rotate check: " + "; ".join(bad)); return 1
+    print(f"rotate check: ok ({n} B)"); return 0
+
+def record(a):
+    o = {"--kind": "rotate"}
+    i = 0
+    while i < len(a):
+        if a[i].startswith("--") and i + 1 < len(a): o[a[i]] = a[i + 1]; i += 2
+        else: print(__doc__); return 2
+    for k in ("--role", "--old", "--carry", "--title"):
+        if k not in o: print(f"rotate record: {k} is required"); return 2
+    if o["--role"] not in ("LORD", "MIND", "JOB"): print("rotate record: role must be LORD, MIND or JOB"); return 2
+    d = STATE / "carry"; d.mkdir(parents=True, exist_ok=True)
+    f = d / "closed.tsv"; head = "ts\tkind\trole\tsession\tcarry_path\ttitle"
+    rows = [l for l in f.read_text().splitlines()[1:]] if f.exists() else []
+    rows = [l for l in rows if not (l.split("\t")[3:4] == [o["--old"]] and l.split("\t")[1:2] == [o["--kind"]])]
+    rows.append("\t".join([dt.datetime.now().astimezone().isoformat(timespec="seconds"), o["--kind"], o["--role"], o["--old"], o["--carry"], o["--title"]]))
+    f.write_text(head + "\n" + "\n".join(rows) + "\n")
+    msg = f"rotate record: {o['--kind']} row for {o['--old'][:8]} in {f}"
+    if o["--kind"] == "rotate" and "--new" in o:
+        sd = STATE / "sessions"; sd.mkdir(parents=True, exist_ok=True)
+        (sd / f"star-{o['--role']}").write_text(f"{o['--new']}\t{o.get('--star-title', '')}\n")
+        msg += f"; star-{o['--role']} -> {o['--new'][:8]}"
+    print(msg); return 0
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a: print(__doc__); sys.exit(2)
+    if a[0] == "check" and len(a) == 2: sys.exit(check(a[1]))
+    if a[0] == "record": sys.exit(record(a[1:]))
+    print(__doc__); sys.exit(2)

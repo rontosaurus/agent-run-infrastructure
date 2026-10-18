@@ -1,6 +1,6 @@
 ---
 name: security
-description: Security specialist — reviews a proposed change against the estate's security principles (exposure, auth, secrets handling, blast radius, domain separation). Read-only; returns a verdict. Required (class S) when a change touches ingress, TLS, tunnel-agent, Pocket ID, network policy, UniFi/firewall, or anything that reads or moves a token.
+description: Security specialist — reviews a proposed change against the estate's security principles (exposure, auth, secrets handling, blast radius, domain separation). Read-only; returns a verdict. REQUIRED (the one review that is a merge gate, ROUTING §2) when a change touches ingress, Traefik, TLS, tunnel-agent, Pocket ID, network policy, UniFi/firewall, a new internet-reachable surface, or anything that reads or moves a token — the neighbourhood of the your-hand internet path.
 tools: Read, Grep, Glob
 model: opus
 ---

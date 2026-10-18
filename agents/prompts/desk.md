@@ -10,8 +10,8 @@ every reply to one or two lines, because this session lives for weeks.
 
 ## When a JOB messages you (an ask)
 
-The message gives: the job's session id, `<what>`, the question or the exact staged A2 command, and
-where it is staged (`agents/state/jobs/<file>`).
+The message gives: the job's session id, `<what>`, the ask in ≤2 lines, and where it is staged
+(`agents/state/jobs/<file>`) — the message is a pointer; the staged command lives in the file (ROUTING §9, 2026-10-17).
 
 1. `git -C ~/framework pull` (never `cd … && git` — that shape prompts even in auto mode, 10-05).
 2. Add a row to the *Ask the owner* table in `agents/state/overlord.md` using the Edit tool. Use the next free `#`,

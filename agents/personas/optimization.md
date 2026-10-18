@@ -1,6 +1,6 @@
 ---
 name: optimization
-description: Reviews a new or rewritten manifest, CronJob, timer, or script for fit on this infrastructure — resources, GPU sharing, storage placement, mounts, restart semantics, tier, cleanup. Read-only; returns concrete edits. Required (class S) for any new manifest or scheduled job.
+description: Reviews a new or rewritten manifest, CronJob, timer, image or data-moving script for fit on this infrastructure — resources, GPU sharing, storage placement, mounts, restart semantics, tier, cleanup, image entrypoint, the never-move-without-a-file invariant. Read-only; returns concrete edits. Since the 2026-10-17 gate reform this checklist is the overseer's own habit; run the persona for a second read on a new image or a mover.
 tools: Read, Grep, Glob
 model: sonnet
 ---

@@ -1,16 +1,17 @@
 {
-  "_comment": "Estate-specific knobs for agents/bin/eval. Everything generic (regexes for exercise/write shapes, secret patterns, table parsing) stays in the script. Point EVAL_REPO at another repo with its own config.json to score reports written in the same shape elsewhere (e.g. the Q4 vLLM evaluation).",
+  "_comment": "Estate-specific knobs for agents/bin/eval. Everything generic (regexes for exercise/write shapes, secret patterns, table parsing) stays in the script. Point EVAL_REPO at another repo with its own config.json to score reports written in the same shape elsewhere. 2026-10-17 gate reform: only security is an implied *required* review; household-impact and optimization are habits the overseer names in the report, not flags.",
   "report_sections": ["Outcome", "What changed", "Reviews obtained", "Attestations", "Needs the owner", "Drift / friction"],
   "asks_section": "Needs the owner",
   "asks_over": 5,
   "done_outcomes": ["DONE", "PARTIAL"],
   "implied_reviews": [
-    {"pattern": "\\bk8s/|CronJob|\\.yaml\\b|systemd|timer|\\.sh\\b|script", "specialist": "optimization"},
-    {"pattern": "ingress|traefik|tunnel-agent|pocket[- ]id|\\btls\\b|networkpolic|unifi|firewall|api[ -]?key|token|secret", "specialist": "security"},
-    {"pattern": "jellyfin|plex|sonarr|radarr|bazarr|prowlarr|\\barr\\b|home assistant|\\bha\\b|room1|photos-app|\\bgpu\\b|\\bdns\\b|adguard|18:00", "specialist": "household-impact"}
+    {"pattern": "ingress|traefik|tunnel-agent|pocket[- ]id|\\btls\\b|networkpolic|unifi|firewall|api[ -]?key|token|secret|cert-manager", "specialist": "security"}
   ],
   "omit_if_stem_has": ["smoke"],
   "ask_backpressure": 4,
+  "wip_initiatives": 5,
+  "_size_caps": "Ratchets: they only go down; the owner sets the notch. 2026-10-17 (overmind, from the 80-state-size report): overlord.md starts at 48000 because its open rows carry their whole story — the overlord rewrites rows #48-#51 and the fat initiative rows to <=600 B with the detail in briefs/ or jobs/ (option a), then the notch drops to 16000; ROUTING.md 28000 after the plan-line and rotation rows.",
+  "size_caps": {"agents/state/overlord.md": 52000, "agents/state/notes-to-overmind.md": 16000, "agents/ROUTING.md": 32000, "agents/prompts/overlord.md": 12000, "agents/prompts/overseer.md": 8000, "agents/prompts/tick.md": 8000, "agents/personas/*.md": 7000},
   "personas_dir": "agents/personas",
   "prompts_dir": "agents/prompts",
   "state_dir": "agents/state",

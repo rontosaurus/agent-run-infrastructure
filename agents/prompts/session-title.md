@@ -10,6 +10,7 @@ title step in this file without comment.
 | `LORD - <what>` / `MIND - <what>` | older, still open (the star moved on) — prefer the starred one |
 | `JOB - <what>` | a one-off job session, running (no star: several can run at once) |
 | `? JOB - <what>` | the job is waiting on the owner (an A2 go, a question) — open it |
+| `* <ROLE> - <what> (cont.)` | the **successor** of a rotated session (`rotation.md`) — it carries the star; the predecessor is `✓` and archived |
 | `✓ <ROLE> - <what>` | **finished — do not reopen.** The daily sweep archives it within a day |
 
 `ROLE` is `LORD` for the overlord, `MIND` for the overmind, `JOB` for a job session
@@ -30,6 +31,13 @@ If the topic changes substantially mid-session, repeat 3–4 with the new `<what
 Do not list sessions to find stars — the state file is the cheap path (a session list costs ~10k tokens).
 
 A JOB titles itself `JOB - <what>` on start and touches no star file.
+
+## Rotation (`(cont.)`)
+
+When a session rotates (`agents/prompts/rotation.md`) the **star names the successor**: the successor is created titled
+`* <ROLE> - <what> (cont.)` (a JOB: `JOB - <what> (cont.)`), `agents/bin/rotate record` writes its id into
+`agents/state/sessions/star-<ROLE>`, and the predecessor becomes `✓ <ROLE> - <what>` and is archived at once. On start
+the successor skips step 2 (the star already names it); a topic change later drops `(cont.)`.
 
 ## On close (every role — the last thing a session does)
 

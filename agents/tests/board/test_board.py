@@ -4,6 +4,7 @@ import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sy
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOARD = os.path.normpath(os.path.join(HERE, "../../bin/board"))
 FIXTURE = os.path.join(HERE, "overlord.fixture.md")
+ACT_FIXTURE = os.path.join(HERE, "activity.fixture.tsv")
 loader = importlib.machinery.SourceFileLoader("board", BOARD)
 board = importlib.util.module_from_spec(importlib.util.spec_from_loader("board", loader))
 loader.exec_module(board)
@@ -237,6 +238,136 @@ class History(Base):
         self.assertEqual(days, sorted(days))
         self.assertIn("more — full history in board.json", page)
         self.assertEqual(len(re.findall(r'<div class="card', page)), base_total + board.HISTORY_LIMIT)
+
+
+class Autonomous(Base):
+    def acts(self, m):
+        return [c for c in m["cards"] if c["col"] == "autonomous" and c["kind"] == "act"]
+
+    def test_fixture_renders_column_newest_first_within_24h(self):
+        shutil.copy(ACT_FIXTURE, os.path.join(self.st, "activity.tsv"))
+        open(os.path.join(self.st, "reports/70-pod-sweep-1.md"), "w").write("clean report\n")
+        os.makedirs(os.path.join(self.st, "runs"), exist_ok=True)
+        json.dump({"finished": "2026-10-01T08:45:00-05:00", "mode": "pulse", "result": {"subtype": "success"}}, open(os.path.join(self.st, "runs/tick.json"), "w"))
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(re.findall(r'class="col c-autonomous"', page)), 1)
+        a = self.acts(m)
+        self.assertEqual([c["initiative"] for c in a], ["40-podcast-app", "20-outage-detection"])  # the 09-29 row is outside 24 h
+        self.assertEqual(a[0]["links"], [{"label": "proof", "href": "files/reports/70-pod-sweep-1.md"}])
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files/reports/70-pod-sweep-1.md")))
+        self.assertEqual(a[1]["links"], [])  # a command proof stays text
+        self.assertIn("proof: <code>kubectl get deploy probe</code>", page)
+        self.assertIn("scaled &lt;b&gt;probe&lt;/b&gt; to 0", page)  # escaped, never markup
+        self.assertIn("last tick <b>2026-10-01 08:45 · pulse · success</b>", page)
+
+    def test_no_tick_and_empty_file(self):
+        open(os.path.join(self.st, "activity.tsv"), "w").write("")
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.acts(m), [])
+        self.assertIn("no tick yet", page)
+        self.assertIn('class="col c-autonomous"', page)
+
+    def test_malformed_line_partial_render_and_banner(self):
+        shutil.copy(ACT_FIXTURE, os.path.join(self.st, "activity.tsv"))
+        with open(os.path.join(self.st, "activity.tsv"), "a") as f:
+            f.write("not-a-date\ttick\tx\tbroken\t\t\ntoo\tfew\n")
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('class="banner"', page)
+        self.assertIn("activity.tsv", page)
+        self.assertEqual(len(self.acts(m)), 2)  # the good rows still render
+        self.assertTrue(any(c["col"] == "waiting" for c in m["cards"]))
+
+    def test_cap_at_40(self):
+        with open(os.path.join(self.st, "activity.tsv"), "w") as f:
+            f.write("ts\twho\tinitiative\twhat\tundo\tproof\n")
+            for i in range(55):
+                f.write("2026-10-01T08:%02d:00-05:00\ttick\tx\tact %d\t\t\n" % (i, i))
+        _, _, m = self.run_board()
+        self.assertEqual(len(self.acts(m)), board.ACTIVITY_LIMIT)
+        self.assertEqual(self.acts(m)[0]["status"], "act 54")
+
+    def test_h3_withholds_secretish_activity_text_and_proof(self):
+        secret = "sk-ant-" + "A1b2C3d4E5f6G7h8"
+        with open(os.path.join(self.st, "activity.tsv"), "w") as f:
+            f.write("ts\twho\tinitiative\twhat\tundo\tproof\n")
+            f.write("2026-10-01T08:00:00-05:00\ttick\tx\tused %s\tundo %s\t%s\n" % (secret, secret, secret))
+            f.write("2026-10-01T08:01:00-05:00\ttick\tx\tlinks a leaky report\t\treports/leaky.md\n")
+        open(os.path.join(self.st, "reports/leaky.md"), "w").write("body " + secret + "\n")
+        _, page, m = self.run_board()
+        blob = page + json.dumps(m) + "".join(open(os.path.join(r, f)).read() for r, _, fs in os.walk(self.out) for f in fs)
+        self.assertNotIn(secret, blob)
+        self.assertNotIn("page withheld", page)  # per-field withholding, the page itself survives
+        a = self.acts(m)
+        self.assertEqual(a[0]["links"], [{"label": "proof", "href": None}])  # the leaky report: no link
+        self.assertEqual(a[1]["status"], board.WITHHELD)
+        self.assertEqual(a[1]["proof"], board.WITHHELD)
+
+    def test_morning_brief_card_14_lines_and_link(self):
+        os.makedirs(os.path.join(self.st, "brief"))
+        open(os.path.join(self.st, "brief/2026-09-30-morning.md"), "w").write("old\n")
+        open(os.path.join(self.st, "brief/2026-10-01-morning.md"), "w").write("".join("line %d\n" % i for i in range(1, 30)))
+        _, page, m = self.run_board()
+        b = [c for c in m["cards"] if c["col"] == "autonomous" and c["kind"] == "brief"]
+        self.assertEqual(len(b), 1)
+        self.assertEqual(b[0]["excerpt"].split("\n")[-1], "line 14")
+        self.assertEqual(b[0]["links"], [{"label": "full brief", "href": "files/briefs/2026-10-01-morning.md"}])
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files/briefs/2026-10-01-morning.md")))
+        self.assertLess(page.index('class="card brief"'), page.index("c-closed"))
+
+    def test_brief_symlink_and_fifo_refused(self):
+        os.makedirs(os.path.join(self.st, "brief"))
+        target = os.path.join(self.tmp, "target.txt")
+        open(target, "w").write("SYMLINK-TARGET-MARKER\n")
+        os.symlink(target, os.path.join(self.st, "brief/2026-10-01-morning.md"))
+        _, page, m = self.run_board()
+        self.assertFalse([c for c in m["cards"] if c.get("kind") == "brief"])
+        self.assertNotIn("SYMLINK-TARGET-MARKER", page + json.dumps(m))
+        os.unlink(os.path.join(self.st, "brief/2026-10-01-morning.md"))
+        os.mkfifo(os.path.join(self.st, "brief/2026-10-02-morning.md"))
+        r, _, m = self.run_board()  # must return, not hang
+        self.assertFalse([c for c in m["cards"] if c.get("kind") == "brief"])
+
+    def test_proof_shapes_never_link_and_text_is_escaped(self):
+        proofs = ["../x.md", "/etc/passwd", "javascript:alert(1)", "https://evil.example/x", "reports/x.md\\n", "reports/../../x.md"]
+        with open(os.path.join(self.st, "activity.tsv"), "w") as f:
+            f.write("ts\twho\tinitiative\twhat\tundo\tproof\n")
+            for i, pr in enumerate(proofs):
+                f.write('2026-10-01T08:0%d:00-05:00\ttick\tx\t<script>"q"</script>\t"><img src=x>\t%s\n' % (i, pr))
+        _, page, m = self.run_board()
+        for c in self.acts(m):
+            self.assertEqual(c["links"], [], c["proof"])
+        self.assertNotIn("<script>\"q\"", page)
+        self.assertNotIn("<img src=x>", page)
+        self.assertNotIn('href="javascript', page)
+
+    def test_malformed_ts_text_not_echoed_into_errors(self):
+        secret = "sk-ant-" + "A1b2C3d4E5f6G7h8"
+        with open(os.path.join(self.st, "activity.tsv"), "w") as f:
+            f.write("ts\twho\tinitiative\twhat\tundo\tproof\n%s\ttick\tx\tw\t\t\n" % secret)
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(secret, page + json.dumps(m))
+        self.assertNotIn("page withheld", page)
+
+    def test_band_four_lines_exit_zero(self):
+        shutil.copy(ACT_FIXTURE, os.path.join(self.st, "activity.tsv"))
+        open(os.path.join(self.st, "next.md"), "w").write("now · finish the board\non deck · mods\n")
+        r = subprocess.run([sys.executable, BOARD, "--repo", self.repo, "--band", "--now", "2026-10-01T09:00:00"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[0], "now · finish the board")
+        self.assertTrue(lines[1].startswith("asks · ") and lines[1][7:].isdigit())
+        self.assertEqual(lines[2], "ran · 2")
+        self.assertEqual(lines[3], "tick · none")
+        open(os.path.join(self.st, "next.md"), "w").write("now · a\x1b[31mred\x07\n")
+        r = subprocess.run([sys.executable, BOARD, "--repo", self.repo, "--band"], capture_output=True, text=True)
+        self.assertNotIn("\x1b", r.stdout)
+        r = subprocess.run([sys.executable, BOARD, "--repo", "/nonexistent", "--band"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, len(r.stdout.splitlines())), (0, 4))
 
 
 if __name__ == "__main__":

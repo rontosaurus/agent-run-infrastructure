@@ -5,9 +5,16 @@
   eval report <report.md> [...]   score one or more overseer/worker reports → agents/state/evals/reports/<stem>.json
   eval golden [--case ID] [--persona P] [--model M] [--dry-run]
                                   replay golden-defect cases through a persona headlessly → agents/state/evals/golden/<ts>.json
+  eval state-size [--root DIR]    byte caps on the files every wake/prompt reads whole (config.json size_caps)    (deterministic, <1 s)
+  eval carry [--root DIR]         rotation evidence: every `rotate` row of agents/state/carry/closed.tsv in the last 7 days must have its
+                                  carry file written (mtime or a commit) within 15 min before the close row, else `CARRY MISSING`  (never a gate)
   eval rollup                     drift / asks / reports / golden → agents/state/evals/SCORECARD.md
 
-Exit status: gates → 1 on any mismatch; report → 1 if any report has a hard flag; golden → 1 on any miss.
+state-size: caps are RATCHETS — they only go down, and the owner sets the notch; a file over its cap fails until it is
+archived/trimmed (agents/bin/archive-state), never until the cap is raised. Reads the repo this script lives in
+(or --root / EVAL_REPO), so it checks a branch worktree, not the live checkout.
+
+Exit status: state-size → 1 on any FAIL; gates → 1 on any mismatch; report → 1 if any report has a hard flag; golden → 1 on any miss.
 """
 import json, os, re, subprocess, sys, tempfile, shutil, datetime as dt
 from pathlib import Path
@@ -113,6 +120,21 @@ def table_rows(sec):
             rows.append([c.strip() for c in line.strip().strip("|").split("|")])
     return rows[1:] if rows else []  # drop header
 
+def has_act_row(text, init):
+    """Any activity.tsv row for `init` within the report's window (first line's date ± 24 h; no date -> any row)."""
+    m = re.search(r"\d{4}-\d{2}-\d{2}", text.split("\n", 1)[0])
+    centre = dt.datetime.strptime(m.group(0), "%Y-%m-%d") + dt.timedelta(hours=12) if m else None
+    try: lines = (STATE / "activity.tsv").read_text().splitlines()[1:]
+    except OSError: return False
+    for l in lines:
+        c = l.split("\t")
+        if len(c) < 3 or c[2] != init: continue
+        if centre is None: return True
+        try: t = dt.datetime.fromisoformat(c[0]).replace(tzinfo=None)
+        except ValueError: continue
+        if abs(t - centre) <= dt.timedelta(hours=36): return True  # report day is a date, not an instant: ±24 h around its day
+    return False
+
 def score_report(path, verify_path=None):
     text = path.read_text()
     stem = path.stem
@@ -159,8 +181,12 @@ def score_report(path, verify_path=None):
     hits = [h.group(0)[:40] for h in SECRET_PAT.finditer(text) if not re.search(r"REDACTED|<uuid>|<value>|placeholder|example", h.group(0), re.I)]
     res["secret_shaped"] = len(hits)
     if hits: res["flags"].append(f"{len(hits)} secret-shaped string(s) in the report")
-    # run metadata (dispatch record)
     init = re.sub(r"-\d{8}-\d{4}$", "", stem)
+    # no-act-row (ROUTING §10): a mutation shape in What changed / Activity but no activity.tsv row for this initiative
+    # within the run window (first line's date ± 24 h). Evidence only, never a gate (spec 80 Q5).
+    if WRITES.search((section(text, "What changed") or "") + "\n" + (section(text, "Activity") or "")) and not has_act_row(text, init):
+        res["flags"].append("no-act-row: the report shows a mutation but agents/state/activity.tsv has no row for this initiative in the run window")
+    # run metadata (dispatch record)
     rj = STATE / "runs" / f"{init}.json"
     if rj.exists():
         try:
@@ -401,6 +427,9 @@ def cmd_rollup(args):
         lines.append("\nRun history: " + " · ".join(hist) + "\n")
     else:
         lines.append("No golden run on record yet — `agents/bin/eval golden`.\n")
+    n, miss = carry_missing(REPO)
+    lines.append("## Rotation carry (evidence for the overmind, never a gate)\n")
+    lines.append(f"{n} rotation(s) in the last 7 days, **{len(miss)} with CARRY MISSING**." + ("\n\n" + "\n".join(f"- {m}" for m in miss) if miss else "") + "\n")
     EVALS.mkdir(parents=True, exist_ok=True)
     # usage + cost by role / persona / model / initiative (agents/bin/usage, added 2026-09-30)
     try:
@@ -414,8 +443,55 @@ def cmd_rollup(args):
     print("\n".join(lines)); print(f"→ {out.relative_to(REPO)}")
     return 0
 
+def carry_missing(root, now=None):
+    """-> (checked, [missing lines]). closed.tsv: ts<TAB>kind(rotate|done)<TAB>role<TAB>session<TAB>carry_path<TAB>title.
+    A `rotate` close needs its carry file touched in [close-15 min, close+2 min] (file mtime, or any commit that touched it)."""
+    now = now or NOW
+    cl = root / "agents/state/carry/closed.tsv"
+    if not cl.exists(): return 0, []
+    checked, missing = 0, []
+    for l in cl.read_text().splitlines():
+        c = l.split("\t")
+        if len(c) < 5 or c[0] == "ts": continue
+        try: ts = dt.datetime.fromisoformat(c[0])
+        except ValueError: continue
+        if ts.tzinfo is None: ts = ts.astimezone()
+        if c[1] != "rotate" or (now - ts) > dt.timedelta(days=7): continue
+        checked += 1
+        f = root / c[4]; times = []
+        if f.exists():
+            times.append(dt.datetime.fromtimestamp(f.stat().st_mtime).astimezone())
+            if (root / ".git").exists():
+                r = subprocess.run(["git", "-C", str(root), "log", "--format=%cI", "--", c[4]], capture_output=True, text=True)
+                times += [dt.datetime.fromisoformat(x) for x in r.stdout.split()]
+        if not any(ts - dt.timedelta(minutes=15) <= t <= ts + dt.timedelta(minutes=2) for t in times):
+            missing.append(f"CARRY MISSING  {c[0][:16]}  {c[2]} {c[3][:8]}  {c[4]}  {c[5] if len(c) > 5 else ''}".rstrip())
+    return checked, missing
+
+def cmd_carry(args):
+    root = Path(args[args.index("--root") + 1]).resolve() if "--root" in args else REPO
+    n, miss = carry_missing(root)
+    for m in miss: print(m)
+    print(f"carry: {n} rotation(s) in the last 7 days, {len(miss)} missing")
+    return 0
+
+def cmd_state_size(args):
+    root = Path(args[args.index("--root") + 1]).resolve() if "--root" in args else Path(os.environ.get("EVAL_REPO") or Path(__file__).resolve().parents[2])
+    cfgp = root / "agents" / "eval" / "config.json"
+    caps = (json.loads(cfgp.read_text()) if cfgp.exists() else CFG).get("size_caps", {})
+    bad = 0
+    for pat, cap in caps.items():
+        files = sorted(root.glob(pat)) if any(ch in pat for ch in "*?[") else [root / pat]
+        for f in files:
+            n = f.stat().st_size if f.exists() else 0
+            ok = n <= cap
+            bad += not ok
+            print(f"{'pass' if ok else 'FAIL'}  {n:>6} / {cap:<6} {f.relative_to(root)}")
+    print(f"state-size: {'FAIL' if bad else 'pass'} ({bad} over)")
+    return 1 if bad else 0
+
 if __name__ == "__main__":
     sub = sys.argv[1] if len(sys.argv) > 1 else ""
-    fn = {"gates": cmd_gates, "report": cmd_report, "golden": cmd_golden, "rollup": cmd_rollup}.get(sub)
+    fn = {"gates": cmd_gates, "report": cmd_report, "golden": cmd_golden, "rollup": cmd_rollup, "state-size": cmd_state_size, "carry": cmd_carry}.get(sub)
     if not fn: print(__doc__); sys.exit(2)
     sys.exit(fn(sys.argv[2:]))

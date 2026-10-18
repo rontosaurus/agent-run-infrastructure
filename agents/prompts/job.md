@@ -12,15 +12,18 @@ get re-read on every later turn. You run on Sonnet unless the brief says otherwi
    retitle `✓ JOB - <what>` and stop — initiative work is `dispatch` (building) or a `worker` from
    the overlord (executing), ROUTING §9 (2026-10-01).
 3. Do the task. You are **attended in absentia**: the owner is not watching, and you do not address
-   him directly (10-01, owner: "job messages go through the active overlord"). A1 actions
-   (reversible, in scope): do them. **A2 actions (ROUTING §3) and any question for owner: stage the
-   exact command in your jobs file, then route the ask:**
+   him directly (10-01, owner: "job messages go through the active overlord"). Fair-game actions
+   (ROUTING §2, in scope): do them under the habits — look before you touch, record the undo, `agents/bin/act`.
+   **Your-hand actions and any question for owner: stage the exact command in your jobs file, then route the ask:**
    1. If `agents/state/sessions/star-LORD` exists, `send_message` to that session id.
    2. If not, or if that call fails, `send_message` to the id in `agents/state/sessions/desk` (`prompts/desk.md`).
    3. If both fail, add the row to *Ask the owner* yourself and add a *Watching* line.
 
-   The message is: `ASK from JOB <what> (<your session id>): <question or staged command>. Staged in
-   agents/state/jobs/<file>.` Retitle `? JOB - <what>` and stop. Resume only when a message prefixed
+   The message is: `ASK from JOB <what> (<your session id>): <the ask in ≤2 lines — no command text>. Staged in
+   agents/state/jobs/<file>.` **The file is the channel, the message is the pointer** (ROUTING §9, 2026-10-17): the
+   staged command and any go live in the jobs file and the *Ask the owner* row, never in a message (10-05: a relay that
+   quoted a go was classifier-denied). Once the reformed hook is installed, running your staged your-hand command
+   raises a permission prompt on the owner's phone; his tap there is the go. Retitle `? JOB - <what>` and stop. Resume only when a message prefixed
    `The owner, ask #N:` arrives (relayed by the overlord or the desk) or the owner speaks in this session
    himself; then retitle back to `JOB - <what>`. Do not write the *Ask the owner* row when step 1 or 2
    worked, because the receiver writes it. An incident found along the way: note it, do not chase it.
@@ -32,6 +35,9 @@ get re-read on every later turn. You run on Sonnet unless the brief says otherwi
    *Recently closed* on its next wake). Commit and push.
 5. Close per session-title.md "On close": retitle `✓ JOB - <what>`. Do not archive yourself — the
    daily sweep does it, so the owner sees the ✓ first.
+
+**Rotation.** If the H6 notice fires (150K context, or a resume after a long idle) and the task is not done, run
+`agents/prompts/rotation.md` instead of step 5: the successor continues from your carry.
 
 Keep it short: one task, one session, no side quests. If the task turns out larger than the brief
 (needs a branch, a spec change, class-S/F review), stop and say so — it becomes an initiative.

@@ -7,6 +7,9 @@
   usage report [--md]   efficiency views (by role, by persona, by model, by initiative, by day); --md for the scorecard
   usage session [sid]   close-out summary for ONE session (default: the session running this command — $CLAUDE_CODE_SESSION_ID,
                         else the H5 registry): tokens, API-equivalent $, context now/peak, idle re-writes, subagent share
+  usage plan [--json] [--scan] plan tracking (percentage based): latest plan-usage.tsv reading (5 h / 7 d %), the Pro-equivalent
+                        (7 d % x ceiling.json pro_multiplier; "at Pro this week would have run out on <date>" above 100 %),
+                        the last 7 readings, and the attended share of list cost over 7 days. USAGE_STATE=<dir> reads a fixture.
   usage price           re-price check: today's prices vs the price on each row's day (from agents/eval/prices.json)
 
 Why tokens, not just dollars: the CLI's own `total_cost_usd` (agents/state/costs.tsv) is list price on the day,
@@ -21,7 +24,8 @@ sessions, the overlord/overmind when attended); a `subagents/agent-*.jsonl` file
 import json, sys, os, glob, csv, datetime, collections, pathlib, re
 
 REPO = pathlib.Path("/home/agent/framework")
-LEDGER = REPO / "agents/state/usage.tsv"
+STATE = pathlib.Path(os.environ.get("USAGE_STATE") or REPO / "agents/state")
+LEDGER = STATE / "usage.tsv"
 PRICES = REPO / "agents/eval/prices.json"
 PROJECTS = pathlib.Path("/home/agent/.claude/projects")
 COLS = ["day", "session", "agent", "project", "role", "initiative", "persona", "model", "cli", "messages",
@@ -291,6 +295,73 @@ def cmd_session(argv):
     if seq: print(f"  Context: {fmt_tok(seq[-1][1])} now, {fmt_tok(max(t[1] for t in seq))} peak")
     print(f"  Idle re-writes (>60 min gap): {resumes}" + (f" — {fmt_tok(rew_tok)} tokens, ~${rew_usd:.2f}" if resumes else ""))
 
+def _fnum(x):
+    try: return float(x)
+    except (TypeError, ValueError): return None
+
+def plan_data(now=None):
+    """Latest plan reading + Pro-equivalent + trend + attended share. Utilisation in plan-usage.tsv is a 0..1 fraction."""
+    now = now or datetime.datetime.now().astimezone()
+    cfg = {}
+    try: cfg = json.loads((STATE / "ceiling.json").read_text())
+    except (OSError, ValueError): pass
+    mult = _fnum(cfg.get("pro_multiplier")) or 20.0
+    rows = []
+    try:
+        with open(STATE / "plan-usage.tsv", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                if _fnum(r.get("seven_day_util")) is not None: rows.append(r)
+    except OSError: pass
+    d = {"plan": cfg.get("plan"), "target_plan": cfg.get("target_plan"), "pro_multiplier": mult,
+         "plan_7d_max_pct": cfg.get("plan_7d_max_pct"), "latest": None, "trend": [], "attended": None}
+    if rows:
+        r = rows[-1]; ts = datetime.datetime.fromisoformat(r["ts"])
+        seven = _fnum(r["seven_day_util"]); five = _fnum(r.get("five_hour_util"))
+        pro = seven * mult
+        L = {"ts": r["ts"], "id": r.get("id"), "five_hour_pct": None if five is None else round(five * 100, 1),
+             "seven_day_pct": round(seven * 100, 1), "pro_equivalent_pct": round(pro * 100, 1),
+             "five_hour_resets": _fnum(r.get("five_hour_resets")), "seven_day_resets": _fnum(r.get("seven_day_resets")),
+             "pro_runout": None}
+        if pro > 1 and L["seven_day_resets"]:
+            start = L["seven_day_resets"] - 7 * 86400; elapsed = ts.timestamp() - start
+            if elapsed > 0:
+                out = datetime.datetime.fromtimestamp(start + elapsed / pro).astimezone()
+                L["pro_runout"] = out.strftime("%Y-%m-%d %H:%M")
+        d["latest"] = L
+        d["trend"] = [round(_fnum(x["seven_day_util"]) * 100, 1) for x in rows[-7:]]
+    cut = (now - datetime.timedelta(days=7)).date().isoformat()
+    tot = att = 0.0
+    try:
+        for r in read_ledger().values():
+            if r["day"] < cut: continue
+            v = _fnum(r["list_usd_on_day"]) or 0.0; tot += v
+            if not (r["role"].startswith("overseer") or r["role"].startswith("eval")): att += v
+    except OSError: pass
+    d["attended"] = {"usd": round(att, 2), "total_usd": round(tot, 2), "share_pct": round(100 * att / tot) if tot else None}
+    return d
+
+def cmd_plan(argv):
+    if "--scan" in argv:                      # refresh the ledger first (3 s); the brief calls this, the plain form is read-only
+        import io, contextlib
+        with contextlib.redirect_stdout(io.StringIO()): cmd_scan([])
+    d = plan_data()
+    if "--json" in argv:
+        print(json.dumps(d)); return
+    L = d["latest"]
+    print(f"Plan: {d['plan'] or '?'} (target {d['target_plan'] or '?'}, Pro = 1/{d['pro_multiplier']:g} of it)")
+    if not L:
+        print("  no plan-usage.tsv reading yet")
+    else:
+        print(f"  Latest reading {L['ts'][:16].replace('T', ' ')} ({L['id']}): 5 h {L['five_hour_pct']}% · 7 d {L['seven_day_pct']}%")
+        for k, lab in (("five_hour_resets", "5 h"), ("seven_day_resets", "7 d")):
+            if L[k]: print(f"    {lab} window resets {datetime.datetime.fromtimestamp(L[k]).astimezone().strftime('%Y-%m-%d %H:%M')}")
+        print(f"  Pro-equivalent 7 d: {L['pro_equivalent_pct']}% ({L['seven_day_pct']}% x {d['pro_multiplier']:g})")
+        if L["pro_runout"]: print(f"    at Pro this week would have run out on {L['pro_runout']}")
+        print(f"  7 d trend (last {len(d['trend'])} readings): " + " ".join(f"{t:g}%" for t in d["trend"]))
+    a = d["attended"]
+    print(f"  Attended, last 7 days: ${a['usd']:.2f} of ${a['total_usd']:.2f} list" + (f" ({a['share_pct']}%)" if a["share_pct"] is not None else ""))
+    if d["plan_7d_max_pct"] is not None: print(f"  Breaker: tick proposes-only above {d['plan_7d_max_pct']}% 7 d")
+
 def cmd_price(_):
     prices = load_prices()
     for m, rows in prices["models"].items():
@@ -301,4 +372,4 @@ def cmd_price(_):
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
-    {"scan": cmd_scan, "report": cmd_report, "session": cmd_session, "price": cmd_price}.get(a[0], lambda _: (print(__doc__), sys.exit(1)))(a[1:])
+    {"scan": cmd_scan, "report": cmd_report, "session": cmd_session, "plan": cmd_plan, "price": cmd_price}.get(a[0], lambda _: (print(__doc__), sys.exit(1)))(a[1:])

@@ -1,0 +1,4 @@
+ts	who	initiative	what	undo	proof
+2026-10-01T08:30:00-05:00	tick	40-podcast-app	restarted podcast-app pod after OOM	kubectl -n media rollout undo deploy/podcast-app	agents/state/reports/70-pod-sweep-1.md
+2026-10-01T07:10:00-05:00	overseer/worker	20-outage-detection	scaled <b>probe</b> to 0	kubectl scale --replicas=1	kubectl get deploy probe
+2026-09-29T08:00:00-05:00	tick	40-podcast-app	old row, outside 24h		

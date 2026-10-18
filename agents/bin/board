@@ -6,6 +6,7 @@ Runs on the node1 host (it needs live pids in agents/state/runs/ and uncommitted
 
   board --out DIR            render DIR/index.html + board.json + files/{briefs,reports}/*.md
   board --out DIR --json     also print the model to stdout
+  board --band               four plain-text lines for the Claude Code mod band (now · asks · ran · tick); exit 0 always
   options: --repo PATH (state root, default: the main clone), --now ISO (test clock)
 
 Exit: 0 clean render · 2 rendered but a section failed to parse (the page carries a red banner
@@ -14,7 +15,7 @@ naming the section and line) · 1 could not render at all.
 The table columns in overlord.md are a CONTRACT with this file (EXPECTED below). Stdlib only.
 Docs: docs/work-board.md.
 """
-import argparse, datetime as dt, fcntl, hashlib, html, json, os, re, subprocess, sys
+import argparse, datetime as dt, fcntl, hashlib, html, json, os, re, stat, subprocess, sys, unicodedata
 
 DEFAULT_REPO = "/home/agent/framework"
 EXPECTED = {
@@ -23,6 +24,11 @@ EXPECTED = {
     "Ask the owner": ["#", "asked", "initiative", "what", "staged where", "answer"],
 }
 SECTIONS = list(EXPECTED) + ["Watching"]
+ACTIVITY_LIMIT = 40  # Autonomous column: last ACTIVITY_HOURS of activity.tsv, newest first, capped
+ACTIVITY_HOURS = 24
+BRIEF_LINES = 14
+ACT_COLS = ["ts", "who", "initiative", "what", "undo", "proof"]
+WITHHELD = "[withheld — H3 pattern]"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Watching bullet -> Staged column when it carries a gate / action word (documented heuristic; cosmetic)
 STAGED_RE = re.compile(r"\bapply\b|\bstaged\b|\bgate[ds]?\b|\bgating\b|≥\s*\d|\bwindow\b|\brun\b|\bruns\b|\bkill tests?\b|\bdue\b|\bexpiry\b", re.I)
@@ -216,6 +222,43 @@ def last_plan(path):
         return None
 
 
+def plan_extra(st, now):
+    """Pro-equivalent multiplier (ceiling.json) and the attended share of list cost over 7 days (usage.tsv) for the plan pill.
+    Same definitions as `agents/bin/usage plan`: attended = every role but overseer*/eval*."""
+    mult, tot, att = 20.0, 0.0, 0.0
+    try:
+        mult = float(json.load(open(os.path.join(st, "ceiling.json"), encoding="utf-8")).get("pro_multiplier") or 20)
+    except (OSError, ValueError, TypeError):
+        pass
+    cut = (now - dt.timedelta(days=7)).strftime("%Y-%m-%d")
+    try:
+        with open(os.path.join(st, "usage.tsv"), encoding="utf-8") as fh:
+            head = fh.readline().rstrip("\n").split("\t")
+            ix = {k: head.index(k) for k in ("day", "role", "list_usd_on_day")}
+            for l in fh:
+                c = l.rstrip("\n").split("\t")
+                if len(c) <= max(ix.values()) or c[ix["day"]] < cut:
+                    continue
+                try:
+                    v = float(c[ix["list_usd_on_day"]] or 0)
+                except ValueError:
+                    continue
+                tot += v
+                if not c[ix["role"]].startswith(("overseer", "eval")):
+                    att += v
+    except (OSError, ValueError):
+        pass
+    return mult, att, tot
+
+
+def plan_with_extra(st, now):
+    pl = last_plan(os.path.join(st, "plan-usage.tsv"))
+    if pl:
+        mult, att, tot = plan_extra(st, now)
+        pl.update(pro_eq=pl["seven_day"] * mult, att_usd=att, att_share=(round(100 * att / tot) if tot else None))
+    return pl
+
+
 def git_touch_map(repo):
     """path -> newest commit time, for briefs/ and reports/, from ONE git call (not one per card)."""
     m = {}
@@ -249,6 +292,120 @@ def ceiling(repo):
         return None
 
 
+def read_tick(path):
+    """runs/tick.json (written by agents/bin/tick) -> {finished, mode, subtype} or None."""
+    try:
+        j = json.load(open(path, encoding="utf-8"))
+        return {"finished": str(j.get("finished") or ""), "mode": str(j.get("mode") or "?"),
+                "subtype": str((j.get("result") or {}).get("subtype") or "?")}
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def read_activity(path, errors):
+    """activity.tsv -> [{ts(datetime, naive local wall-clock), who, initiative, what, undo, proof, _line}].
+    Missing/empty file is quiet; a malformed line is skipped and named in a banner (the partial-render contract)."""
+    rows = []
+    try:
+        lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+    except OSError:
+        return rows
+    for n, l in enumerate(lines, 1):
+        if n == 1 and l.startswith("ts\t") or not l.strip():
+            continue
+        c = l.split("\t")
+        try:
+            if len(c) != len(ACT_COLS):
+                raise ValueError("%d fields, expected %d" % (len(c), len(ACT_COLS)))
+            ts = dt.datetime.fromisoformat(c[0]).replace(tzinfo=None)
+        except ValueError as e:
+            # fixed text: fromisoformat quotes its input, and agent-written text must not reach `errors`
+            errors.append({"section": "activity.tsv", "line": n, "msg": "malformed row skipped (%s)" % ("wrong field count" if len(c) != len(ACT_COLS) else "bad ts")})
+            continue
+        rows.append(dict(zip(ACT_COLS, c), ts=ts, _line=n))
+    return rows
+
+
+def repo_proof(proof):
+    """a proof that is a published repo path -> (kind, name); anything else is text."""
+    m = re.match(r"^(?:\./)?(?:agents/state/)?(briefs|reports)/([A-Za-z0-9][A-Za-z0-9._-]*\.md)$", proof.strip())
+    return (m.group(1), m.group(2)) if m else None
+
+
+def autonomous_cards(st, now, errors, card, publish, tick):
+    out = []
+    nn = now.replace(tzinfo=None)
+    rows = [r for r in read_activity(os.path.join(st, "activity.tsv"), errors)
+            if nn - dt.timedelta(hours=ACTIVITY_HOURS) <= r["ts"] <= nn + dt.timedelta(minutes=5)]
+    rows.sort(key=lambda r: r["ts"], reverse=True)
+    bdir = os.path.join(st, "brief")
+    try:
+        names = sorted(f for f in os.listdir(bdir) if f.endswith("-morning.md") and SAFE_NAME.match(f))
+    except OSError:
+        names = []
+    if names:
+        name = names[-1]
+        c = card("autonomous", "brief", "morning brief · " + name[:-len("-morning.md")], "", kind="brief", excerpt="")
+        l = publish("briefs", name, c, "full brief", srcdir="brief")  # refuses symlinks / non-regular files / H3 hits
+        body = c.pop("_body", None)
+        if l:
+            c["links"].append(l)
+            if body is not None:
+                c["excerpt"] = "\n".join(body.split("\n")[:BRIEF_LINES])
+            elif c.get("withheld"):
+                c["excerpt"] = WITHHELD
+            out.append(c)
+    for r in rows[:ACTIVITY_LIMIT]:
+        c = card("autonomous", "act:%d" % r["_line"], r["initiative"], r["what"], kind="act", who=r["who"], initiative=r["initiative"],
+                 undo=r["undo"], proof=r["proof"], when=r["ts"].strftime("%m-%d %H:%M"))
+        rp = repo_proof(r["proof"])
+        if rp:
+            l = publish(rp[0], rp[1], c, "proof")
+            if l:
+                c["links"].append(l)
+        out.append(c)
+    return out
+
+
+def next_line(st):
+    """agents/state/next.md: the 'now · …' line, else the first non-blank line, else None."""
+    try:
+        ls = [l.strip() for l in open(os.path.join(st, "next.md"), encoding="utf-8", errors="replace") if l.strip()]
+    except OSError:
+        return None
+    pick = next((l for l in ls if re.match(r"^(\W*)now\b", l, re.I)), ls[0] if ls else None)
+    if pick is None:
+        return None
+    return re.sub(r"^\W*now\s*[·:\-—]\s*", "", pick, flags=re.I)[:160]
+
+
+def band(repo, now):
+    """Four plain-text lines for the Claude Code mod band. Never raises; scanned like the page."""
+    st = os.path.join(repo, "agents/state")
+    errs = []
+    try:
+        nl = next_line(st) or "—"
+    except Exception:
+        nl = "—"
+    try:
+        parsed = parse_state(open(os.path.join(st, "overlord.md"), encoding="utf-8").read(), errs)
+        asks = sum(1 for r in parsed["tables"]["Ask the owner"]
+                   if re.match(r"^(—|-|–|none|pending|open|n/?a|\?)?$", plain(r["answer"]).strip(), re.I))
+        asks = str(asks)
+    except Exception:
+        asks = "?"
+    try:
+        nn = now.replace(tzinfo=None)
+        ran = str(sum(1 for r in read_activity(os.path.join(st, "activity.tsv"), []) if nn - dt.timedelta(hours=ACTIVITY_HOURS) <= r["ts"] <= nn + dt.timedelta(minutes=5)))
+    except Exception:
+        ran = "?"
+    t = read_tick(os.path.join(st, "runs", "tick.json"))
+    out = ["now · " + nl, "asks · " + asks, "ran · " + ran, "tick · " + ((t["finished"][5:16].replace("T", " ") or "?") if t else "none")]
+    h3 = load_h3(repo)
+    out = [re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", "".join(ch for ch in l if unicodedata.category(ch) != "Cf")) for l in out]  # no terminal escapes from agent-written text
+    return [WITHHELD if secretish(h3, l) else l for l in out]
+
+
 # ---------- model ----------
 def build(repo, now):
     errors = []
@@ -267,15 +424,16 @@ def build(repo, now):
         errors.append({"section": "publish", "line": 0, "msg": "H3 pattern not found in agents/hooks/git/pre-commit — no brief/report copies published"})
     files = {}  # relpath under out -> text
 
-    def publish(kind, src_name, card, label):
-        """Copy a brief/report for serving as plain text, H3-scanned. Returns link dict or None."""
+    def publish(kind, src_name, card, label, srcdir=None):
+        """Copy a brief/report for serving as plain text, H3-scanned. Returns link dict or None.
+        srcdir: read from agents/state/<srcdir>/ but serve under files/<kind>/ (the morning brief, in brief/)."""
         if not SAFE_NAME.match(src_name):
             return None
-        src = os.path.join(st, kind, src_name)
+        src = os.path.join(st, srcdir or kind, src_name)
         try:  # regular files only, never through a symlink
-            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NONBLOCK: a FIFO named *.md must not hang the render
             with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
-                if not os.path.isfile(src):
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):  # the open file, not the path
                     return None
                 body = fh.read()
         except OSError:
@@ -283,6 +441,8 @@ def build(repo, now):
         if secretish(h3, body):
             card["withheld"] = True
             return {"label": label, "href": None}
+        if srcdir:
+            card["_body"] = body  # the caller's excerpt comes from this O_NOFOLLOW read, never a second open
         rel = "files/%s/%s" % (kind, src_name)
         files[rel] = body
         return {"label": label, "href": rel}
@@ -438,19 +598,23 @@ def build(repo, now):
             hc = card("history", "log:%s:%d" % (fn[:-3], i), title, shorten(t, 300), spec="roadmap/specs/%s" % fn)
             hc["touched"], hc["touched_days"] = d.strftime("%Y-%m-%d"), age_days(d, now)
             cards.append(hc)
+    tick = read_tick(os.path.join(runs, "tick.json"))
+    cards += autonomous_cards(st, now, errors, card, publish, tick)
     cards.sort(key=lambda c: -1 if c["col"] != "history" else (c["touched_days"] if c.get("touched_days") is not None else 10**9))
 
     for c in cards:
-        for k in ("title", "status", "staged_where", "spec"):
+        for k in ("title", "status", "staged_where", "spec", "who", "initiative", "undo", "proof", "excerpt"):
             if k in c and c[k] and secretish(h3, c[k]):
-                c[k] = "[withheld — H3 pattern]"
+                c[k] = WITHHELD
+                if k == "proof":
+                    c["links"] = [l for l in c["links"] if l["label"] != "proof"]
         td = c.get("touched_days")
         c["stale"] = bool(td is not None and td >= 3 and c["col"] in ("open", "waiting"))
     asks_open = sum(1 for c in cards if c["col"] == "waiting" and not c.get("answered"))
     return {
         "rendered": now.strftime("%Y-%m-%dT%H:%M:%S"), "rendered_epoch": int(now.timestamp()),
         "last_wake": shorten(parsed["last_wake"], 140), "asks_open": asks_open,
-        "ceiling": ceiling(repo), "plan": last_plan(os.path.join(st, "plan-usage.tsv")),
+        "tick": tick, "ceiling": ceiling(repo), "plan": plan_with_extra(st, now),
         "errors": errors, "cards": cards,
     }, files
 
@@ -460,6 +624,7 @@ COLS = [("running", "Running", "overseers with a live pid, then open initiatives
         ("waiting", "Waiting on the owner", "open asks + staged A2s"),
         ("staged", "Staged / time-gated", "ready, waiting on a gate"),
         ("watching", "Watching", "checks and observations"),
+        ("autonomous", "Autonomous", "what ran unattended, last 24 h (activity.tsv)"),
         ("closed", "Recently closed", ""),
         ("history", "History", "closed + archive/*.md + every report + dated spec Log entries")]
 HISTORY_LIMIT = 80  # page stays phone-sized as Log entries accumulate; board.json carries the rest
@@ -479,7 +644,8 @@ h1{font-size:17px;margin:2px 0 8px;color:var(--accent)}code{font:12.5px ui-monos
 .meta a{color:var(--blue);text-decoration:none}.meta .wh{color:var(--red)}
 details summary{cursor:pointer;color:var(--purple);font-size:12px;margin-top:5px}details div{font-size:13px;color:#c3ccdb;margin-top:4px}
 .sub{font-size:11.5px;color:var(--muted);margin:8px 2px 4px}.empty{color:var(--muted);font-size:13px;padding:4px 2px}
-@media(max-width:700px){.cols{display:flex;flex-direction:column}.col.c-waiting{order:-2}.col.c-running{order:-1}}"""
+@media(max-width:700px){.cols{display:flex;flex-direction:column}.card.act .t{font-size:13.5px}.card.brief pre{white-space:pre-wrap;word-break:break-word;font:12.5px/1.4 ui-monospace,Menlo,monospace;color:#c3ccdb;margin:4px 0 0}
+.col.c-waiting{order:-2}.col.c-running{order:-1}}"""
 JS = """(function(){var e=document.getElementById('rendered');if(!e)return;var t=+e.dataset.epoch,m=(Date.now()/1000-t)/60;
 if(m>10){e.parentNode.className+=' bad';e.textContent=e.textContent+' — STALE '+Math.round(m)+' min'}})();"""
 
@@ -488,7 +654,23 @@ def money(v):
     return "$%.2f" % v
 
 
+def render_auto_card(c):
+    links = " ".join('<a href="%s">%s</a>' % (html.escape(l["href"]), l["label"]) if l["href"] else '<span class="wh">%s withheld (H3 pattern)</span>' % l["label"] for l in c["links"])
+    if c["kind"] == "brief":
+        return '<div class="card brief"><div class="t">%s</div><pre>%s</pre><div class="meta">%s</div></div>' % (
+            html.escape(c["title"]), html.escape(c["excerpt"] or "(empty)"), links)
+    meta = ['<span>%s</span>' % html.escape(c["when"]), html.escape(c["who"])]
+    if c["undo"]:
+        meta.append("undo: " + html.escape(c["undo"]))
+    if c["proof"] and not any(l["label"] == "proof" and l["href"] for l in c["links"]):
+        meta.append("proof: <code>%s</code>" % html.escape(c["proof"]))
+    return '<div class="card act"><div class="t">%s</div><div class="s">%s</div><div class="meta">%s %s</div></div>' % (
+        html.escape(c["initiative"]), html.escape(c["status"]), " · ".join(meta), links)
+
+
 def render_card(c):
+    if c.get("kind") in ("act", "brief"):
+        return render_auto_card(c)
     cls = ["card"] + (["live"] if c.get("live") else []) + (["stale"] if c.get("stale") else []) + (["answered"] if c.get("answered") else [])
     short = shorten(c["status"], 170)
     meta = []
@@ -530,13 +712,18 @@ def render_html(m):
     strip = ['<span class="pill"><span id="rendered" data-epoch="%d">rendered <b>%s</b></span></span>' % (m["rendered_epoch"], ts),
              '<span class="pill">last wake <b>%s</b></span>' % html.escape(m["last_wake"] or "unknown"),
              '<span class="pill">open asks <b>%d</b></span>' % m["asks_open"]]
+    t = m.get("tick")
+    strip.append('<span class="pill">last tick <b>%s</b></span>' % (html.escape("%s · %s · %s" % (t["finished"][:16].replace("T", " ") or "?", t["mode"], t["subtype"])) if t else "no tick yet"))
     cg = m["ceiling"]
     if cg:
         strip.append('<span class="pill">today attended <b>%s</b></span>' % money(cg["attended_usd"]))
         strip.append('<span class="pill%s">unattended <b>%s of %s</b></span>' % (" bad" if cg["spent"] else "", money(cg["usd_used"]), money(cg["usd_ceiling"])))
     pl = m["plan"]
     if pl:
-        strip.append('<span class="pill">plan 5 h <b>%d%%</b> · 7 d <b>%d%%</b> <small>(%s)</small></span>' % (round(pl["five_hour"] * 100), round(pl["seven_day"] * 100), html.escape(pl["ts"][5:16].replace("T", " "))))
+        pro = round(pl["pro_eq"] * 100)
+        strip.append('<span class="pill%s">plan 5h <b>%d%%</b> · 7d <b>%d%%</b> · Pro-eq <b>%d%%</b> · attended 7d <b>$%.0f</b>%s <small>(%s)</small></span>' % (
+            " bad" if pro > 100 else "", round(pl["five_hour"] * 100), round(pl["seven_day"] * 100), pro, pl["att_usd"],
+            (" (%d%%)" % pl["att_share"]) if pl["att_share"] is not None else "", html.escape(pl["ts"][5:16].replace("T", " "))))
     p.append('<h1>agent board</h1><div class="strip">%s</div>' % "".join(strip))
     for e in m["errors"]:
         p.append('<div class="banner">⚠ parse error — <b>%s</b>%s: %s</div>' % (html.escape(e["section"]), (", line %d" % e["line"]) if e["line"] else "", html.escape(e["msg"])))
@@ -550,6 +737,12 @@ def render_html(m):
             if idle:
                 body += '<div class="sub">open, no live run</div>' + "".join(render_card(c) for c in idle)
             n = len(live)
+        elif key == "autonomous":
+            cs = [c for c in m["cards"] if c["col"] == key]
+            n = len([c for c in cs if c["kind"] == "act"])
+            body = "".join(render_card(c) for c in cs) or '<div class="empty">nothing</div>'
+            if not n and cs:
+                body += '<div class="empty">no autonomous actions in the last %dh</div>' % ACTIVITY_HOURS
         elif key == "history":
             cs = [c for c in m["cards"] if c["col"] == key]
             n = len(cs)
@@ -620,12 +813,21 @@ def pg_no_csp(page):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out")
+    ap.add_argument("--band", action="store_true", help="print the four mod-band lines and exit 0")
     ap.add_argument("--repo", default=DEFAULT_REPO)
     ap.add_argument("--now", help="test clock, ISO local time")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now()
+    if a.band:
+        try:
+            print("\n".join(band(a.repo, now)))
+        except Exception:
+            print("now · —\nasks · ?\nran · ?\ntick · none")
+        return 0
+    if not a.out:
+        ap.error("--out is required unless --band")
     os.makedirs(a.out, mode=0o755, exist_ok=True)
     lock = open(os.path.join(a.out, ".render.lock"), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)  # path unit + timer never interleave

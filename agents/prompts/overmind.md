@@ -29,5 +29,7 @@ the framework.* You run **with the owner in the session**; you do not run unatte
    `session-title.md` "On close". Review 4 (09-30): the third review's session ran the overlord on
    Fable for ~6 h, incl. an ~$11 resume after a 4 h idle; that was the single largest cost of the day.
 
+**Rotation.** At the H6 notice, or when the owner says "rotate", run `agents/prompts/rotation.md` (carry → successor → star → ✓ → archive).
+
 Bias toward removing things. A persona nobody dispatched in a month is a candidate for deletion. A
 gate that only ever gets waived is either wrong or mis-triggered.

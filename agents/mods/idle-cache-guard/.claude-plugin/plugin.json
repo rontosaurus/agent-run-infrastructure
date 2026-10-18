@@ -1,0 +1,1 @@
+{ "name": "idle-cache-guard", "version": "0.1.0", "description": "Warns at 45 min idle and acts at 50 (close-out, or keep-alive while background work runs) before the 1-hour prompt cache expires" }
