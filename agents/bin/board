@@ -406,6 +406,136 @@ def band(repo, now):
     return [WITHHELD if secretish(h3, l) else l for l in out]
 
 
+
+# ---------- strategist files (arc / priorities / next / threads / weekly brief) ----------
+STRAT_SLOTS = ("tap", "reply", "at-pc", "evening", "decide")
+STRAT_TABLES = {
+    "priorities.md": ["#", "slot", "what", "why", "next (who)", "since", "source"],
+    "threads.md": ["thread", "waiting on", "since", "how to check", "tag"],
+    "arc.md": ["spec", "status", "owner", "initiatives", "last moved", "alarms"],
+}
+WEEKLY_DAYS = 8
+
+
+def read_regular(path, cap=65536):
+    """Text of a regular, non-symlink file (<= cap bytes), or None. Same posture as publish(): never through a symlink or FIFO."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None
+            return fh.read(cap)
+    except OSError:
+        return None
+
+
+def md_sections(text):
+    out, cur = {"": (0, [])}, ""
+    for i, l in enumerate(text.split("\n"), 1):
+        if l.startswith("## "):
+            cur = l[3:].strip()
+            out[cur] = (i, [])
+        else:
+            out[cur][1].append((i, l))
+    return out
+
+
+def sec(secs, prefix):
+    k = next((k for k in secs if k.lower().startswith(prefix.lower())), None)
+    return secs[k] if k else (0, [])
+
+
+def strat_table(fname, label, head_line, lines, cols, errors):
+    return parse_table("%s%s" % (fname, (" § " + label) if label else ""), cols, lines, head_line, errors)
+
+
+def resolve_source(src, anchors):
+    """A priorities `source` cell -> the id of the board card it points at (ask '#47', an initiative id), else None."""
+    for m in re.findall(r"#\d+", src):
+        if m in anchors:
+            return m
+    for tok in re.findall(r"[0-9]{2}-[a-z0-9-]+", src):
+        if tok in anchors:
+            return tok
+    return None
+
+
+def read_strategist(st, now, errors, publish, card):
+    """The four strategist files + the weekly card. A missing file is quiet (the pane says so); a malformed one is skipped
+    with a banner naming file/line — never a failed render."""
+    out = {"next": None, "priorities": [], "threads": [], "arc": [], "outside": [], "moved": [], "weekly": None, "have": {}}
+    t = read_regular(os.path.join(st, "next.md"))
+    out["have"]["next.md"] = t is not None
+    if t is not None:
+        n = {"updated": None, "age_days": None, "now": "", "deck": "", "week": ""}
+        for l in t.split("\n"):
+            m = re.match(r"^\W*(now|on deck|week)\s*[·:\-—]\s*(.*)$", l.strip(), re.I)
+            if m:
+                n[{"now": "now", "on deck": "deck", "week": "week"}[m.group(1).lower()]] = m.group(2).strip()[:160]
+        d = parse_date(t.split("\n", 1)[0])
+        if d:
+            n["updated"], n["age_days"] = d.strftime("%Y-%m-%d %H:%M"), age_days(d, now)
+            n["age_hours"] = max(0, int((now.replace(tzinfo=None) - d).total_seconds() // 3600))
+        else:
+            errors.append({"section": "next.md", "line": 1, "msg": "line 1 should be 'updated <YYYY-MM-DD HH:MM> CT'"})
+        if not (n["now"] or n["deck"] or n["week"]):
+            errors.append({"section": "next.md", "line": 0, "msg": "no 'now · / on deck · / week ·' lines found"})
+        else:
+            out["next"] = n
+    for fname, key in (("priorities.md", "priorities"), ("threads.md", "threads")):
+        t = read_regular(os.path.join(st, fname))
+        out["have"][fname] = t is not None
+        if t is None:
+            continue
+        rows = [(i, l) for i, l in enumerate(t.split("\n"), 1)]
+        out[key] = strat_table(fname, "", 1, rows, STRAT_TABLES[fname], errors)
+        if key == "priorities":
+            for r in out[key]:
+                if plain(r["slot"]).strip().lower() not in STRAT_SLOTS:
+                    errors.append({"section": fname, "line": r["_line"], "msg": "slot must be one of %s" % ", ".join(STRAT_SLOTS)})
+                    r["_bad"] = True
+            out[key] = [r for r in out[key] if not r.get("_bad")]
+    t = read_regular(os.path.join(st, "arc.md"))
+    out["have"]["arc.md"] = t is not None
+    if t is not None:
+        secs = md_sections(t)
+        h, ls = sec(secs, "Specs")
+        out["arc"] = strat_table("arc.md", "Specs", h, ls, STRAT_TABLES["arc.md"], errors)
+        h, ls = sec(secs, "Outside the phases")
+        if ls:
+            out["outside"] = strat_table("arc.md", "Outside the phases", h, ls, STRAT_TABLES["arc.md"], errors)
+        out["moved"] = [l[2:].strip() for _, l in sec(secs, "Moved since")[1] if l.startswith("- ")][:10]
+    # the weekly card: newest brief/*-weekly.md within WEEKLY_DAYS days
+    try:
+        names = sorted(f for f in os.listdir(os.path.join(st, "brief")) if re.match(r"^\d{4}-\d{2}-\d{2}-weekly\.md$", f))
+    except OSError:
+        names = []
+    if names:
+        name = names[-1]
+        d = parse_date(name)
+        if d and 0 <= (now.replace(tzinfo=None) - d).days <= WEEKLY_DAYS:
+            c = card("weekly", "weekly", "weekly hour · " + name[:10], "", kind="weekly", excerpt="")
+            l = publish("briefs", name, c, "full weekly", srcdir="brief")
+            body = c.pop("_body", None)
+            decided = None
+            if body is not None:
+                decided = bool([x for _, x in sec(md_sections(body), "Decided")[1] if x.strip()])
+            out["weekly"] = {"date": name[:10], "name": name, "decided": decided, "withheld": bool(c.get("withheld")), "links": [l] if l else [],
+                             "excerpt": "\n".join(body.split("\n")[:40]) if body is not None else ""}
+    return out
+
+
+def scrub_strategist(obj, h3):
+    """H3 + token-shape scan of every published string: a secret-shaped field is replaced, never rendered."""
+    if isinstance(obj, str):
+        return WITHHELD if secretish(h3, obj) else obj
+    if isinstance(obj, list):
+        return [scrub_strategist(x, h3) for x in obj]
+    if isinstance(obj, dict):
+        return {k: (v if k.startswith("_") else scrub_strategist(v, h3)) for k, v in obj.items()}
+    return obj
+
+
 # ---------- model ----------
 def build(repo, now):
     errors = []
@@ -611,11 +741,16 @@ def build(repo, now):
         td = c.get("touched_days")
         c["stale"] = bool(td is not None and td >= 3 and c["col"] in ("open", "waiting"))
     asks_open = sum(1 for c in cards if c["col"] == "waiting" and not c.get("answered"))
+    strat = read_strategist(st, now, errors, publish, card)
+    anchors = {c["id"] for c in cards if c["col"] in ("running", "open", "waiting")}
+    for r in strat["priorities"]:
+        r["_anchor"] = resolve_source(r["source"], anchors)
+    strat = scrub_strategist(strat, h3)
     return {
         "rendered": now.strftime("%Y-%m-%dT%H:%M:%S"), "rendered_epoch": int(now.timestamp()),
         "last_wake": shorten(parsed["last_wake"], 140), "asks_open": asks_open,
         "tick": tick, "ceiling": ceiling(repo), "plan": plan_with_extra(st, now),
-        "errors": errors, "cards": cards,
+        "errors": errors, "cards": cards, "strategist": strat,
     }, files
 
 
@@ -644,8 +779,13 @@ h1{font-size:17px;margin:2px 0 8px;color:var(--accent)}code{font:12.5px ui-monos
 .meta a{color:var(--blue);text-decoration:none}.meta .wh{color:var(--red)}
 details summary{cursor:pointer;color:var(--purple);font-size:12px;margin-top:5px}details div{font-size:13px;color:#c3ccdb;margin-top:4px}
 .sub{font-size:11.5px;color:var(--muted);margin:8px 2px 4px}.empty{color:var(--muted);font-size:13px;padding:4px 2px}
+.nowline{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 10px;margin-bottom:10px;font-size:13.5px}.nowline b{color:var(--accent)}.nowline small{color:var(--muted)}.nowline .warn{color:var(--accent)}
+.sl{display:inline-block;border:1px solid var(--blue);color:var(--blue);border-radius:10px;padding:0 7px;font-size:11.5px;margin-right:6px}.sl.tap{border-color:var(--green);color:var(--green)}.sl.decide{border-color:var(--purple);color:var(--purple)}
+.pl{display:inline-block;border-radius:8px;padding:0 6px;font-size:11px;margin-left:5px}.pl.DEAD{background:#3a1216;color:var(--red);border:1px solid var(--red)}.pl.STALE{background:#33260b;color:var(--accent);border:1px solid var(--accent)}.pl.ORPHAN{background:#222a38;color:var(--muted);border:1px solid var(--muted)}
+.row{padding:6px 0;border-bottom:1px solid var(--border);font-size:13.5px}.row:last-child{border-bottom:0}.row .m{color:var(--muted);font-size:12px}.row a{color:var(--blue);text-decoration:none}
+.card.weekly pre{white-space:pre-wrap;word-break:break-word;font:12.5px/1.4 ui-monospace,Menlo,monospace;color:#c3ccdb;margin:4px 0 0}.card.weekly.due{border-left:3px solid var(--purple)}
 @media(max-width:700px){.cols{display:flex;flex-direction:column}.card.act .t{font-size:13.5px}.card.brief pre{white-space:pre-wrap;word-break:break-word;font:12.5px/1.4 ui-monospace,Menlo,monospace;color:#c3ccdb;margin:4px 0 0}
-.col.c-waiting{order:-2}.col.c-running{order:-1}}"""
+.col.c-three{order:-9}.col.c-waiting{order:-8}.col.c-weekly{order:-7}.col.c-autonomous{order:-6}.col.c-arc{order:-5}.col.c-threads{order:-4}.col.c-running{order:-3}.col.c-weekly.decided{order:1}}"""
 JS = """(function(){var e=document.getElementById('rendered');if(!e)return;var t=+e.dataset.epoch,m=(Date.now()/1000-t)/60;
 if(m>10){e.parentNode.className+=' bad';e.textContent=e.textContent+' — STALE '+Math.round(m)+' min'}})();"""
 
@@ -702,8 +842,70 @@ def render_card(c):
             bits.append("<div><i>staged:</i> %s</div>" % html.escape(c["staged_where"]))
         full = "<details><summary>more</summary>%s</details>" % "".join(bits)
     title = c["title"] if c["col"] != "waiting" else c["title"]
-    return '<div class="%s"><div class="t">%s</div><div class="s">%s</div><div class="meta">%s</div>%s</div>' % (
-        " ".join(cls), html.escape(title), html.escape(short), " ".join(meta), full)
+    aid = (' id="card-%s"' % re.sub(r"[^A-Za-z0-9_-]", "_", c["id"])) if c["col"] in ("running", "open", "waiting") else ""
+    return '<div class="%s"%s><div class="t">%s</div><div class="s">%s</div><div class="meta">%s</div>%s</div>' % (
+        " ".join(cls), aid, html.escape(title), html.escape(short), " ".join(meta), full)
+
+
+
+def pri_row(r):
+    slot = plain(r["slot"]).strip().lower()
+    link = ' <a href="#card-%s">card</a>' % re.sub(r"[^A-Za-z0-9_-]", "_", r["_anchor"]) if r.get("_anchor") else ""
+    return ('<div class="row"><span class="sl %s">%s</span><b>%s</b>%s<div class="m">%s</div><div class="m">next: %s · since %s · %s</div></div>' % (
+        html.escape(slot), html.escape(slot), inline(shorten(r["what"], 140)), link, html.escape(shorten(r["why"], 160)),
+        html.escape(shorten(r["next (who)"], 160)), html.escape(r["since"]), html.escape(shorten(r["source"], 60))))
+
+
+def render_strategist(m):
+    """-> (nowline html, [(key, name, hint, body html, n, extra_class)]) ; every field was H3-scanned in build()."""
+    sg = m.get("strategist") or {}
+    nl = ""
+    n = sg.get("next")
+    if n:
+        age = ""
+        if n.get("age_days") is not None:
+            ah = n.get("age_hours", 0)
+            age = ' <small class="%s">(next.md %s ago)</small>' % ("warn" if n["age_days"] >= 3 else "", ("%dh" % ah) if ah < 48 else "%dd" % n["age_days"])
+        nl = '<div class="nowline"><b>now</b> %s · <b>on deck</b> %s · <b>week</b> %s%s</div>' % (
+            html.escape(n["now"] or "—"), html.escape(n["deck"] or "—"), html.escape(n["week"] or "unset"), age)
+    elif not sg.get("have", {}).get("next.md", True):
+        nl = '<div class="nowline"><small>no next.md yet</small></div>'
+    panes = []
+    pr = sg.get("priorities") or []
+    first = {}
+    for r in pr:
+        first.setdefault(plain(r["slot"]).strip().lower(), r)
+    top = [first[k] for k in STRAT_SLOTS if k in first]
+    rest = [r for r in pr if all(r is not t for t in top)]
+    body = "".join(pri_row(r) for r in top) or '<div class="empty">%s</div>' % ("nothing ranked" if sg.get("have", {}).get("priorities.md") else "no priorities.md yet")
+    if rest:
+        body += '<details><summary>all priorities (%d)</summary>%s</details>' % (len(pr), "".join(pri_row(r) for r in rest))
+    panes.append(("three", "Your three", "top row per slot (priorities.md)", body, len(top), ""))
+    w = sg.get("weekly")
+    if w:
+        if w["withheld"]:
+            wb = '<div class="card weekly"><div class="t">weekly hour · %s</div><div class="meta"><span class="wh">withheld (H3 pattern)</span></div></div>' % html.escape(w["date"])
+        else:
+            lk = " ".join('<a href="%s">%s</a>' % (html.escape(l["href"]), l["label"]) for l in w["links"] if l["href"])
+            wb = '<div class="card weekly%s"><div class="t">weekly hour · %s%s</div><pre>%s</pre><div class="meta">%s</div></div>' % (
+                "" if w["decided"] else " due", html.escape(w["date"]), " · decided" if w["decided"] else " · reply to decide",
+                html.escape(w["excerpt"] or "(empty)"), lk)
+        panes.append(("weekly", "Weekly hour", "newest brief/*-weekly.md, %d days" % WEEKLY_DAYS, wb, 1, " decided" if w["decided"] else ""))
+    arc = (sg.get("arc") or []) + (sg.get("outside") or [])
+    ab = ""
+    for r in arc:
+        pills = "".join('<span class="pl %s">%s</span>' % (a, a) for a in ("DEAD", "STALE", "ORPHAN") if a in r["alarms"])
+        ab += ('<div class="row"><details><summary><b>%s</b> %s · %s%s</summary><div>%s<div class="m">initiatives: %s · last moved %s</div></div></details></div>' % (
+            html.escape(r["spec"]), html.escape(shorten(r["status"], 60)), html.escape(r["owner"]), pills, html.escape(plain(r["status"])),
+            html.escape(r["initiatives"]), html.escape(r["last moved"])))
+    if sg.get("moved"):
+        ab = '<div class="sub">moved since</div>' + "".join('<div class="row m">%s</div>' % html.escape(x) for x in sg["moved"]) + '<div class="sub">specs</div>' + ab
+    panes.append(("arc", "Arc", "one line per spec (arc.md); tap = full Status", ab or '<div class="empty">%s</div>' % ("nothing" if sg.get("have", {}).get("arc.md") else "no arc.md yet"), len(arc), ""))
+    th = sorted(sg.get("threads") or [], key=lambda r: 0 if plain(r["tag"]).strip().lower() == "house" else 1)
+    tb = "".join('<div class="row"><b>%s</b> <span class="pl">%s</span><div class="m">waiting on %s · since %s</div><div class="m">check: %s</div></div>' % (
+        inline(shorten(r["thread"], 120)), html.escape(plain(r["tag"])), html.escape(shorten(r["waiting on"], 100)), html.escape(r["since"]), html.escape(shorten(r["how to check"], 140))) for r in th)
+    panes.append(("threads", "Threads", "waiting on the world (threads.md), house first", tb or '<div class="empty">%s</div>' % ("nothing" if sg.get("have", {}).get("threads.md") else "no threads.md yet"), len(th), ""))
+    return nl, panes
 
 
 def render_html(m):
@@ -727,7 +929,11 @@ def render_html(m):
     p.append('<h1>agent board</h1><div class="strip">%s</div>' % "".join(strip))
     for e in m["errors"]:
         p.append('<div class="banner">⚠ parse error — <b>%s</b>%s: %s</div>' % (html.escape(e["section"]), (", line %d" % e["line"]) if e["line"] else "", html.escape(e["msg"])))
+    nl, panes = render_strategist(m)
+    p.append(nl)
     p.append('<div class="cols">')
+    for key, name, hint, body, n, extra in panes:
+        p.append('<section class="col c-%s%s"><h2>%s <span class="n">%d</span><small>%s</small></h2>%s</section>' % (key, extra, name, n, html.escape(hint), body))
     for key, name, hint in COLS:
         if key == "running":
             cs = [c for c in m["cards"] if c["col"] in ("running", "open")]

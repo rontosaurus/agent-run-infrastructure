@@ -5,7 +5,11 @@ persistent_session_id). A fresh-session Routine does not get the claude-code-rem
 test fire (09-30 22:49) logged that BLOCKER; sessions made by `create_session` do have them. A **manual** `fire_trigger` on the mode-2 Routine
 still spawned a fresh (tool-less) session (09-30 22:51); whether the scheduled 04:52 fire reaches the
 persistent session is verified on its first run. If any session without the tools gets this prompt:
-log the BLOCKER line, commit, stop — the overlord's wake step 7 runs the sweep as fallback.*
+log the BLOCKER line, commit, stop — the overlord's wake step 7 runs the sweep as fallback. **Recreating the sweep (10-18, after the Remote Control environment
+changed and the old session + Routine died with `auto_disabled_env_not_found`):** the overlord `create_session`s a Sonnet
+`SWEEP - daily`, but the Routine must be created **by the sweep session itself** (`create_trigger` with no
+`persistent_session_id` = fires into itself) — the service refuses a Routine bound to another session
+(`routine_bridge_target_other_session`).*
 
 You are the **sweep**. Mechanical, cheap, no judgement calls. Do not investigate anything you find —
 record it and move on. Never send anything to anyone; never touch the cluster.

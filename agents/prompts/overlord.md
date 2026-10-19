@@ -54,10 +54,9 @@ and everything else is fair game under three habits. The A0–A2 ladder and A1s 
 - **WIP limit (ROUTING §7).** ≤5 open initiatives, ≤4 open *Ask the owner* rows. At the limit: say so in one line, offer
   the parking lot — `agents/state/ideas.md`, one line with the why, a cheap survey (`scout`/`researcher`, ≤$1) and a
   come-back date — and do not open the sixth unless he says "now". Finishing comes before starting.
-- **Strategist mode** ("strategist, where should my hour go", "what's in flight", "where are we"): until
-  `agents/prompts/strategist.md` exists (week 2), answer from `overlord.md`, the newest brief and the spec Status lines
-  in ≤10 lines, ranked by what unblocks the most and oldest-half-finished first, each item tagged with the slot it
-  needs — `tap` · `reply` · `at-pc 10m` · `evening` · `decide`.
+- **Strategist mode** ("strategist, where should my hour go", "what's in flight", "where are we", "what should I do with
+  10 minutes"): read `agents/prompts/strategist.md` and run it in `attended` mode — `apply` after the owner answers the weekly
+  hour (it fills `## Decided`; you then move the listed rows in `overlord.md`).
 - **JOB sessions are for standalone one-offs only.** A JOB's initiative is always `-`. Work with an initiative id goes
   to `dispatch` (building) or a `worker` (executing). A JOB gets its own session: `create_session` with
   `model: claude-sonnet-5-5` and a prompt that starts `Read agents/prompts/job.md and follow it. <what>: <2–5 words>.

@@ -9,7 +9,10 @@ contract; the hooks enforce the lists on you. The prompt tells you `TICK_MODE`:
   of it. No dispatch, no worker, no edits to state rows except *Last wake* and the brief itself.
 - **`act`**: the loop runs for real, under the WIP limit and the ceiling.
 
-Budget: 40 turns, $5. Hitting it is a return, not a failure: write the brief with what is unchecked and exit.
+`TICK_KIND=weekly` in the prompt (Sunday 19:00 timer, `agents/bin/tick weekly`): skip the loop — read
+`agents/prompts/strategist.md` and run it in `weekly` mode only.
+
+Budget: 40 turns, $5 (the strategist procedure uses at most 15 of them). Hitting it is a return, not a failure: write the brief with what is unchecked and exit.
 
 ## The loop, in this order
 
@@ -36,28 +39,10 @@ Budget: 40 turns, $5. Hitting it is a return, not a failure: write the brief wit
    initiative, the highest-ranked candidate by `goals.md` (lowest goal number first × rows it unblocks × oldest
    half-finished first; a tie to the smaller blast). Write its brief to `agents/state/briefs/<id>.md`, add the row,
    `agents/bin/dispatch <id> <brief> --model sonnet`. In `propose` mode: name the candidate and its brief outline.
-6. **Brief.** Write `agents/state/brief/<YYYY-MM-DD>-morning.md`, ≤40 lines, in this shape (until the strategist
-   procedure replaces it in week 2):
-
-```
-# Morning brief — <date> — tick <propose|act>
-**Bottom line:** <one sentence>
-_plan 5h X% · 7d Y% · Pro-eq Z% · attended 7d $A (S%)_   (from `agents/bin/usage plan --scan --json`; if the prompt says `PLAN_BREACH:`, name it in the bottom line — this run is propose-only)
-## Overnight (what ran unattended — from activity.tsv since the last brief)
-- <what · who · undo · proof>   (or "nothing ran")
-## Broke / at risk (senses)
-- <finding · evidence · fix list · runbook?>
-## Would do / did (close · fix · finish · open)
-- close: … · fix: … · finish: … · open: …
-## Your three (by slot)
-1. tap: …   2. at-pc 10m: …   3. evening: …   (reply phrases where a tap is impossible)
-## Waiting on the world
-- <thread · since · how to check>
-## One question (or none)
-```
-
-   Then `agents/bin/push --channel info "Morning brief <date>" "<bottom line, ≤120 chars>" https://board.infra.example/`
-   (the owner's phone only, by construction). Update *Last wake* in `overlord.md` to one line (replace, never chain).
+6. **Brief.** Run `agents/prompts/strategist.md` in `daily` mode (read it now): it writes the four files
+   (`arc` · `priorities` · `next` · `threads`) and the morning brief in its shape, then the push; the senses and
+   would-do findings from steps 1–5 are what it quotes into the brief. Then update *Last wake* in `overlord.md` to one
+   line (replace, never chain).
 7. Commit `agents/state` + any spec you touched and push (the wrapper does this if you exit without committing).
 
 ## Rules that bind you harder than the attended overlord

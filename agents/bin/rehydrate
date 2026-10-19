@@ -14,6 +14,7 @@ Alarms:
   ORPHAN <id>   an initiative row whose status cell has NO next-step word (heuristic: none of next|owed|check|wait(s|ing)|
                 pending|verify|apply|run|review|deploy|re-?test|go|ask|needs?|to do|todo|stage[sd]?|will|until|before|after)
                 — a row that only says MERGED/DONE with nothing to do belongs in Recently closed. Best effort.
+  PRIORITIES/NEXT STALE · WEEKLY CHECK-IN DUE · SPEC DEAD/STALE/ORPHAN   from `agents/bin/strategist alarms` (live state only)
   STALE <id>    an initiative row whose line was neither added nor removed in the last 14 days of the file's git history
                 (one `git log -p -U0 --since=14.days`; skipped silently outside a git work tree).
 """
@@ -79,6 +80,18 @@ def caps_alarms():
     return out, cfg
 
 
+def strategist_alarms(state):
+    """The strategist's alarms (PRIORITIES/NEXT STALE, WEEKLY CHECK-IN DUE, SPEC DEAD/STALE/ORPHAN): one best-effort call,
+    only for the live state dir (a --state fixture gets none). Never raises."""
+    try:
+        exe = SELF / "agents/bin/strategist"
+        if Path(state).resolve() != (SELF / "agents/state").resolve() or not os.access(exe, os.X_OK): return []
+        r = subprocess.run([str(exe), "alarms", "--repo", str(SELF)], capture_output=True, text=True, timeout=8)
+        return [l for l in r.stdout.splitlines() if l.strip()] if r.returncode == 0 else []
+    except Exception:
+        return []
+
+
 def build(args):
     def opt(k, d): return args[args.index(k) + 1] if k in args else d
     state = Path(opt("--state", SELF / "agents/state"))
@@ -100,6 +113,7 @@ def build(args):
         iid = re.sub(r"[*`]", "", c[0]).strip()
         if not NEXT.search(c[5]): orphans.append(iid)
         if touched is not None and iid not in touched: stale.append(iid)
+    alarms += strategist_alarms(state)
     if orphans: alarms.append("ORPHAN " + ", ".join(orphans))
     if stale: alarms.append("STALE " + ", ".join(stale))
 

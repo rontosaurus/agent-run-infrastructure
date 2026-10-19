@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# tick — spec 80 step 4: the governor loop, headless (ROUTING §7). Run by systemd agent-tick.timer at 06:00 America/Chicago
+# and by event wakes; safe to run by hand (`agents/bin/tick`). Installed by the 2026-10-17 sitting (briefs/80-sitting.md).
+#   TICK_MODE comes from agents/state/ceiling.json "tick_mode": propose (default — writes the brief, does nothing) | act.
+#   `tick weekly` (systemd --user agent-weekly.timer, Sunday 19:00 America/Chicago): same wrapper, skips the loop and runs
+#   the strategist procedure in weekly mode only (ledger id tick-weekly, runs/tick-weekly.*). TICK_DRY=1 prints the prompt and exits.
+#   Order: pull → circuit breaker → single writer → headless Opus on agents/prompts/tick.md → ledger row → commit + push.
+set -euo pipefail
+REPO=/home/agent/framework
+CLAUDE=/home/agent/.local/bin/claude
+export AGENT_ROLE=overlord AGENT_INITIATIVE=tick
+kind=daily; [ "${1:-}" = weekly ] && kind=weekly
+id=tick; [ "$kind" = weekly ] && id=tick-weekly
+dry=${TICK_DRY:-}
+cd "$REPO"
+[ -n "$dry" ] || git pull -q --ff-only origin main || echo "tick: pull failed (continuing on local main)" >&2
+mode=$(jq -r '.tick_mode // "propose"' agents/state/ceiling.json)
+# plan-relative breaker (ROUTING §6; 80-rotation-and-plan): the latest 7-day reading (percent) above ceiling.json plan_7d_max_pct
+# forces propose for this run (senses + close only). null = off. Reads plan-usage.tsv, written by every headless run.
+plan_note=""
+pmax=$(jq -r '.plan_7d_max_pct // empty' agents/state/ceiling.json)
+if [ -n "$pmax" ]; then
+  p7=$(awk -F'\t' 'NR>1 && $5!="" {v=$5} END{if (v!="") printf "%.1f", v*100}' agents/state/plan-usage.tsv)
+  if [ -n "$p7" ] && awk -v a="$p7" -v b="$pmax" 'BEGIN{exit !(a>b)}'; then
+    mode=propose; plan_note="PLAN_BREACH: the latest 7-day plan reading is ${p7}% > plan_7d_max_pct ${pmax}% — this run is propose-only (senses + close); say so in the brief's bottom line."
+  fi
+fi
+# circuit breaker first (ROUTING §7): unattended only; exit 0 so the timer does not count it as a failure
+if [ -z "$dry" ] && ! agents/bin/ceiling; then echo "tick: ceiling spent — exit" >&2; exit 0; fi
+# single writer: another overlord live (H5 registry) → the owner's session wins
+if [ -z "$dry" ] && ls agents/state/sessions/*.json >/dev/null 2>&1 && jq -r '.role' agents/state/sessions/*.json 2>/dev/null | grep -qx overlord; then
+  echo "tick: another overlord is live — exit" >&2; exit 0
+fi
+ts=$(date +%Y%m%d-%H%M)
+mkdir -p agents/state/runs agents/state/brief
+log=agents/state/runs/$id-$ts.log; stream=agents/state/runs/$id-$ts.jsonl
+if [ "$kind" = weekly ]; then
+  prompt="$(printf 'TICK_KIND=weekly\nTICK_MODE=%s\nNow: %s\n%sThis is the weekly hour: skip the loop; read agents/prompts/strategist.md and run the strategist procedure in weekly mode only (then push once on asks, as it says).\n' "$mode" "$(date -Is)" "${plan_note:+$plan_note$'\n'}")"
+else
+  prompt="$(printf 'TICK_MODE=%s\nNow: %s\n%sRun the tick: follow the loop in your system prompt (agents/prompts/tick.md) in order and write the morning brief.\n' "$mode" "$(date -Is)" "${plan_note:+$plan_note$'\n'}")"
+fi
+if [ -n "$dry" ]; then printf '%s\n' "$prompt"; exit 0; fi
+set +e
+"$CLAUDE" -p "$prompt" --model opus --max-turns 40 --max-budget-usd 5 \
+  --append-system-prompt-file agents/prompts/tick.md --add-dir agents/state \
+  --dangerously-skip-permissions --output-format stream-json --verbose 2>>"$log.err" \
+  | tee "$stream" \
+  | jq -r --unbuffered 'select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text' > "$log"
+rc=$?
+set -e
+r=$(jq -c 'select(.type=="result") | {cost:(.total_cost_usd//null),turns:(.num_turns//null),duration_s:((.duration_ms//0)/1000|floor),subtype:(.subtype//null)}' "$stream" 2>/dev/null | tail -1)
+[ -n "$r" ] || r='{"cost":null,"turns":null,"duration_s":null,"subtype":"no-result-event"}'
+[ -f agents/state/costs.tsv ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n' > agents/state/costs.tsv
+printf '%s\t%s\topus\t%s\t%s\t%s\t%s\tunattended\n' "$(date -Is)" "$id" "$(jq -r .turns <<<"$r")" "$(jq -r .cost <<<"$r")" "$(jq -r .duration_s <<<"$r")" "$(jq -r .subtype <<<"$r")" >> agents/state/costs.tsv
+jq -r 'select(.type=="rate_limit_event" and (.rate_limit_info.unifiedWindows.seven_day.utilization != null)) | .rate_limit_info.unifiedWindows | [(.five_hour.utilization // ""), (.five_hour.resetsAt // ""), (.seven_day.utilization // ""), (.seven_day.resetsAt // "")] | @tsv' "$stream" 2>/dev/null | tail -1 | sed "s|^|$(date -Is)\t$id\t|" >> agents/state/plan-usage.tsv || true
+jq -n --arg id "$id" --arg t "$(date -Is)" --arg mode "$mode" --arg rc "$rc" --argjson r "$r" --arg log "$log" '{id:$id, finished:$t, mode:$mode, exit:($rc|tonumber), result:$r, log:$log}' > agents/state/runs/$id.json
+# whatever the tick wrote (brief, overlord.md Last wake, activity, a spec Log) is committed by path; H3 pre-commit runs
+git add agents/state roadmap 2>/dev/null || true
+if ! git diff --cached --quiet; then
+  git commit -qm "$id $ts ($mode): $(jq -r .subtype <<<"$r")" || echo "tick: commit refused (pre-commit)" >&2
+fi
+git push -q origin main || echo "tick: push failed" >&2
+echo "$id $ts done rc=$rc mode=$mode $r"

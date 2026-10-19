@@ -5,9 +5,9 @@
 
 ```
 personas/   Claude Code subagent definitions (model + tools per role) — symlinked to ~/.claude/agents
-prompts/    overlord (/overlord) · overseer system prompt (dispatch) · overmind (/overmind) · job · sweep · desk · session-title
+prompts/    overlord (/overlord) · overseer system prompt (dispatch) · overmind (/overmind) · job · sweep · desk · session-title · tick · strategist (read as a file: daily/attended/weekly/apply)
 hooks/      class-H gates: guard-bash.sh (H1 H2 H4), session-start/end (H5 registry), context-watch.sh (H6), git/pre-commit (H3)
-bin/        dispatch · merge · finish-notice · sessions · drift · note-to-overmind · install · eval · ceiling · verify · usage · board · push
+bin/        dispatch · merge · finish-notice · sessions · drift · note-to-overmind · install · eval · ceiling · verify · usage · board · push · tick · strategist (arc · lint · alarms)
 eval/       gate regression cases (gates/cases.txt) · golden defects (frozen inputs + case.json) · config.json (estate knobs) · prices.json
 state/      overlord.md · notes-to-overmind.md · drift.log · briefs/ · reports/ · jobs/ · evals/ · archive/ · costs.tsv · usage.tsv · plan-usage.tsv · ceiling.json · sweep.log (committed)  sessions/ runs/ scratch/ (runtime)
 ```
@@ -27,6 +27,7 @@ state/      overlord.md · notes-to-overmind.md · drift.log · briefs/ · repor
 | record a report's verification | `agents/bin/verify <report.md> [--wt <worktree>]` — reruns each read-only Verify-with row, writes `state/evals/reports/<stem>.verify.md` (PASS/FAIL/CHECK/REFUSED/SKIP); the overlord resolves CHECK rows and annotates environmental FAILs by hand |
 | see token use and cost by role / persona / model / initiative | `agents/bin/usage scan && agents/bin/usage report` — list-price cost is an API-equivalent measure of work, not money billed on a subscription; prices in `agents/eval/prices.json` (add a dated entry when prices change, never edit an old one) |
 | send the owner a phone push (his the owner's phone only; target hard-coded) | `agents/bin/push [--channel asks\|alerts\|info] "<title>" "<message>" [<https url>]` — `--dry-run` prints the body without the token |
+| the strategist (where the hour goes): files, modes, alarms | `agents/prompts/strategist.md`; state `agents/state/{arc,priorities,next,threads}.md`; `agents/bin/strategist arc\|lint\|alarms`; the weekly hour is `agents/bin/tick weekly` from the user timer `agent-weekly.timer` (Sun 19:00 CT; first run 2026-10-25, guarded by `agents/state/weekly.json`) |
 | render the agent board | `agents/bin/board` — a user timer renders it every 2 min to `/opt/board/www` (`docs/work-board.md`) |
 | tell the owner + the starred LORD that an overseer exited | `agents/bin/finish-notice <id>` — `dispatch` runs it on exit; `--dry-run` to test |
 | measure the framework itself | `agents/bin/eval rollup` → `state/evals/SCORECARD.md` · `agents/bin/eval golden` (cents; replays real misses through the personas) |

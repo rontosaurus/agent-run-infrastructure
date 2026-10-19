@@ -49,6 +49,12 @@ if [ -f "$ov" ] && [ "$role" = "interactive" ]; then
       st=$sc; gsub(/\*\*|`/,"",st); gsub(/^ +| +$/,"",st); id=$2; gsub(/^ +| +$/,"",id)
       printf "  - %s: %s\n", id, substr(st,1,90) }' "$ov" | head -15
 fi
+# rotation (agents/prompts/rotation.md): a carry written in the last 24 h is the successor's first read (80-rotation-and-plan)
+crole="${AGENT_ROLE:-overlord}"; carry="$REPO/agents/state/carry/$crole.md"
+if [ -f "$carry" ] && [ -n "$(find "$carry" -mmin -1440 2>/dev/null)" ]; then
+  echo "Carry from the previous $crole session (agents/state/carry/$crole.md, first 40 lines — read it, then the wake view):"
+  head -40 "$carry"
+fi
 dl="$REPO/agents/state/drift.log"
 [ -f "$dl" ] && { c=$(grep -vc '^#' "$dl"); echo "Drift lines total: $c (last: $(grep -v '^#' "$dl" | tail -1 | cut -c1-120))"; }
 exit 0

@@ -370,5 +370,113 @@ class Autonomous(Base):
         self.assertEqual((r.returncode, len(r.stdout.splitlines())), (0, 4))
 
 
+PRI = ("re-ranked 2026-10-01 08:00 CT\n\n| # | slot | what | why | next (who) | since | source |\n|---|---|---|---|---|---|---|\n"
+       "| 1 | tap | Delete stale pods | G1 no pod stuck >24 h | reply delete (framework) | 09-30 | morning brief |\n"
+       "| 2 | tap | Second tap row | G1 x | tap it (the owner) | 09-30 | thread |\n"
+       "| 3 | reply | Answer ask 22 | G1 unblocks things | reply go (the owner) | 09-29 | ask #22 |\n"
+       "| 4 | at-pc | Sonarr mapping | G1 imports | set it (the owner) | 09-28 | ask #22 |\n")
+THR = ("updated 2026-10-01 08:00 CT\n\n| thread | waiting on | since | how to check | tag |\n|---|---|---|---|---|\n"
+       "| Vendor page | the maker | 09-20 | `grep x y` | vendor |\n| Jellyfin fault | the owner | 09-30 | `grep backup z` | house |\n")
+ARC = ("updated 2026-10-01 08:00 CT\n\n## Specs\n| spec | status | owner | initiatives | last moved | alarms |\n|---|---|---|---|---|---|\n"
+       "| 20 | Status line in full here | framework | 20-door | 2026-09-30 | STALE |\n| 30 | quiet | the owner | — | 2026-08-01 | DEAD ORPHAN |\n\n"
+       "## Outside the phases\n| spec | status | owner | initiatives | last moved | alarms |\n|---|---|---|---|---|---|\n| paint-picker | live | the owner | — | 2026-09-04 | — |\n\n"
+       "## Chains\n- A → B · why\n\n## Moved since 2026-09-30\n- one thing moved\n\n## Alarms\n- none\n")
+NXT = "updated 2026-10-01 08:00 CT\n- now · fix the thing\n- on deck · then this\n- week · unset\n"
+WKL = "# Weekly hour — 2026-09-27\n**Last week**\n- a thing\n## Still want this?\n1. close x\n## Decided\n"
+
+
+class Strategist(Base):
+    def put(self, name, text, sub=""):
+        d = os.path.join(self.st, sub) if sub else self.st
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, name), "w").write(text)
+
+    def seed(self, weekly=WKL):
+        self.put("priorities.md", PRI); self.put("threads.md", THR); self.put("arc.md", ARC); self.put("next.md", NXT)
+        if weekly is not None:
+            self.put("2026-09-27-weekly.md", weekly, "brief")
+
+    def test_panes_render_from_the_four_files_and_the_weekly_card(self):
+        self.seed()
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for h in ("Your three", "Weekly hour", "Arc", "Threads"):
+            self.assertIn(h + " <span", page)
+        sg = m["strategist"]
+        self.assertEqual([x["slot"] for x in sg["priorities"]], ["tap", "tap", "reply", "at-pc"])
+        self.assertEqual(len(sg["arc"]), 2); self.assertEqual(len(sg["outside"]), 1); self.assertEqual(len(sg["threads"]), 2)
+        self.assertIn("fix the thing", page)
+        self.assertIn("(next.md 1h ago)", page)
+        self.assertEqual(sg["weekly"]["decided"], False)
+        self.assertIn("reply to decide", page)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "files/briefs/2026-09-27-weekly.md")))
+
+    def test_your_three_is_top_row_per_slot_rest_collapsed_and_tap_target(self):
+        self.seed()
+        _, page, _ = self.run_board()
+        three = page.split('class="col c-three"')[1].split("</section>")[0]
+        self.assertEqual(three.count('class="row"'), 4)  # 3 slots on top + 1 inside <details>
+        self.assertIn("all priorities (4)", three)
+        self.assertIn('href="#card-_22"', three)  # source '#22' -> the ask card
+        self.assertIn('id="card-_22"', page)
+        self.assertNotIn("Second tap row", three.split("<details>")[0])
+
+    def test_narrow_order_is_asserted(self):
+        self.seed()
+        _, page, _ = self.run_board()
+        media = page.split("@media(max-width:700px){")[1].split("</style>")[0]
+        order = [(int(n), k) for k, n in re.findall(r"\.col\.c-([a-z]+)\{order:(-?\d+)\}", media)]
+        self.assertEqual([k for _, k in sorted(order)][:7], ["three", "waiting", "weekly", "autonomous", "arc", "threads", "running"])
+        self.assertIn("flex-direction:column", media)
+
+    def test_house_threads_first(self):
+        self.seed()
+        _, page, _ = self.run_board()
+        th = page.split('class="col c-threads"')[1]
+        self.assertLess(th.index("Jellyfin fault"), th.index("Vendor page"))
+
+    def test_malformed_priorities_is_skipped_with_banner_exit_2(self):
+        self.seed()
+        self.put("priorities.md", PRI.replace("| slot |", "| when |"))
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('class="banner"', page)
+        self.assertIn("priorities.md", page)
+        self.assertEqual(m["strategist"]["priorities"], [])
+        self.assertEqual(len(m["strategist"]["threads"]), 2)  # the other files still render
+
+    def test_bad_slot_row_is_skipped_with_banner(self):
+        self.seed()
+        self.put("priorities.md", PRI.replace("| 3 | reply |", "| 3 | someday |"))
+        r, _, m = self.run_board()
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(len(m["strategist"]["priorities"]), 3)
+
+    def test_secret_shaped_row_is_withheld(self):
+        self.seed()
+        tok = "Bearer " + "A1b2C3d4" * 4
+        self.put("threads.md", THR.replace("the maker", "x " + tok))
+        r, page, m = self.run_board()
+        self.assertNotIn(tok, page)
+        self.assertNotIn(tok, json.dumps(m))
+        self.assertIn(board.WITHHELD, page)
+
+    def test_weekly_card_decided_and_aged_out(self):
+        self.seed(weekly=WKL + "yes, all picks (the owner 2026-09-28)\n")
+        _, page, m = self.run_board()
+        self.assertTrue(m["strategist"]["weekly"]["decided"])
+        self.assertIn("c-weekly decided", page)
+        os.remove(os.path.join(self.st, "brief/2026-09-27-weekly.md"))
+        self.put("2026-09-10-weekly.md", WKL, "brief")
+        _, _, m = self.run_board()
+        self.assertIsNone(m["strategist"]["weekly"])
+
+    def test_no_strategist_files_is_quiet(self):
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no priorities.md yet", page)
+        self.assertEqual(m["strategist"]["priorities"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
