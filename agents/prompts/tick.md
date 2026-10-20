@@ -20,8 +20,8 @@ Budget: 40 turns, $5 (the strategist procedure uses at most 15 of them). Hitting
    exit. Read `agents/state/overlord.md` (or `agents/bin/rehydrate` once it exists), `roadmap/goals.md`,
    `tail -20 agents/state/activity.tsv`, `tail -20 agents/state/drift.log`, the newest `agents/state/brief/*.md`.
 1. **Senses.** What broke since the last tick: `kubectl get pods -A | grep -vE 'Running|Completed'`;
-   `kubectl get cronjobs -A` (last schedule vs last success); `df -h /` and the nas3 mounts (`findmnt /vol/rw/nas3
-   /vol/ro/nas3`); `systemctl --failed`; `kubectl get certificates -A` (ready, renewal time); the newest line of
+   `kubectl get cronjobs -A` (last schedule vs last success); `df -h /` and the nas3 mounts (`findmnt /vol/media/nas3/media
+   /vol/rw/nas3/media`); `systemctl --failed`; `kubectl get certificates -A` (ready, renewal time); the newest line of
    `agents/state/sweep.log`; `ls agents/state/reports/` vs *Open initiatives*. Each finding is a row: what · evidence
    line · which list its fix is on · runbook entry if any (`knowledge/runbooks.md`, when it exists).
 2. **Close.** Every *Open initiatives* row whose report says DONE and whose verify record exists moves to *Recently

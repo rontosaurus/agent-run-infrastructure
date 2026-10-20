@@ -9,6 +9,8 @@ set -euo pipefail
 REPO=/home/agent/framework
 CLAUDE=/home/agent/.local/bin/claude
 export AGENT_ROLE=overlord AGENT_INITIATIVE=tick
+# headless runs (timer, event wake) have no KUBECONFIG, so kubectl fell back to root's k3s.yaml and was denied (10-19 brief)
+export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
 kind=daily; [ "${1:-}" = weekly ] && kind=weekly
 id=tick; [ "$kind" = weekly ] && id=tick-weekly
 dry=${TICK_DRY:-}
