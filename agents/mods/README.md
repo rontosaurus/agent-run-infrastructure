@@ -1,57 +1,71 @@
-# agents/mods — Claude Code mods (plugins with `hooks/register.ts`), copied from the earlier kit 2026-10-17
+# agents/mods — Claude Code mods (plugins with `hooks/register.tsx`)
 
-attribution: `\\nas2\git\overlord\overlord-cleaned/framework/mods/` (the owner's own earlier framework, cleaned kit
-2026-10-16.5). Copied verbatim, then adapted 2026-10-17 by `80-in-the-loop` (below); nothing here is wired until the owner installs it. ROUTING §10: a spike inside `80-in-the-loop` installs them
-on node1 (`env.CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` — the owner's line, add it in the sitting if the
-spike says yes) and reports whether a mod band renders in a Remote Control session.
+Attribution: the shape follows an earlier agent-plugin kit: a mod is a directory with `.claude-plugin/plugin.json`, `hooks/hooks.json` naming one module,
+and `hooks/register.tsx` exporting `register(on)`; the `claude-code` import supplies `atom`, `read`, `update`, `Register`;
+tests use `claude-code/testing` (`mock.env`, `mock.clock`, `$.ui.mount`). `idle-cache-guard` was copied from the kit and
+adapted 2026-10-17 (`80-in-the-loop`); `overlord-board` was written here 2026-10-21 (overmind with owner: "an overlord
+mod like the adjutant mod") and supersedes the kit-derived `underway-board` (removed the same day; git history has it).
 
-- `underway-board/` — an above-prompt band (`ui.render AbovePrompt`): every 5 s runs `agents/bin/board --band` and draws
-  its four lines (`now · …`, `asks · n`, `ran · n`, `tick · …`); the label of each line links to
-  `https://board.infra.example`. Adapted: the tracker/GitHub link mapping, spinner, columns and hover cards are gone; it
-  reads `$INFRA_DIR` (default `~/framework`) and writes nothing. Its test file was rewritten to match and has **not
-  been run** (no `claude-code/testing` runner on this host).
+- `overlord-board/` — **the overlord's board, the home counterpart of the earlier kit's Adjutant board.** Every 60 s (and
+  after each turn) it fetches `https://board.infra.example/board.json` through the engine (`$.http.fetch`; LAN or
+  WireGuard only — away from home the band is simply empty), distils it to a few hundred bytes of session state and draws
+  above the prompt: `OVERLORD · now · <next.md> · ctx NNK/150K · <session age>` (150K = H6's rotation point), `on deck ·
+  week`, **your three** (slot-coloured `priorities.md` rows), alarm rows (`✖ board stale` when the 2-minute render is more
+  than 10 min old; `▲` for `overlord.md` rows the board could not parse, WIP over 5 initiatives / 4 asks, arc `DEAD` /
+  `STALE` pills, `next.md` older than 36 h) and a foot `tick · ran · asks · open · ceiling · plan` with a `board` button.
+  `/board` opens a pane with every priority and its next step, the threads waiting on the owner, every Ask the owner card, the
+  autonomous actions of the last 24 h, the morning brief's head and spend. Zero model tokens; it reads the board and
+  writes nothing. All parsing of the state files stays in `agents/bin/board` (tested in `agents/tests/board`); the mod
+  only distils the JSON. `OVERLORD_BOARD_URL` in the environment overrides the URL. Tests: `hooks/register.test.tsx`
+  (5, pass 2026-10-21 under Claude Code 2.1.304).
 - `idle-cache-guard/` — warns at 45 min idle and at 50 min submits a close-out prompt (or a keep-alive while a
-  background task will wake the session), before the 1-hour prompt cache lapses. Adapted: the macOS `osascript` line is
-  dropped (no replacement), and the close-out text no longer points at the earlier framework's skills/paths (it now says:
-  commit, update the spec Status/Log, name what is in flight, stop).
+  background task will wake the session), before the 1-hour prompt cache lapses. Adapted from the kit: the macOS
+  `osascript` line is dropped (no replacement), and the close-out text says: commit, update the spec Status/Log, name
+  what is in flight, stop. Note it **submits prompts on its own** into an idle attended session.
 
-A mod is activated by listing its directory in `CLAUDE_CODE_PLUGIN_DIRS` (colon-separated); the `claude-code` import
-supplies `atom`, `read`, `update`, `Register`. Tests use `claude-code/testing` (`mock.env`, `mock.clock`).
-
-## Where a band is drawn — CONFIRMED NOT in a Remote Control client
+## Where a band is drawn — NOT in a Remote Control client
 
 Claude Code's own docs (`https://code.claude.com/docs/en/plugins/mods/overview`, "Where mods run"): *"Drawing is narrower:
 what a mod draws appears in the terminal, the Desktop app, and the VS Code extension."* and the table row *"Remote
 Control from claude.ai or the mobile app | Yes, in the session on your machine | In the terminal on your machine"* — the
-mod's hooks run, but what it draws appears **only in the terminal on node1**, not on the phone / claude.ai/code. The
-reference table lists `AbovePrompt` as *"Terminal, Desktop"*. `claude -p` runs hooks and draws nothing. So the band helps
-when the owner is at a node1 terminal (`cs` tmux); **the phone's view of the same four lines is the board page.**
+mod's hooks run, but what it draws appears only on the host's own surface, not on the phone / claude.ai/code. `claude -p`
+runs hooks and draws nothing. So the band serves the Desktop app on DESKTOP and a node1 terminal (`cs` tmux); **the
+phone's view is the board page.**
+
+## Checking a mod
+
+The Desktop app ships its own engine (2.1.304 on 2026-10-21, at `%APPDATA%\Claude\claude-code\<ver>\<hash>\claude.exe`,
+`$CLAUDE_CODE_EXECPATH` inside a Desktop session); the `claude` on PATH on DESKTOP (2.1.241) has neither subcommand:
+
+```bash
+"$CLAUDE_CODE_EXECPATH" plugin validate agents/mods/overlord-board && "$CLAUDE_CODE_EXECPATH" plugin test agents/mods/overlord-board
+```
+
+`validate` prints what the module hooks, calls, reads and writes (compare it with the comment at the top of the module);
+`test` runs `*.test.tsx` in an environment like the one the hooks run in. On node1 the same two commands work once its
+`claude` is ≥ 2.1.3xx. A tree the engine refuses (an element a surface lacks, a prop it does not take) is logged as
+`<plugin>: ui.render (<Component>) refused: <reason>; the engine drew its own` — in the transcript while a session
+hot-reloads the folder, otherwise in `claude --debug`.
 
 ## Install (the owner's hand — `~/.claude/settings.json` is a gate file)
 
-Add to the `env` block of `~/.claude/settings.json` (absolute paths, colon-separated; `;` on Windows only):
+Add to the `env` block of `~/.claude/settings.json` (absolute paths; `:`-separated on node1, `;` on Windows):
 
 ```json
 "env": {
-  "CLAUDE_CODE_PLUGIN_DIRS": "/home/agent/framework/agents/mods/underway-board:/home/agent/framework/agents/mods/idle-cache-guard"
+  "CLAUDE_CODE_PLUGIN_DIRS": "/home/agent/framework/agents/mods/overlord-board:/home/agent/framework/agents/mods/idle-cache-guard"
 }
 ```
 
-(Keep any `env` keys already there; this assumes the branch is merged so the paths exist on `main`'s clone.) Start a new
-terminal session; nothing needs restarting on the host. Once on:
-
-- **underway-board** — four dim-labelled lines above the prompt box in every terminal session: what is *now*
-  (`agents/state/next.md`), how many *asks* are open (`overlord.md`), how many autonomous actions *ran* in the last 24 h
-  (`activity.tsv`), and when the governor last *ticked* (`runs/tick.json`). Zero model tokens. Absent in remote clients.
-- **idle-cache-guard** — after a turn ends, a toast + status line at 45 min idle; at 50 min it submits a close-out prompt
-  (or, while a background task or session cron will wake the session, up to three one-word keep-alive prompts) so the
-  1-hour prompt cache is not rewritten cold. Note it **submits prompts on its own** into an idle attended session.
+On DESKTOP the same key with `D:\home\user\Claude\Code\Projects\infra\agents\mods\overlord-board` (the Windows
+clone; `git pull` it now and then — the mod itself reads nothing from the clone, only the live board). Keep any `env`
+keys already there. Start a new session; nothing needs restarting on the host. A Desktop session that wrote the mod
+through the plugin-authoring skill hot-loads it for that session only; the settings line is what makes it permanent.
 
 Off-switch: remove the env key. If a mod fails to load, a `claude -p` run shows it on stderr and an interactive
-`--plugin-dir` session shows a dim transcript line; otherwise `claude --debug`
-(`hooks module <name> not loaded: <reason>`).
+`--plugin-dir` session shows a dim transcript line; otherwise `claude --debug` (`hooks module <name> not loaded: <reason>`).
 
-Spike proof (2026-10-17, `80-in-the-loop`): a throwaway `claude -p` with both directories in `CLAUDE_CODE_PLUGIN_DIRS`
-listed both in the init message's `plugins` array (`"source":"underway-board@inline"`, `"source":"idle-cache-guard@inline"`),
-emitted the guard's `{"type":"system","subtype":"ui_status","plugin":"idle-cache-guard"}` event (its `prompt.submit` hook
-ran), and wrote nothing to stderr.
+Spike proof (2026-10-17, `80-in-the-loop`): a throwaway `claude -p` on node1 with two directories in
+`CLAUDE_CODE_PLUGIN_DIRS` listed both in the init message's `plugins` array (`"source":"<name>@inline"`), emitted the
+guard's `{"type":"system","subtype":"ui_status","plugin":"idle-cache-guard"}` event (its `prompt.submit` hook ran), and
+wrote nothing to stderr.

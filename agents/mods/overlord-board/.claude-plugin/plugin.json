@@ -1,0 +1,1 @@
+{ "name": "overlord-board", "version": "0.1.0", "description": "The overlord's board above the prompt and a /board pane: now, your three, alarms, tick and spend from board.infra.example (zero model tokens)", "types": "./types/index.d.ts" }
