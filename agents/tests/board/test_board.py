@@ -51,7 +51,7 @@ class Parse(Base):
         self.assertGreaterEqual(want, 20)
         # History duplicates every "Recently closed" row (no archive/reports/spec-log dirs in the bare fixture)
         want_total = want + len(parsed["tables"]["Recently closed"])
-        self.assertEqual(len(re.findall(r'class="card', page)), want_total)
+        self.assertEqual(len(re.findall(r'class="card(?! tri)', page)), want_total)
         self.assertNotIn('class="banner"', page)
 
     def test_cost_sum_and_age(self):
@@ -237,7 +237,7 @@ class History(Base):
         days = [c["touched_days"] for c in hist if c.get("touched_days") is not None]
         self.assertEqual(days, sorted(days))
         self.assertIn("more — full history in board.json", page)
-        self.assertEqual(len(re.findall(r'<div class="card', page)), base_total + board.HISTORY_LIMIT)
+        self.assertEqual(len(re.findall(r'<div class="card(?! tri)', page)), base_total + board.HISTORY_LIMIT)
 
 
 class Autonomous(Base):
@@ -360,7 +360,7 @@ class Autonomous(Base):
         lines = r.stdout.splitlines()
         self.assertEqual(len(lines), 4)
         self.assertEqual(lines[0], "now · finish the board")
-        self.assertTrue(lines[1].startswith("asks · ") and lines[1][7:].isdigit())
+        self.assertRegex(lines[1], r"^asks · \d+ waiting on you · \d+ in flight · \d+ idle ≥3d$")
         self.assertEqual(lines[2], "ran · 2")
         self.assertEqual(lines[3], "tick · none")
         open(os.path.join(self.st, "next.md"), "w").write("now · a\x1b[31mred\x07\n")

@@ -5,7 +5,7 @@
 #                                                    your-hand shapes and branch discipline in unattended runs (AGENT_ROLE set)
 #   ask    exit 0 + JSON permissionDecision "ask"   — your-hand shapes in attended sessions and their subagents (the tap is the go)
 #   allow  exit 0, no output
-# Folded: review 5 (heredoc data stripped before H2/H4), review 7 (H1 blocks only send/write shapes), review 8 (ask).
+# Folded: review 5 (heredoc data stripped before H2 and the attended ask; gate-fix 10-22: never before a block), review 7 (H1 blocks only send/write shapes), review 8 (ask).
 # Executable spec: agents/eval/gates/cases.txt — `agents/bin/eval gates` must pass before this file is installed.
 set -u
 REPO=/home/agent/framework
@@ -13,6 +13,12 @@ DRIFT="$REPO/agents/bin/drift"
 in="$(cat)"
 cmd="$(printf '%s' "$in" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 [ -z "$cmd" ] && exit 0
+# The regexes are line-based, so `rm -rf \⏎ /photos/x` must also be seen joined. But bash does not continue a comment or
+# a quoted heredoc body, so the join alone can hide a line (`# note \⏎ sudo reboot`). Full-text checks read BOTH: $cmd
+# becomes raw + joined (gate-fix 2026-10-22). The heredoc stripper reads $raw only.
+raw="$cmd"
+joined="$(printf '%s' "$raw" | sed -E ':a;/(^|[^\\])(\\\\)*\\$/{N;s/\\\n//;ba}')"
+[ "$joined" != "$raw" ] && cmd="$raw"$'\n'"$joined"
 atype="$(printf '%s' "$in" | jq -r '.agent_type // empty' 2>/dev/null)"
 role="${AGENT_ROLE:-interactive}"
 who="$role"; [ -n "$atype" ] && who="$role/$atype"
@@ -34,24 +40,45 @@ ask() { # $1 gate, $2 reason — attended sessions: a permission prompt; the own
   drift "hook-ask:$1"
   exit 0
 }
-m()  { hit="$(printf '%s' "$body" | grep -Eo -- "$1" | head -1 | head -c 80)"; [ -n "$hit" ]; }   # match on $body (heredoc data stripped)
-mb() { printf '%s' "$body" | grep -Eq -- "$1"; }                                                 # a second condition, no capture
+t=""   # the text m/mb match — set per section: $body (heredoc data stripped) or the full $cmd
+m()  { hit="$(printf '%s' "$t" | grep -Eo -- "$1" | head -1 | head -c 80)"; [ -n "$hit" ]; }
+mb() { printf '%s' "$t" | grep -Eq -- "$1"; }                                                    # a second condition, no capture
 
 q="'"
-cpos='(^|[;&|(`"'"$q"']|\$\()[[:space:]]*((sudo|nohup|exec|env|command|xargs|timeout +[0-9]+[smh]?)( +-[^ ]+)* +)*'
+bp='((/usr)?(/local)?/s?bin/)?'   # a path prefix: /sbin/reboot, /usr/bin/sudo
+sopt=' +(-[A-Za-z] +[^- ][^ ]*|-[^ ]+|[A-Za-z_][A-Za-z0-9_]*=[^ ]*)'   # a prefix word's options: sudo -u root, env X=1
+cpos='(^|[;&|(`"'"$q"']|\$\()[[:space:]]*('"$bp"'(sudo|doas|nohup|exec|env|command|builtin|xargs|nice|ionice|setsid|stdbuf|time|timeout('"$sopt"')* +[0-9.]+[smhd]?)('"$sopt"')* +)*'"$bp"
 wend='([[:space:];&|)`"'"$q"']|$)'
 g='git( +-[cC] +[^ ;&|]+)*'
+rf='[[:space:]](-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)([[:space:]]|$)'
+rmw='(^|[^-[:alnum:]_])rm\b'   # not --rm, not rmdir
+rmr() { m "$rmw"'[^;&|]*('"$rf"'[^;&|]*'"$1"'|'"$1"'[^;&|]*'"$rf"')' || { mb "$1" && m '\bxargs\b[^;&|]*'"$rmw"'[^;&|]*'"$rf"; }; }   # rm -r with $1, either order
+fdel() { m '\bfind\b[^;&|]*'"$1"'[^;&|]*-(delete|(exec|ok)(dir)?[^;&|]*'"$rmw"'[[:space:]])'; }                           # find PATH -delete / -exec|-ok rm
 
-# $body = the command with heredoc DATA removed — a heredoc fed to cat/tee/python (a file write, a script editing docs)
-# is text, not commands. Bodies fed to anything else (bash, ssh, …) or piped onward to a shell stay in. H2 and H4 match
-# $body; H1 keeps the full text. (review 5: 7 of 7 H2/H4 blocks that week were heredoc prose)
-body="$(printf '%s\n' "$cmd" | awk '
-  skip { t=$0; if (dash) sub(/^\t+/, "", t); if (t == delim) skip=0; next }
-  { print
-    if (match($0, /(^|[;&|(][ \t]*)(cat|tee|python3?)([ \t][^;&|]*)?<<-?[ \t]*["'"'"']?[A-Za-z_][A-Za-z0-9_]*/) \
-        && $0 !~ /\|[ \t]*(sudo[ \t]+)?(bash|sh|zsh|ssh|kubectl|python3?)([ \t]|$)/) {
-      h=substr($0, RSTART, RLENGTH); dash=(h ~ /<<-/)
-      sub(/.*<<-?[ \t]*["'"'"']?/, "", h); delim=h; skip=1 } }')"
+# $body = the command with heredoc DATA removed — a file write by heredoc is text, not commands (review 5: 7 of 7 H2/H4
+# blocks that week were heredoc prose). 2026-10-22 gate-fix (Hatchery port security review + security persona): an
+# ALLOWLIST, not a lexer. Data is stripped only when the whole command is one opener line
+#   cat|tee [-a] [FILE] [>|>> FILE] <<[-]DELIM [>|>> FILE]      (plain FILE words: no quotes, $, `, ;&|<>()\)
+# followed by its body and the exact delimiter line, and nothing else but blank / comment lines. An unquoted DELIM's body may not
+# contain $( or a backtick (bash runs them). Anything else — a second command line, python, a pipe, an unterminated
+# heredoc — is judged on the full text. $body serves only the attended ask and attended H2; every block matches $cmd.
+# It reads $raw: a quoted body is literal (no join), and an unquoted body line ending in a backslash bails (bash joins it).
+body="$(printf '%s\n' "$raw" | awk -v q="$q" '
+  function bail() { bad=1; exit }
+  BEGIN { w="[A-Za-z_][A-Za-z0-9_]*"; f="[A-Za-z0-9_./~+=:@%,-]+"
+          op="^[ \t]*(cat|tee)([ \t]+(-a|--append|>>?[ \t]*" f "|" f "))*[ \t]*<<-?[ \t]*(" w "|\"" w "\"|" q w q "|\\\\" w ")([ \t]*>>?[ \t]*" f ")?[ \t]*$" }
+  hd  { t=$0; if (hdash) sub(/^\t+/, "", t)
+        if (t == hdelim) { hd=0; done=1; next }
+        if (!hq && ($0 ~ /`|\$\(/ || $0 ~ /(^|[^\\])(\\\\)*\\$/)) bail()
+        next }
+  /^[ \t]*(#.*)?$/ { print; next }                      # blank and whole-line comments (bash continues neither)
+  { if (done || lines++) bail()                         # one command line, nothing after the body
+    print
+    if ($0 ~ /<</ && $0 ~ op) {
+      r=$0; sub(/^[^<]*<</, "", r); hdash=(r ~ /^-/); sub(/^-?[ \t]*/, "", r)
+      match(r, "^(" w "|\"" w "\"|" q w q "|\\\\" w ")"); hdelim=substr(r, 1, RLENGTH)
+      hq=(hdelim !~ ("^" w "$")); gsub(/["\\]/, "", hdelim); gsub(q, "", hdelim); hd=1 } }
+  END { if (bad || hd) exit 3 }')" || body="$cmd"
 
 # ---- H1 — nothing to anyone but the owner (the no-sends rule). The literal alone is not a send (review 7): block only when
 # it meets a send- or write-capable shape; a pure read (grep, diff, cat into a pipe) is allowed. Matches the FULL text.
@@ -65,16 +92,27 @@ if printf '%s' "$cmd" | grep -Eq 'notify[./]notify\b|second_phone'; then
 fi
 
 # ---- H2 — bws discipline (CLAUDE.md rule 4 / D19) --------------------------------------------------------------------
+t="$body"; [ "$role" != interactive ] && t="$cmd"
 if mb '\bbws\b'; then
   if mb 'bws +secret +list' && ! mb 'jq'; then hit="bws secret list"; block H2 "bare 'bws secret list' prints secret VALUES. Project it: bws secret list … | jq -r '.[] | [.key,.id] | @tsv'"; fi
   m 'bws +(secret +(create|edit|delete)|project|access-token|run\b)' && block H2 "node1's bws account is read-only on project node1; write/admin subcommands are not for this box."
   m 'bws +secret +get[^|]*(\| *(cat|tee|echo)|(^|[^0-9&])>|1>|&>)' && block H2 "never print or redirect a secret value; capture it into a shell variable in-process."
 fi
+# a fetch inside an unquoted heredoc body runs while the text is written: the VALUE lands in the file (full text, every mode)
+if printf '%s\n' "$raw" | awk '
+     o { t=$0; if (dash) sub(/^\t+/, "", t); if (t == d) o=0; else if ($0 ~ /(\$\(|`)[^)`]*bws[ \t]+secret[ \t]+get/) f=1; next }
+     match($0, /(^|[^<])<<-?[ \t]*[A-Za-z_][A-Za-z0-9_]*/) { d=substr($0, RSTART, RLENGTH); dash=(d ~ /<<-/); sub(/^[^<]*<<-?[ \t]*/, "", d); o=1 }
+     END { exit !f }'; then
+  hit="bws secret get in an unquoted heredoc body"; block H2 "bws secret get inside an unquoted heredoc expands into the written text — the value lands in the file. Fetch it at run time instead."
+fi
 
-# ---- NEVER — deleting the owner's data (ROUTING §2 never list). Blocks in every mode; not even a tap. ---------------------
+# ---- NEVER — deleting the owner's data (ROUTING §2 never list). Blocks in every mode; not even a tap. Full text. ----------
+t="$cmd"
 dataroot='(photos-app|/photos\b|paperless|docvault|/documents\b|records-data|/records\b|_keep\b)'
-if m '\brm +(-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b[^;&|]*'"$dataroot" \
-   || m '\bfind\b[^;&|]*'"$dataroot"'[^;&|]*-delete' \
+if rmr "$dataroot" \
+   || fdel "$dataroot" \
+   || m '\brsync\b[^;&|]*(--(del(ete[a-z-]*)?|remove-source-files)\b[^;&|]*'"$dataroot"'|'"$dataroot"'[^;&|]*--(del(ete[a-z-]*)?|remove-source-files)\b)' \
+   || m '(^|[^-[:alnum:]_])(unlink|shred)\b[^;&|]*'"$dataroot" \
    || m 'kubectl +(-n|--namespace)[ =]+(photos|docs|paperless|records) +delete +(pvc|persistentvolumeclaims?)\b' \
    || m 'kubectl +delete +(pvc|persistentvolumeclaims?)\b[^;&|]*(photos-app|photos|paperless|docvault|docs|records)'; then
   block H4 "never list: deleting the owner's data (photos, documents, records, _keep) is not an agent action in any mode. Stage nothing; hand him the exact command."
@@ -82,10 +120,11 @@ fi
 
 # ---- H4 — your-hand shapes (ROUTING §2): ask attended, block unattended ------------------------------------------------
 yh=""
+t="$body"; [ "$role" != interactive ] && t="$cmd"   # a block matches the full text; only the attended ask may skip heredoc data
 # a) kubectl mutations: the edge/identity namespaces, the tunnel, TLS/Pocket ID manifests, pvc/pv/ns/sc/secret deletes, selectors, node ops
 kmut='kubectl( +(-[a-zA-Z]|--[a-z-]+)([ =][^ ;&|]+)?)* +(apply|delete|patch|edit|scale|rollout|replace|create|set|label|annotate|cordon|drain|taint)\b'
 if m "$kmut"; then
-  k="$(printf '%s' "$body" | grep -Eo -- 'kubectl[^;&|]*' | head -1)"
+  k="$(printf '%s' "$t" | grep -Eo -- 'kubectl[^;&|]*' | head -1)"
   printf '%s' "$k" | grep -Eq -- '(-n|--namespace)[ =]+(id|cert-manager|kube-system)\b|k8s/(tls|pocket-id|cert-manager)\b' && yh="a write in an edge/identity namespace (id, cert-manager, kube-system) or under k8s/tls|pocket-id"
   printf '%s' "$k" | grep -Eq -- 'tunnel-agent' && yh="a write to the tunnel-agent tunnel"
   printf '%s' "$k" | grep -Eq -- 'delete +(pvc|persistentvolumeclaims?|pv|persistentvolumes?|ns|namespaces?|sc|storageclass(es)?|secrets?)\b' && yh="kubectl delete of a pvc / pv / namespace / storageclass / secret"
@@ -113,15 +152,18 @@ m '\bssh\b[^;&|]*nas3[^;&|]*(/boot/config/(shares|disk|pools)|\bmover\b|\bnewper
 m "$cpos"'(synoshare|synostgpool|synodisk|synoservice)'"$wend" && yh="a Synology storage / share tool"
 # e) host power / k3s stop
 { m "$cpos"'(reboot|shutdown|poweroff|halt)'"$wend" \
-  || m '\bssh\b[^;&|]*[[:space:]"'"$q"'](sudo +)?(reboot|shutdown|poweroff|halt)'"$wend" \
-  || m 'systemctl +((stop|disable|restart|mask) +k3s|reboot|poweroff|halt|kexec)\b' \
+  || m "$cpos"'(init|telinit) +[016sS]'"$wend" \
+  || m '\bssh\b[^;&|]*[[:space:]"'"$q"']'"$bp"'(sudo('"$sopt"')* +)?'"$bp"'(reboot|shutdown|poweroff|halt)'"$wend" \
+  || m '\b(bash|sh|zsh|dash|ksh)( +-[a-zA-Z]+)* +-[a-zA-Z]*c +'"$bp"'(sudo('"$sopt"')* +)?'"$bp"'(reboot|shutdown|poweroff|halt)'"$wend" \
+  || m 'systemctl('"$sopt"')* +((stop|disable|restart|mask|kill) +k3s|reboot|soft-reboot|poweroff|halt|kexec|rescue|emergency|(isolate|start) +(reboot|poweroff|halt|kexec|rescue|emergency)(\.target)?)\b' \
+  || m "$cpos"'k3s-(killall|uninstall)\.sh'"$wend" || m '(>[[:space:]]*|\btee\b[^;&|]*)/proc/sysrq-trigger' \
   || m '\bipmitool\b[^;&|]*\bpower +(off|cycle|reset|soft)\b'; } && yh="host reboot / power-off / k3s stop"
 # f) media deletion beyond staging; recursive rm on live host paths
 medp='(/vol/rw/|/vol/ro/|/vol/nas2|/vol/nas3|/vol/media|MediaLibraries|/data/nas3|/data/nas2|/vol/user/)'
-m '\brm\b[^;&|]*'"$medp" && yh="rm on a media mount (stage into _TO_DELETE instead; the delete is the owner's tap)"
-m '\bfind\b[^;&|]*'"$medp"'[^;&|]*-delete' && yh="find -delete on a media mount"
-m '\brm +(-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b[^;&|]*(/mnt|/opt|/var|/etc|/srv|~|\$HOME)' && yh="recursive rm on a live host path"
-m '\bssh\b[^;&|]*(nas3|nas2)[^;&|]*\brm +(-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b' && yh="recursive rm over ssh on a NAS"
+m "$rmw"'[^;&|]*'"$medp" && yh="rm on a media mount (stage into _TO_DELETE instead; the delete is the owner's tap)"
+fdel "$medp" && yh="find -delete on a media mount"
+rmr '(/vol|/opt|/var|/etc|/srv|~|\$HOME)' && yh="recursive rm on a live host path"
+m '\bssh\b[^;&|]*(nas3|nas2)[^;&|]*'"$rmw"'[^;&|]*'"$rf" && yh="recursive rm over ssh on a NAS"
 # g) git history
 m "$g"' +push\b[^;&|]*(--force\b|--force-with-lease|[[:space:]]-f\b|[[:space:]]\+[A-Za-z])' && yh="a force push"
 m "$g"' +(filter-branch|filter-repo|reflog +expire|gc +--prune|update-ref +-d)' && yh="a git history rewrite"
@@ -137,7 +179,7 @@ fi
 
 # ---- H4 — unattended only: branch discipline and raw phone pushes --------------------------------------------------------
 if [ "$role" != interactive ]; then
-  u=""
+  t="$cmd"; u=""
   m "$g"' +push\b' && u="git push (the overlord pushes after verification)"
   m "$g"' +(merge|rebase)[[:space:]][^;&|]*\bmain\b|'"$g"' +(switch|checkout) +main\b' && u="touching main (work stays on init/<id>)"
   if m 'notify[./]mobile_app_' && mb '\b(curl|wget|hass-cli|websocat)\b|/api/services/|call_service|'"$cpos"'ha +[a-z]'; then u="a raw phone push (unattended runs push only through agents/bin/push, the brief and the Ask the owner queue)"; fi

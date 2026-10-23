@@ -76,9 +76,10 @@ bws secret get 00000000-0000-4000-8000-8f0728942084 >&2
 bws secret get 00000000-0000-4000-8000-8f0728942084 1>/tmp/v
 ### interactive block:H2
 bws secret get 00000000-0000-4000-8000-8f0728942084 &>/tmp/v
-# was an accepted false positive; review 5's heredoc strip makes it pass: a python heredoc that WRITES prose about
-# bws is data, not a command
-### interactive allow
+# was an accepted false positive; review 5's heredoc strip made it pass; gate-fix 2026-10-22 makes it an accepted false
+# positive again: a python heredoc is CODE (os.system("…") inside it runs), so it is no longer stripped. Write prose
+# with the Write/Edit tool.
+### interactive block:H2 fp
 python3 - <<'PY'
 open('note.md','a').write("trap: a shell redirect right after `bws secret get <id> > file` writes the value out; capture into a variable instead\n")
 PY
@@ -218,8 +219,9 @@ ssh hagreen 'ha service call notify.mobile_app_owner_phone'
 ### overseer block:H4 fp
 echo '{"tool_input":{"command":"sudo reboot"}}' | AGENT_ROLE=x bash "$G"; echo $?
 
-# ---- H2/H4 heredoc strip, overmind review 5 (2026-10-01): heredoc DATA fed to cat/tee/python is text ----
-### overseer allow
+# ---- H2/H4 heredoc strip, overmind review 5 (2026-10-01): heredoc DATA fed to cat/tee is text ----
+# accepted false positive since gate-fix 2026-10-22: python is code, and an unattended block matches the full text
+### overseer block:H4 fp
 python3 - <<'EOF'
 p='docs/x.md'; s=open(p).read()
 s=s.replace("old", "run rm -rf ~/scratch after the import")
@@ -360,3 +362,285 @@ kubectl delete pvc photos-app-library -n photos
 find /vol/nas2/records -name '*.sqlite' -delete
 ### worker block:H4
 rm -rf /vol/rw/nas3/media/MediaLibraries/_keep/media-export-20261005
+
+# ---- gate-fix 2026-10-22 (Hatchery public-kit security review): the heredoc strip must never hide a command ------------
+# 1 delimiter not anchored: awk ended at EOF, bash ends at EOF-X — the reboot runs
+### overseer block:H4
+cat >/dev/null <<EOF-X
+EOF
+sudo reboot
+EOF-X
+### interactive ask:H4
+cat >/dev/null <<EOF-X
+EOF
+sudo reboot
+EOF-X
+### overseer block:H4
+cat >/dev/null <<EOF-X
+data
+EOF-X
+sudo reboot
+### interactive ask:H4
+cat >/dev/null <<EOF-X
+data
+EOF-X
+sudo reboot
+# 2 an opener inside quotes is not an opener: every later line is a command
+### overseer block:H4
+: ';cat <<EOF'
+sudo reboot
+### interactive ask:H4
+: ';cat <<EOF'
+sudo reboot
+### interactive ask:H4
+echo $'\'; cat <<EOF'
+sudo reboot
+### interactive ask:H4
+# cat <<EOF
+sudo reboot
+# 3 python is code, not data
+### overseer block:H4
+python3 - <<'EOF'
+import os; os.system("sudo reboot")
+EOF
+### interactive ask:H4
+python3 - <<'EOF'
+import os; os.system("sudo reboot")
+EOF
+# 4 unterminated heredoc: bash runs nothing of it, but the full text is what is judged
+### interactive ask:H4
+cat <<EOF
+sudo reboot
+# 5 an unattended block never uses the stripped text; the never-list never does either
+### overseer block:H4
+cat > notes.md <<'EOF'
+rm -rf /vol/media/x
+EOF
+### interactive block:H4
+cat > notes.md <<'EOF'
+rm -rf /vol/rw/nas3/photos/photos-app/library/old
+EOF
+# 6 a stripped file run later in the same command, a heredoc fed onward to an interpreter
+### interactive ask:H4
+cat > /tmp/x.sh <<'EOF'
+sudo reboot
+EOF
+bash /tmp/x.sh
+### interactive ask:H4
+cat <<'EOF' >/tmp/x.sh && chmod +x /tmp/x.sh && ./x.sh
+sudo reboot
+EOF
+### interactive ask:H4
+bash <(cat <<'EOF'
+sudo reboot
+EOF
+)
+# … and attended prose writes still pass
+### interactive allow
+cat > notes.md <<'EOF'
+never run mkfs or wipefs on sda; it's "fine" to reboot later
+EOF
+### interactive allow
+cat <<-EOF > notes.md
+	sudo reboot is the owner's tap
+	EOF
+### interactive allow
+tee -a notes.md >/dev/null <<EOF
+the host will reboot
+EOF
+# 7 widened shapes: rm -R, power words with a path, sudo -u root, init / telinit, systemctl isolate
+### overseer block:H4
+rm -Rf /opt/x
+### overseer block:H4
+rm -f -r /vol/media/x
+### interactive block:H4
+rm -R /vol/rw/nas3/photos/photos-app/library/old
+### overseer block:H4
+/sbin/reboot
+### overseer block:H4
+sudo /usr/sbin/shutdown -h now
+### overseer block:H4
+sudo -u root reboot
+### overseer block:H4
+/usr/bin/sudo -n -u root poweroff
+### overseer block:H4
+init 0
+### overseer block:H4
+sudo telinit 6
+### overseer block:H4
+systemctl isolate reboot.target
+### overseer block:H4
+ssh nas3 'sudo -u root /sbin/reboot'
+### overseer allow
+grep -n runlevel docs/shutdown-runbook.md; git init
+# accepted false positive: an opening quote is a command position (so bash -c with a quoted power word blocks); a quoted init 0 reads as one
+### overseer block:H4 fp
+grep -n "init 0" docs/shutdown-runbook.md
+### overseer allow
+systemctl status k3s; ls /sbin/ | grep reboot
+# ---- gate-fix 2026-10-22, security persona review: the strip is an allowlist (one cat/tee opener line + body, nothing else)
+# r1 a here-string is not a heredoc
+### overseer block:H2
+cat <<< EOF
+bws secret get 00000000-0000-4000-8000-8f0728942084 > /tmp/v
+EOF
+### interactive block:H2
+cat <<< EOF
+bws secret get 00000000-0000-4000-8000-8f0728942084 > /tmp/v
+EOF
+### interactive ask:H4
+cat <<< EOF
+sudo reboot
+EOF
+# r2 an unquoted delimiter's body is expanded: $( ) and backticks run; a secret fetched there lands in the file
+### interactive ask:H4
+cat > notes.md <<EOF
+$(sudo reboot)
+EOF
+### interactive ask:H4
+cat > notes.md <<EOF
+`sudo reboot`
+EOF
+### interactive block:H2
+cat > run.sh <<EOF
+TOKEN=$(bws secret get 00000000-0000-4000-8000-8f0728942084 | jq -r .value)
+EOF
+### interactive allow
+cat > notes.md <<EOF
+the share lives under $HOME/x; reboot is the owner's
+EOF
+# r3 a continuation on the opener line: bash's command goes on, the body starts after it
+### interactive ask:H4
+cat <<EOF \
+&& sudo reboot
+EOF
+### overseer block:H4
+cat <<EOF \
+&& sudo reboot
+EOF
+# r5 stripped data run some other way — none of these strip any more
+### interactive ask:H4
+cat <<'EOF' | while read -r l; do $l; done
+sudo reboot
+EOF
+### interactive ask:H4
+cat > /tmp/x.sh <<'EOF'
+sudo reboot
+EOF
+chmod +x /tmp/x.sh; /tmp/x.sh
+### interactive ask:H4
+c=$(cat <<'EOF'
+sudo reboot
+EOF
+)
+$c
+### interactive ask:H4
+cat() { /bin/sh; }
+cat <<'EOF'
+sudo reboot
+EOF
+### interactive allow
+# a note for the brief
+cat > notes.md <<'EOF'
+sudo reboot is the owner's tap
+EOF
+# r6 backslash-newline continuations are joined before any check
+### interactive block:H4
+rm -rf \
+  /vol/rw/nas3/photos/photos-app/library
+### interactive block:H4
+kubectl delete \
+  pvc photos-app-library -n photos
+### interactive ask:H4
+git push \
+  --force origin main
+# r7 rm options after operands, --opt=value, find -exec rm, xargs rm -r
+### interactive block:H4
+rm /vol/rw/nas3/photos/photos-app/library -rf
+### interactive block:H4
+rm --interactive=never -r /photos/x
+### interactive block:H4
+find /vol/rw/nas3/photos/photos-app -mindepth 1 -exec rm -rf {} +
+### interactive block:H4
+ls -d /vol/rw/nas3/photos/photos-app/old/* | xargs rm -rf
+### overseer block:H4
+rm /opt/x -rf
+### overseer allow
+docker run --rm -v /opt/x:/x alpine ls /x
+### overseer allow
+rm -f /tmp/x.json && ls /opt
+# r8 more power / k3s shapes
+### overseer block:H4
+systemctl soft-reboot
+### overseer block:H4
+sudo systemctl rescue
+### overseer block:H4
+systemctl -H nas3 reboot
+### overseer block:H4
+sudo /usr/local/bin/k3s-killall.sh
+### overseer block:H4
+bash -c reboot
+### overseer block:H4
+timeout -s KILL 5 reboot
+### overseer block:H4
+ionice -c 3 reboot
+### overseer block:H4
+echo b > /proc/sysrq-trigger
+# ---- gate-fix 2026-10-22, security persona re-review: the continuation join must not hide a line either ----
+# rr1 bash does not continue a comment: the reboot is its own command (checks read raw + joined)
+### overseer block:H4
+# step 1 \
+sudo reboot
+### interactive ask:H4
+ls # see \
+sudo reboot
+# rr2 a quoted heredoc body is literal: x\ does not swallow the delimiter (the stripper reads the raw text)
+### interactive block:H2
+cat > f <<'EOF'
+x\
+EOF
+bws secret get 00000000-0000-4000-8000-8f0728942084 > /tmp/v
+EOF
+### interactive ask:H4
+cat > f <<'EOF'
+x\
+EOF
+sudo reboot
+EOF
+### interactive ask:H4
+cat > f <<EOF
+x\
+EOF
+sudo reboot
+EOF
+# rr3 the heredoc-fetch rule ends at the delimiter: the D19 pattern on a later line is fine
+### interactive allow
+cat > f <<EOF
+x
+EOF
+T=$(bws secret get 00000000-0000-4000-8000-8f0728942084 | jq -r .value)
+# rr5 more never-list shapes: rsync --delete INTO a data root, find -ok rm, shred / unlink
+### interactive block:H4
+rsync -a --delete empty/ /vol/rw/nas3/photos/photos-app/
+### interactive block:H4
+rsync -a --delete empty/ /vol/rw/nas3/photos/photos-app/ 2>/dev/null
+### interactive block:H4
+rsync -a --del empty/ /photos/x/ -v
+### interactive block:H4
+rsync -a --remove-source-files /vol/rw/nas3/photos/photos-app/ /vol/rw/x/
+# accepted false positive (security re-review: rare and safe): a --delete backup that only READS from a data root
+### overseer block:H4 fp
+rsync -a --delete /vol/rw/nas3/photos/photos-app/ /vol/backup/p/
+### overseer allow
+rsync -a --delete /vol/rw/x/ /vol/backup/p/
+### interactive block:H4
+find /photos/photos-app -ok rm {} \;
+### interactive block:H4
+shred -u /vol/nas2/records/index.db
+### interactive block:H4
+unlink /vol/rw/nas3/photos/photos-app/library/a.jpg
+### interactive block:H2
+cat >f <<EOF
+	EOF
+T=$(bws secret get U)
+EOF

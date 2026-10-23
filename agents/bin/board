@@ -17,6 +17,9 @@ Docs: docs/work-board.md.
 """
 import argparse, datetime as dt, fcntl, hashlib, html, json, os, re, stat, subprocess, sys, unicodedata
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import triage  # noqa: E402  (agents/lib/triage.py — shared with rehydrate so the counts agree)
+
 DEFAULT_REPO = "/home/agent/framework"
 EXPECTED = {
     "Open initiatives": ["id", "spec", "brief", "model", "dispatched", "status", "report"],
@@ -389,9 +392,8 @@ def band(repo, now):
         nl = "—"
     try:
         parsed = parse_state(open(os.path.join(st, "overlord.md"), encoding="utf-8").read(), errs)
-        asks = sum(1 for r in parsed["tables"]["Ask the owner"]
-                   if re.match(r"^(—|-|–|none|pending|open|n/?a|\?)?$", plain(r["answer"]).strip(), re.I))
-        asks = str(asks)
+        tri = triage.compute(repo, parsed["tables"]["Open initiatives"], parsed["tables"]["Ask the owner"], now)["counts"]
+        asks = "%d waiting on you · %d in flight · %d idle ≥%dd" % (tri["waiting"], tri["underway"], tri["idle"], triage.IDLE_DAYS)
     except Exception:
         asks = "?"
     try:
@@ -537,6 +539,37 @@ def scrub_strategist(obj, h3):
 
 
 # ---------- model ----------
+def build_triage(repo, st, parsed, cards, now, h3):
+    """The Triage section's model: lanes (waiting on the owner / in flight) grouped by category, plus the idle list."""
+    t = triage.compute(repo, parsed["tables"]["Open initiatives"], parsed["tables"]["Ask the owner"], now, st)
+    by_id = {c["id"]: c for c in cards if c["col"] in ("running", "open", "waiting")}
+    ask_rows = {"#" + re.sub(r"[*`#\s]", "", plain(r["#"])): r for r in parsed["tables"]["Ask the owner"]}
+    out = []
+    for c in t["cards"]:
+        card_id = c["key"]
+        src = by_id.get(card_id, {})
+        clears, what = "", plain(c["text"])
+        if c["kind"] == "ask":
+            r = ask_rows.get(c["key"], {})
+            ans = plain(r.get("answer", "")).strip()
+            clears = shorten(plain(r.get("staged where", "")), 160)
+            if ans and not re.match(r"^(—|-|–|none|open|n/?a|\?|\(?pending\b.*)?$", ans, re.I):
+                clears = ("answer noted: %s" % shorten(ans, 120)) + ((" · " + clears) if clears else "")
+        elif c["owner"] == "the owner":
+            m = re.search(r"the owner next:?\**\s*(.+?)(?:(?<=[.;])\s|$)", what, re.I) or re.search(r"Owner:\s*the owner\b[:\s-]*(.+?)(?:\.\s|$)", what, re.I)
+            clears = shorten(m.group(1), 200) if m else ""
+        it = {"id": c["key"] if c["kind"] == "init" else c["id"], "ref": card_id, "kind": c["kind"], "lane": "waiting" if c["owner"] == "the owner" else "underway",
+              "category": c["category"], "text": shorten(what, 220), "clears": clears, "age": c["age"],
+              "opened": c["opened"].strftime("%Y-%m-%d") if c["opened"] else None,
+              "last": c["last"].strftime("%Y-%m-%d %H:%M") if c["last"] else None, "idle": c["idle"], "idle_src": c["idle_src"],
+              "live": bool(src.get("live")) if c["kind"] == "init" else False}
+        for k in ("id", "text", "clears"):
+            if it[k] and secretish(h3, it[k]):
+                it[k] = WITHHELD
+        out.append(it)
+    return {"cards": out, "counts": t["counts"], "idle_days": triage.IDLE_DAYS}
+
+
 def build(repo, now):
     errors = []
     st = os.path.join(repo, "agents/state")
@@ -740,7 +773,8 @@ def build(repo, now):
                     c["links"] = [l for l in c["links"] if l["label"] != "proof"]
         td = c.get("touched_days")
         c["stale"] = bool(td is not None and td >= 3 and c["col"] in ("open", "waiting"))
-    asks_open = sum(1 for c in cards if c["col"] == "waiting" and not c.get("answered"))
+    asks_open = sum(1 for c in cards if c["col"] == "waiting")  # every row left in the table is open (answered ones are archived)
+    tri = build_triage(repo, st, parsed, cards, now, h3)
     strat = read_strategist(st, now, errors, publish, card)
     anchors = {c["id"] for c in cards if c["col"] in ("running", "open", "waiting")}
     for r in strat["priorities"]:
@@ -750,7 +784,7 @@ def build(repo, now):
         "rendered": now.strftime("%Y-%m-%dT%H:%M:%S"), "rendered_epoch": int(now.timestamp()),
         "last_wake": shorten(parsed["last_wake"], 140), "asks_open": asks_open,
         "tick": tick, "ceiling": ceiling(repo), "plan": plan_with_extra(st, now),
-        "errors": errors, "cards": cards, "strategist": strat,
+        "errors": errors, "cards": cards, "strategist": strat, "triage": tri,
     }, files
 
 
@@ -784,6 +818,11 @@ details summary{cursor:pointer;color:var(--purple);font-size:12px;margin-top:5px
 .pl{display:inline-block;border-radius:8px;padding:0 6px;font-size:11px;margin-left:5px}.pl.DEAD{background:#3a1216;color:var(--red);border:1px solid var(--red)}.pl.STALE{background:#33260b;color:var(--accent);border:1px solid var(--accent)}.pl.ORPHAN{background:#222a38;color:var(--muted);border:1px solid var(--muted)}
 .row{padding:6px 0;border-bottom:1px solid var(--border);font-size:13.5px}.row:last-child{border-bottom:0}.row .m{color:var(--muted);font-size:12px}.row a{color:var(--blue);text-decoration:none}
 .card.weekly pre{white-space:pre-wrap;word-break:break-word;font:12.5px/1.4 ui-monospace,Menlo,monospace;color:#c3ccdb;margin:4px 0 0}.card.weekly.due{border-left:3px solid var(--purple)}
+.tri-h{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;margin:2px 0 8px}.tri-h h2{font-size:15px;margin:0 6px 0 2px;color:var(--accent)}
+.tri-h .pill b.w{color:var(--red)}.tri-h .pill b.f{color:var(--blue)}.tri-h .pill b.i{color:var(--accent)}
+.cat{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--purple);margin:10px 2px 4px}.cat .n{color:var(--muted)}
+.card.tri{padding:7px 10px}.card.tri .cl{font-size:12.5px;color:var(--green);margin-top:3px}.card.tri .cl i{color:var(--muted)}.card.tri.idle{border-left:3px solid var(--accent)}
+.card.tri .meta .warn{font-weight:600}.row .own{display:inline-block;border-radius:8px;padding:0 6px;font-size:11px;margin-right:5px;border:1px solid var(--blue);color:var(--blue)}.row .own.the owner{border-color:var(--red);color:var(--red)}
 @media(max-width:700px){.cols{display:flex;flex-direction:column}.card.act .t{font-size:13.5px}.card.brief pre{white-space:pre-wrap;word-break:break-word;font:12.5px/1.4 ui-monospace,Menlo,monospace;color:#c3ccdb;margin:4px 0 0}
 .col.c-three{order:-9}.col.c-waiting{order:-8}.col.c-weekly{order:-7}.col.c-autonomous{order:-6}.col.c-arc{order:-5}.col.c-threads{order:-4}.col.c-running{order:-3}.col.c-weekly.decided{order:1}}"""
 JS = """(function(){var e=document.getElementById('rendered');if(!e)return;var t=+e.dataset.epoch,m=(Date.now()/1000-t)/60;
@@ -908,6 +947,49 @@ def render_strategist(m):
     return nl, panes
 
 
+def tri_card(c):
+    idle = c.get("idle")
+    cls = "card tri" + (" idle" if idle is not None and idle >= triage.IDLE_DAYS else "")
+    meta = []
+    if c.get("age") is not None:
+        meta.append("opened %dd ago" % c["age"])
+    if idle is not None:
+        meta.append('<span class="%s">last activity %s%s</span>' % ("warn" if idle >= triage.IDLE_DAYS else "", "today" if idle == 0 else "%dd ago" % idle, " · " + html.escape(c["idle_src"]) if c.get("idle_src") else ""))
+    if c.get("live"):
+        meta.append('<span class="live">● live run</span>')
+    meta.append(html.escape(c["category"]))
+    link = '<a href="#card-%s">card</a>' % re.sub(r"[^A-Za-z0-9_-]", "_", c["ref"]) if c.get("ref") else ""
+    return '<div class="%s"><div class="t">%s</div><div class="s">%s</div>%s<div class="meta">%s %s</div></div>' % (
+        cls, html.escape(c["id"]), html.escape(c["text"]), ('<div class="cl"><i>clears it:</i> %s</div>' % html.escape(c["clears"])) if c.get("clears") else "",
+        " ".join(meta), link)
+
+
+def render_triage(m):
+    t = m.get("triage") or {"cards": [], "counts": {"waiting": 0, "underway": 0, "idle": 0}, "idle_days": triage.IDLE_DAYS}
+    cs, cnt = t["cards"], t["counts"]
+    head = ('<div class="tri-h"><h2>Triage</h2><span class="pill">waiting on the owner <b class="w">%d</b></span><span class="pill">in flight <b class="f">%d</b></span>'
+            '<span class="pill">idle ≥%dd <b class="i">%d</b></span></div>') % (cnt["waiting"], cnt["underway"], t["idle_days"], cnt["idle"])
+
+    def lane(key, name, hint):
+        mine = [c for c in cs if c["lane"] == key]
+        body = ""
+        for cat in triage.CATEGORIES:
+            grp = sorted([c for c in mine if c["category"] == cat], key=lambda c: -(c["idle"] or 0))
+            if grp:
+                body += '<div class="cat">%s <span class="n">%d</span></div>' % (html.escape(cat), len(grp)) + "".join(tri_card(c) for c in grp)
+        return '<section class="col c-tri-%s"><h2>%s <span class="n">%d</span><small>%s</small></h2>%s</section>' % (
+            key, name, len(mine), html.escape(hint), body or '<div class="empty">nothing</div>')
+    idle = sorted([c for c in cs if c["idle"] is not None and c["idle"] >= t["idle_days"]], key=lambda c: -c["idle"])
+    rows = "".join('<div class="row"><span class="own %s">%s</span><b>%s</b> · idle %d d <span class="m">· %s · %s</span></div>' % (
+        "the owner" if c["lane"] == "waiting" else "", "the owner" if c["lane"] == "waiting" else "framework", html.escape(c["id"]), c["idle"],
+        html.escape(c["category"]), html.escape(c["idle_src"])) for c in idle)
+    idle_sec = '<section class="col c-tri-idle"><h2>Idle <span class="n">%d</span><small>no activity ≥%d days, longest first (also listed above)</small></h2>%s</section>' % (
+        len(idle), t["idle_days"], rows or '<div class="empty">nothing idle</div>')
+    return '<div class="triage">%s<div class="cols">%s%s%s</div></div>' % (
+        head, lane("waiting", "Waiting on the owner", "open asks + rows whose next step is his"),
+        lane("underway", "In flight", "the framework owns the next step"), idle_sec)
+
+
 def render_html(m):
     p = []
     ts = m["rendered"].replace("T", " ")
@@ -931,6 +1013,7 @@ def render_html(m):
         p.append('<div class="banner">⚠ parse error — <b>%s</b>%s: %s</div>' % (html.escape(e["section"]), (", line %d" % e["line"]) if e["line"] else "", html.escape(e["msg"])))
     nl, panes = render_strategist(m)
     p.append(nl)
+    p.append(render_triage(m))
     p.append('<div class="cols">')
     for key, name, hint, body, n, extra in panes:
         p.append('<section class="col c-%s%s"><h2>%s <span class="n">%d</span><small>%s</small></h2>%s</section>' % (key, extra, name, n, html.escape(hint), body))

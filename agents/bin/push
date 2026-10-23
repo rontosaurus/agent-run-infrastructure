@@ -12,6 +12,9 @@
 # (url + --channel added 2026-10-02, initiative 50-notify-tap-targets.)
 set -euo pipefail
 export LC_ALL=C   # the URL regex below is the security check: ASCII ranges only
+# headless callers (recipes-daily.timer) have no KUBECONFIG, so kubectl fell back to root's k3s.yaml and the
+# token read failed — recipes digests 10-21 and 10-22 never pushed (same fix as agents/bin/tick, 10-19)
+export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
 usage() { echo "usage: push [--channel asks|alerts|info] [--dry-run] <title> <message> [<https-url>]" >&2; exit 2; }
 chan="" dry=0 pos=()
 while [ $# -gt 0 ]; do

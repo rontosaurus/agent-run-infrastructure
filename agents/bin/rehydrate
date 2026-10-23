@@ -3,7 +3,8 @@
 
   rehydrate [--state DIR] [--file overlord.md] [--budget 6000]
 
-Prints: the Last wake line; alarms; Open initiatives (`id · status`, status cut at 300 chars); open Ask the owner rows
+Prints: the Last wake line; alarms; a TRIAGE count line (waiting on the owner · in flight · idle ≥3d — agents/lib/triage.py, the same
+numbers as `board --band` and the board's Triage section); Open initiatives (`id · status`, status cut at 300 chars); open Ask the owner rows
 (`#N · asked · what cut at 200 · staged where`); the first 8 Watching bullets cut at 200; and a closing
 `(N more; read agents/state/overlord.md)`. If the view would exceed the budget the cuts shrink (initiative status
 first, then asks, then watching count) — the budget wins, the "N more" line says what was dropped.
@@ -19,9 +20,12 @@ Alarms:
                 (one `git log -p -U0 --since=14.days`; skipped silently outside a git work tree).
 """
 import glob, json, os, re, subprocess, sys
+import datetime as dt
 from pathlib import Path
 
 SELF = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SELF / "agents" / "lib"))
+import triage  # same counts as `board --band` and the board's Triage section
 NEXT = re.compile(r"\b(next|owed?|check|waits?|waiting|pending|verify|apply|run|review|deploy|re-?test|go|ask|needs?|to do|todo|stage[sd]?|will|until|before|after)\b", re.I)
 
 
@@ -114,6 +118,12 @@ def build(args):
         if not NEXT.search(c[5]): orphans.append(iid)
         if touched is not None and iid not in touched: stale.append(iid)
     alarms += strategist_alarms(state)
+    live = Path(state).resolve() == (SELF / "agents/state").resolve()
+    keys = ["id", "spec", "brief", "model", "dispatched", "status", "report"]
+    tri = triage.compute(str(SELF) if live else None,
+                         [dict(zip(keys, c)) for c, _ in inits],
+                         [dict(zip(["#", "asked", "initiative", "what", "staged where", "answer"], c)) for c, _ in asks],
+                         dt.datetime.now(), str(state))["counts"]
     if orphans: alarms.append("ORPHAN " + ", ".join(orphans))
     if stale: alarms.append("STALE " + ", ".join(stale))
 
@@ -123,6 +133,7 @@ def build(args):
             o += ["ALARMS"] + ["  " + cut(a, 380) for a in alarms] + [""]
         o.append(f"OPEN INITIATIVES ({len(inits)})")
         o += [f"  {cut(c[0], 40)} · {cut(c[5], ic)}" for c, _ in inits]
+        o += ["", f"TRIAGE  {tri['waiting']} waiting on the owner · {tri['underway']} in flight · {tri['idle']} idle ≥{triage.IDLE_DAYS}d"]
         o += ["", f"OPEN ASKS ({len(asks)})"]
         o += [f"  #{c[0]} · {c[1]} · {cut(c[3], ac)} · {cut(c[4], 60)}" for c, _ in asks]
         o += ["", f"WATCHING (first {min(wn, len(watch))} of {len(watch)})"]
