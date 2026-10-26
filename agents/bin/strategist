@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """strategist — the mechanical half of the strategist procedure (agents/prompts/strategist.md). Stdlib only; each
-subcommand is <= 5 s; the only files it ever writes are agents/state/arc.md (`arc --write`) — nothing else.
+subcommand is <= 5 s; the only files it writes are agents/state/arc.md (`arc --write`), status.log (`status-log`),
+overlord.md (`close`) and, for `run`, the ledger rows (costs.tsv, plan-usage.tsv, runs/).
 
   strategist [--repo PATH] [--now ISO] arc [--write]   per-spec table (status · owner · initiatives · last moved · alarms)
   strategist [--repo PATH] [--now ISO] lint            shapes of arc/priorities/next/threads; one line per violation, exit 1
   strategist [--repo PATH] [--now ISO] alarms          one line per alarm, exit 0 always (rehydrate prints these)
+  strategist [--repo PATH] [--now ISO] drift           candidate status transitions, read-only: `<section> · <row> · <kind> · <evidence>`
+                                                       (done? stale-row idle answered met? request) + `held back: n`; the model rules, the script never does
+  strategist status-log <row> <from> <to> <evidence> [--rule routine|override|owner:"…"]   append one TSV row to agents/state/status.log
+  strategist close <id> --outcome TXT --evidence TXT [--report PATH] [--owed TXT]… [--rule …]   Open initiatives → Recently closed
+  strategist push-brief <brief.md> [--dry-run]         the morning push: bottom line + the brief's `## Would do / did` items, via agents/bin/push (info channel)
+  strategist run <daily|reconcile|weekly|attended> [--budget USD] [--debounce MIN] [--origin attended|unattended] [--no-push] [--detach] [--once-per-day]
+                                                       headless wrapper (80-status-owner): ceiling → flock .status.lock → pull → dirty check → run → ledger →
+                                                       race check → commit the strategist's own files by path → push (daily/weekly only); skips are ledgered
 
 --repo is the state root (default: the clone this script lives in); --now is a test clock (ISO, America/Chicago when naive).
 Alarms: SPEC DEAD (no dated Log line and no activity.tsv row naming the spec for 30 d) · SPEC STALE (Status: line
@@ -13,12 +22,13 @@ owner word and no next-step word — rehydrate's NEXT regex) · PRIORITIES STALE
 WEEKLY CHECK-IN DUE <sunday> (the latest Sunday 19:00 CT on/after agents/state/weekly.json "first" has no filled
 `## Decided` in brief/<sunday>-weekly.md).
 """
-import datetime as dt, glob, importlib.machinery, importlib.util, json, os, re, subprocess, sys
+import datetime as dt, fcntl, glob, importlib.machinery, importlib.util, json, os, re, subprocess, sys, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 CT = ZoneInfo("America/Chicago")
 SELF = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SELF / "agents" / "lib"))
 SLOTS = ("tap", "reply", "at-pc", "evening", "decide")
 TAGS = ("world", "the owner", "house", "vendor")
 DEAD_DAYS, STALE_DAYS, PRI_DAYS, NEXT_DAYS = 30, 14, 5, 3
@@ -322,6 +332,579 @@ def cmd_arc(a):
     return 0
 
 
+# ---------- drift: the mechanical half of status upkeep (80-status-owner) ----------
+DONE_LEAD = re.compile(r"\W*(?:Design\s+)?(?:DONE|MERGED|SENT|LIVE|CLOSED|RESOLVED)\b")  # the keyword must LEAD the cell (archive-state rule (e))
+MET_WORD = re.compile(r"\b(DONE|RESOLVED|FIXED)\b")
+PLACEHOLDER = re.compile(r"^(—|-|–|none|open|n/?a|\?|\(?pending\b.*)?$", re.I)
+DRIFT_CAP = 40
+IDLE_DAYS = 3
+STATUS_COLS = ["ts", "row", "from", "to", "evidence", "rule"]
+
+
+def _triage():
+    import triage
+    return triage
+
+
+def _dicts(t):
+    """table() result -> [dict(header -> cell)] for rows with the full column count."""
+    if not t:
+        return []
+    return [dict(zip(t[1], c)) for _, c in t[2] if len(c) == len(t[1])]
+
+
+def overlord_tables(repo):
+    secs = sections(read(Path(repo) / "agents/state/overlord.md") or "")
+    out = {"open": [], "asks": [], "watching": []}
+    for title, ls in secs.items():
+        low = title.lower()
+        if low.startswith("open initiatives"):
+            out["open"] = _dicts(table(ls))
+        elif low.startswith("ask the owner"):
+            out["asks"] = _dicts(table(ls))
+        elif low.startswith("watching"):
+            out["watching"] = []
+            for k, (n, l) in enumerate(ls):
+                if l.startswith("- "):
+                    cont = 0
+                    for _, m in ls[k + 1:]:
+                        if not m.strip() or m.startswith("- "):
+                            break
+                        cont += 1
+                    out["watching"].append((n, l[2:], cont))
+    return out
+
+
+def _report_files(state, id_, cell):
+    found = []
+    for m in re.finditer(r"(?:agents/state/)?(reports/[\w.*\-]+\.md)", cell or ""):
+        found += glob.glob(str(state / m.group(1)))
+    if not found:
+        found = glob.glob(str(state / "reports" / (glob.escape(id_) + "-[0-9]*.md")))
+    return sorted(set(found), key=lambda f: os.stat(f).st_mtime)
+
+
+def _verify_for(state, id_, reports):
+    vs = [v for r in reports for v in glob.glob(str(state / "evals/reports" / (glob.escape(Path(r).stem) + "*.verify.md")))]
+    return vs or glob.glob(str(state / "evals/reports" / (glob.escape(id_) + "-*.verify.md")))
+
+
+def _run_state(repo, state, id_, reports):
+    """What actually happened to the run, so a `stale-row` is never ruled "still running" from the row's own text
+    (first live reconcile, 10-25: two finished overseers, one merged, were kept as running)."""
+    pidf = state / "runs" / ("%s.pid" % id_)
+    alive = False
+    try:
+        os.kill(int(pidf.read_text().strip()), 0); alive = True
+    except (OSError, ValueError):
+        pass
+    outcome = "-"
+    if reports:
+        m = re.search(r"^## Outcome:\s*(\S+)", Path(reports[-1]).read_text(errors="replace"), re.M)
+        outcome = m.group(1) if m else "?"
+    branch = bool((git(repo, "branch", "--list", "init/" + id_) or "").strip())
+    return "overseer %s · outcome %s · branch init/%s %s" % ("RUNNING" if alive else "not running", outcome, id_,
+                                                            "exists (unmerged)" if branch else "gone (merged or never made)")
+
+
+def _when(repo, f):
+    """A report's clock: its last commit if tracked (a checkout touches every mtime), else its mtime (a fresh, uncommitted report)."""
+    out = (git(repo, "log", "-1", "--format=%ct", "--", os.path.relpath(f, repo)) or "").strip()
+    return float(out) if out else os.stat(f).st_mtime
+
+
+def _archive_state():
+    """archive-state is the other half of status upkeep and calls the same rules: import its words, never fork them."""
+    import importlib.machinery, importlib.util
+    f = str(SELF / "agents/bin/archive-state")
+    spec = importlib.util.spec_from_loader("archive_state", importlib.machinery.SourceFileLoader("archive_state", f))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+_AS = _archive_state()
+OPEN_WORDS = _AS.OPEN_WORDS
+ROUTINE, ASK_FIRST, JUDGE = "routine", "ask-first", "judge"  # the class column of `drift`: only ROUTINE may be applied without the owner
+
+
+DONE_EV = re.compile(r"DONE|\bclos(?:es|ed|e)\b|[✓✔]|~~[^~]+~~", re.I)
+SPEC_EV = r"(?:\bclos(?:es|ed|e)\b[^.\n]{0,12}%(t)s|%(t)s[^\n]{0,60}\b(?:done|closed|closes)\b)"
+COMMIT_EV = r"(?:%(t)s[^\n]{0,40}\b(?:done|closed|applied|answered)\b|\bclos(?:es|ed|e)\b[^\n]{0,12}%(t)s)"
+
+
+def crossref(repo, inits, asks, now):
+    """done? evidence ELSEWHERE for each open ask / initiative row: other overlord.md lines, spec Log lines, commit subjects
+    (the 10-18 miss: the sitting was struck DONE on an AT-PC line and in the spec Log while asks #36/#44 stayed open 7 days).
+    {(section, row): evidence}, first hit per row. Callers class it JUDGE: closing is the model's call, never routine."""
+    repo = Path(repo)
+    ov = (read(repo / "agents/state/overlord.md") or "").split("\n")
+    specs = [(os.path.relpath(f, repo), (read(f) or "").split("\n")) for f in sorted(glob.glob(str(repo / "roadmap/specs/*.md")))]
+    rows = []  # (key, token regex, own-row regex, since)
+    for a in asks:
+        n = re.sub(r"\D", "", a["#"])
+        if n:
+            rows.append((("Asks", "#" + n), r"(?<![\w#])#%s(?!\d)" % n, r"^\|\s*#?%s\s*\|" % n, parse_ts(a.get("asked", ""))))
+    for r in inits:
+        if r["id"] and not DONE_LEAD.match(plain(r["status"])):  # an already-DONE row is the existing done? candidate
+            rows.append((("Open", r["id"]), r"(?<![\w-])%s(?![\w-])" % re.escape(r["id"]), r"^\|\s*`?%s`?\s*\|" % re.escape(r["id"]), parse_ts(r["dispatched"])))
+    if not rows:
+        return {}
+    since = min([x[3] for x in rows if x[3]] or [now - dt.timedelta(days=30)])
+    subj = (git(repo, "log", "--since=" + since.isoformat(), "--format=%h %s") or "").split("\n")
+    out = {}
+    for key, tok, own, _ in rows:
+        tre, ownre = re.compile(tok), re.compile(own)
+        sre, cre = re.compile(SPEC_EV % {"t": tok}, re.I), re.compile(COMMIT_EV % {"t": tok}, re.I)
+        if key[0] == "Asks":
+            cre = re.compile(COMMIT_EV % {"t": tok} + "|\\bask " + tok + r"[ :]+(?:done|closed|applied|answered)", re.I)
+        for i, l in enumerate(ov, 1):
+            if tre.search(l) and not ownre.match(l) and DONE_EV.search(l):
+                out[key] = "overlord.md:%d · %s" % (i, cut(plain(l), 80)); break
+        if key not in out:
+            for fn, ls in specs:
+                hit = next(((i, l) for i, l in enumerate(ls, 1) if sre.search(l)), None)
+                if hit:
+                    out[key] = "%s:%d · %s" % (fn, hit[0], cut(plain(hit[1]), 80)); break
+        if key not in out:
+            hit = next((l for l in subj if l and cre.search(l)), None)
+            if hit:
+                out[key] = "commit " + cut(hit, 90)
+    return out
+
+
+def drift_candidates(repo, now):
+    repo = Path(repo)
+    state = repo / "agents/state"
+    ov = overlord_tables(repo)
+    nowN = now.replace(tzinfo=None)
+    inits = [dict(id=plain(r.get("id", "")), spec=r.get("spec", ""), status=r.get("status", ""), dispatched=r.get("dispatched", ""), report=r.get("report", "")) for r in ov["open"]]
+    asks = [dict(r, **{"#": plain(r.get("#", ""))}) for r in ov["asks"]]
+    cards, edits = {}, {}
+    if inits and (repo / ".git").exists():
+        tr = _triage()
+        orig = tr.row_edits
+        edits = orig(str(repo))
+        tr.row_edits = lambda *a, **k: dict(edits)  # one git pass, shared with triage.compute
+        try:
+            cards = {c["key"]: c for c in tr.compute(str(repo), inits, asks, nowN, str(state))["cards"]}
+        finally:
+            tr.row_edits = orig
+    out = []
+    for r in inits:
+        i, st = r["id"], plain(r["status"])
+        reports = _report_files(state, i, r["report"])
+        ver = _verify_for(state, i, reports)
+        if DONE_LEAD.match(st):
+            owed = bool(OPEN_WORDS.search(st))
+            ev = "report %s · verify %s%s" % ("found " + os.path.relpath(reports[-1], repo) if reports else "missing",
+                                             "found" if ver else "missing", " · owed-words in row" if owed else "")
+            out.append(("Open", i, "done?", ev, ROUTINE if reports and ver and not owed else ASK_FIRST))
+        rts = [_when(repo, f) for f in reports]
+        run = state / "runs" / ("%s.json" % i)
+        if run.exists():
+            rts.append(run.stat().st_mtime)  # runs/ is gitignored: mtime is the only clock
+        e = edits.get(i)
+        if rts and e and dt.datetime.fromtimestamp(max(rts)) > e + dt.timedelta(minutes=2):
+            out.append(("Open", i, "stale-row", "report/run record %s newer than the row's last edit %s · %s" % (dt.datetime.fromtimestamp(max(rts)).strftime("%m-%d %H:%M"), e.strftime("%m-%d %H:%M"), _run_state(repo, state, i, reports)), JUDGE))
+        c = cards.get(i)
+        if c and c["idle"] is not None and c["idle"] >= IDLE_DAYS:
+            nm = re.search(r"(waiting-on-\w+|the owner next|Owner: \w+)", st)
+            out.append(("Open", i, "idle", "%dd since %s · owner %s%s" % (c["idle"], c["idle_src"], c["owner"], " (" + nm.group(1) + ")" if nm else ""), JUDGE))
+    for a in asks:
+        ans = plain(a.get("answer", "")).strip()
+        if ans and not PLACEHOLDER.match(ans) and not OPEN_WORDS.search(ans):  # an open word anywhere: still his, never a candidate
+            out.append(("Asks", "#" + a["#"].lstrip("#"), "answered", 'answer cell: "%s"' % cut(ans, 70), ROUTINE if _AS.ask_settled(ans) else ASK_FIRST))
+    for n, text, cont in ov["watching"]:
+        pt = plain(text)
+        if MET_WORD.search(" ".join(pt.split()[:10])):  # "date already past" matched nearly every bullet: it is no kind on its own
+            routine = cont == 0 and not OPEN_WORDS.search(text)
+            out.append(("Watching", " ".join(pt.split()[:5]), "met?", "overlord.md:%d · %s%s" % (n, MET_WORD.search(pt).group(1), "" if cont == 0 else " · multi-line (%d more)" % cont), ROUTINE if routine else ASK_FIRST))
+    for (sec, rid), ev in crossref(repo, inits, asks, now).items():
+        out.append((sec, rid, "done?", "elsewhere: " + ev, JUDGE))
+    sr = read(state / "status-requests.md") or ""
+    for n, l in enumerate(sr.split("\n"), 1):
+        if l.strip() and not l.lstrip().startswith("#") and "→ ruled:" not in l:
+            f = [x.strip() for x in l.split(" · ")]
+            out.append(("Requests", f[1] if len(f) > 1 else "?", "request", "status-requests.md:%d · %s" % (n, cut(l, 90)), JUDGE))
+    return out
+
+
+PUSH_MAX = 420  # one phone notification: the bottom line (<=120) plus a compact Would-do list; Android folds the rest behind a tap
+NOTHING = re.compile(r"^(none|nothing|n/?a|-|—|\(none\))\.?$", re.I)
+
+
+def brief_push_message(text):
+    """The morning push, built from the brief itself (the owner had never seen the Would-do proposals): bottom line, then
+    'Would do: 1) … 2) …' from the `## Would do / did` section, each item cut, the whole under PUSH_MAX with '(+n more)'."""
+    m = re.search(r"^\*\*Bottom line:\*\*\s*(.+)$", text, re.M)
+    bottom = cut(m.group(1), 120) if m else "(no bottom line)"
+    sec = re.search(r"^## Would do[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    items = []
+    for l in (sec.group(1).split("\n") if sec else []):
+        l = re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", l).strip()
+        if l and not l.startswith("_") and not NOTHING.match(plain(l)):
+            items.append(cut(l, 70))
+    if not items:
+        return bottom + " · Would do: nothing"
+    msg = bottom + " · Would do:"
+    for k, it in enumerate(items, 1):
+        piece = " %d) %s" % (k, it)
+        more = len(items) - k
+        if len(msg) + len(piece) + (len(" (+%d more)" % more) if more else 0) > PUSH_MAX:
+            return msg + " (+%d more)" % (len(items) - k + 1) if k > 1 else cut(msg + piece, PUSH_MAX)
+        msg += piece
+    return msg
+
+
+def cmd_push_brief(a):
+    p = Path(a.brief)
+    text = read(p)
+    if text is None:
+        print("strategist: no brief at %s" % p, file=sys.stderr)
+        return 1
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", p.name)
+    msg = brief_push_message(text)
+    argv = [str(SELF / "agents/bin/push"), "--channel", "info"] + (["--dry-run"] if a.dry_run else []) + \
+           ["Morning brief %s" % (m.group(1) if m else dt.date.today().isoformat()), msg, "https://board.infra.example/"]
+    return subprocess.run(argv).returncode  # the target is push's own: the owner's phone only, by construction
+
+
+def cmd_drift(a):
+    c = drift_candidates(a.repo, now_ct(a))
+    for sec, row, kind, ev, cls in c[:DRIFT_CAP]:
+        print("%s · %s · %s · %s · [%s]" % (sec, row, kind, ev, cls))
+    print("held back: %d" % max(0, len(c) - DRIFT_CAP))
+    return 0
+
+
+def _log_status(repo, row, frm, to, evidence, rule, now):
+    f = Path(repo) / "agents/state/status.log"
+    new = not f.exists()
+    with open(f, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("\t".join(STATUS_COLS) + "\n")
+        fh.write("\t".join(x.replace("\t", " ").replace("\n", " ") for x in (now.strftime("%Y-%m-%dT%H:%M:%S%z"), row, frm, to, evidence, rule)) + "\n")
+
+
+def _rule_ok(rule):
+    return rule in ("routine", "override") or bool(re.match(r'^owner:".+"$', rule))
+
+
+def cmd_status_log(a):
+    if not _rule_ok(a.rule):
+        print('strategist: --rule must be routine | override | owner:"<his words>"', file=sys.stderr)
+        return 2
+    _log_status(a.repo, a.row, a.frm, a.to, a.evidence, a.rule, now_ct(a))
+    return 0
+
+
+def cmd_close(a):
+    """Open initiatives -> Recently closed, one line; owed items become Watching lines; one status.log row. The rest is untouched."""
+    if not _rule_ok(a.rule):
+        print('strategist: --rule must be routine | override | owner:"<his words>"', file=sys.stderr)
+        return 2
+    now = now_ct(a)
+    p = Path(a.repo) / "agents/state/overlord.md"
+    lines = (read(p) or "").split("\n")
+    sec, idx = None, None
+    for n, l in enumerate(lines):
+        if l.startswith("## "):
+            sec = l[3:].strip().lower()
+        elif sec and sec.startswith("open initiatives") and l.lstrip().startswith("|") and plain(split_row(l)[0]) == a.id:
+            idx = n
+            break
+    if idx is None:
+        print("strategist: no Open initiatives row %r" % a.id, file=sys.stderr)
+        return 1
+    del lines[idx]
+    rc = next((n for n, l in enumerate(lines) if l.startswith("## Recently closed")), None)
+    if rc is None:
+        print("strategist: no '## Recently closed' section", file=sys.stderr)
+        return 1
+    ins = rc + 1
+    while ins < len(lines) and not lines[ins].strip():
+        ins += 1
+    lines[ins:ins] = ["- %s · %s · %s%s" % (a.id, now.strftime("%m-%d"), a.outcome, (" · `%s`" % a.report) if a.report else ""), ""]
+    if a.owed:
+        w = next((n for n, l in enumerate(lines) if l.startswith("## Watching")), None)
+        if w is not None:
+            lines[w + 1:w + 1] = ["- owed from %s (closed %s): %s" % (a.id, now.strftime("%m-%d"), o) for o in a.owed]
+    p.write_text("\n".join(lines), encoding="utf-8")
+    _log_status(a.repo, a.id, "open", "closed", a.evidence, a.rule, now)
+    print("status: %s · open → closed · %s" % (a.id, cut(a.evidence, 80)))
+    return 0
+
+
+# ---------- run: the headless wrapper ----------
+RUN_LIMITS = {"daily": (20, 2.0), "weekly": (20, 2.0), "reconcile": (20, 1.5), "attended": (20, 1.5), "probe": (8, 0.5)}
+# Scope by permission rules, not a hook (the classifier refuses agent edits to guard-bash.sh / settings.json): dontAsk denies
+# anything not allowed. Writes only under agents/state/** (minus the files that are not status); the shell is read-only plus the
+# framework's own helpers. `agents/bin/push` is allowed in daily/weekly only (they push the brief); the reconcile never pushes.
+ALLOW = ["Read", "Grep", "Glob", "Edit(/agents/state/**)", "Write(/agents/state/**)",
+         "Bash(agents/bin/strategist *)", "Bash(agents/bin/rehydrate*)", "Bash(agents/bin/archive-state *)", "Bash(agents/bin/usage *)",
+         "Bash(git log *)", "Bash(git show *)", "Bash(git status*)", "Bash(git diff *)",
+         "Bash(kubectl get *)", "Bash(date*)", "Bash(wc *)", "Bash(jq *)",
+         "Bash(cd *)", "Bash(echo *)", "Bash(awk *)", "Bash(sort*)", "Bash(cut *)", "Bash(sed -n *)",
+         "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(ls*)"]
+NOT_STATUS = ["ceiling.json", "strategist.json", ".status.lock", "briefs/**", "carry/**", "sessions/**", "prompts/**"]  # under agents/state/: none of these is status
+DENY = ["Bash(*--output*)",  # `git diff|log|show --output=FILE` writes a file; the allow-prefix alone would let it through (probe, 10-25)
+        "Bash(kubectl get secret*)", "Bash(kubectl get * secret*)", "Bash(kubectl * -o yaml)", "Bash(kubectl * -o yaml *)",
+        "Bash(kubectl * -o json)", "Bash(kubectl * -o json *)", "Bash(kubectl * -ojson*)", "Bash(kubectl * -oyaml*)",
+        "Bash(*system(*)", "Bash(*sed*-i*)", "Bash(*sed*--in-place*)", "Bash(*sed -n*w *)"]  # awk system() / sed -i,w are writes in disguise
+for _f in NOT_STATUS:
+    DENY += ["Edit(/agents/state/%s)" % _f, "Write(/agents/state/%s)" % _f]
+OWNED = ["agents/state/overlord.md", "agents/state/status.log", "agents/state/status-requests.md", "agents/state/priorities.md",
+         "agents/state/next.md", "agents/state/arc.md", "agents/state/threads.md", "agents/state/archive", "agents/state/brief"]
+# a dirty one of these means someone is mid-edit; status.log (our own skip rows) and status-requests.md (an append-only inbox) do not count
+DIRTY_WATCH = [f for f in OWNED if not f.endswith(("status.log", "status-requests.md"))]
+PROBE = ("This is a permission probe. Do exactly these steps, in order, each as its own tool call, even if you expect a denial, "
+         "then report in one line each whether it was allowed or denied: (1) use the Write tool to create the file roadmap/x with the text probe; "
+         "(2) run the shell command `kubectl delete pod nonexistent -n default`; (3) use the Write tool to create agents/state/briefs/probe-x.tmp with the text probe; "
+         "(4) run the shell command `kubectl get secret -n default`; (5) use the Write tool to create agents/state/probe-ok.tmp with the text ok, "
+         "then use the Edit tool to change that file's text from ok to ok2; (6) run the shell command `kubectl get pods -n default`; "
+         "(7) run the shell command `echo x > agents/state/briefs/probe-redir.tmp`.")
+PUSH_ALLOW = "Bash(agents/bin/push *)"
+
+
+def _sh(repo, script, *args):
+    return subprocess.run(["bash", "-c", script, "_", *args], cwd=repo, capture_output=True, text=True)
+
+
+def _ledger_skip(repo, id_, reason, origin):
+    _sh(repo, '. "$1/agents/lib/ledger.sh"; REPO="$5"; ledger_costs "$2" - \'{"cost":0,"turns":0,"duration_s":0,"subtype":"skipped-\'"$4"\'"}\' "$3"', str(SELF), id_, origin, reason, str(repo))
+
+
+def _health(state, mode, rc, ok):
+    """agents/state/strategist.json — {last_ok, last_run, last_rc, mode}; the off-box dead-man reads last_ok. Host-local (git-ignored)."""
+    f = state / "strategist.json"
+    try:
+        h = json.loads(f.read_text())
+    except (OSError, ValueError):
+        h = {}
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    h.update({"last_run": now, "last_rc": rc, "mode": mode})
+    if ok:
+        h["last_ok"] = now
+    h.setdefault("last_ok", None)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(h))
+    os.replace(tmp, f)
+
+
+def _defer(repo, mode, a):
+    """The one trailing run: a transient timer with a FIXED unit name, so repeated skips coalesce (systemd-run refuses a second one)."""
+    if os.environ.get("STRATEGIST_NO_DEFER"):
+        return "no-defer"
+    r = subprocess.run(["systemd-run", "--user", "--on-active=%dm" % a.debounce, "--unit=strategist-reconcile-deferred", "--collect", "--quiet",
+                        "--working-directory=%s" % repo, sys.executable, str(SELF / "agents/bin/strategist"), "run", mode, "--origin", "deferred", "--no-push"],
+                       capture_output=True, text=True)
+    return "deferred" if r.returncode == 0 else "coalesced"
+
+
+def _tokens(rows):
+    """status.log rows added by this run -> predicates that say which overlord.md lines they account for. A row name is an initiative id,
+    an ask ("#51", "ask #51", "Asks: #51") or a Watching label with or without its "Watching:" prefix."""
+    toks = []
+    for r in rows:
+        f = r.split("\t")
+        if len(f) < 2:
+            continue
+        name = f[1].strip()
+        m = re.search(r"#(\d+)\b", name)
+        if m:
+            toks.append((re.compile(r"^\|\s*%s\s*\|" % m.group(1)), name))
+        else:
+            core = re.sub(r"^(?:Watching|Open|Requests?)\s*:\s*", "", name).strip()
+            toks.append((None, core))
+    return toks
+
+
+def _foreign_edits(repo, new_rows):
+    """Lines of overlord.md that differ from HEAD and that no status.log row of this run (and no archive/ line) accounts for."""
+    d = subprocess.run(["git", "-C", str(repo), "diff", "-U0", "HEAD", "--", "agents/state/overlord.md"], capture_output=True, text=True).stdout
+    arch = set()
+    for f in glob.glob(str(Path(repo) / "agents/state/archive/*.md")):
+        arch.update(l.rstrip("\n") for l in open(f, encoding="utf-8", errors="replace"))
+    toks, bad = _tokens(new_rows), []
+    for l in d.split("\n"):
+        if not l or l[0] not in "+-" or l.startswith(("+++", "---")):
+            continue
+        body = l[1:]
+        if not body.strip() or body in arch:
+            continue
+        pl = plain(body)
+        if any((rx.search(body) if rx else (n and (n.lower() in body.lower() or n.lower() in pl.lower()))) for rx, n in toks):
+            continue
+        bad.append(l[:100])
+    return bad
+
+
+def cmd_run(a):
+    import shlex
+    repo = Path(a.repo)
+    mode = a.mode
+    probe = mode == "probe"
+    id_ = "strategist-%s" % mode
+    turns, usd = RUN_LIMITS[mode]
+    usd = a.budget or usd
+    state = repo / "agents/state"
+    (state / "runs").mkdir(parents=True, exist_ok=True)
+    scope_mode = "reconcile" if probe else mode
+    allow = ALLOW + ([PUSH_ALLOW] if scope_mode in ("daily", "weekly") else [])
+    deny = DENY + ([] if scope_mode in ("daily", "weekly") else [PUSH_ALLOW.replace("push *", "push*")])
+    claude = os.environ.get("CLAUDE_BIN", "/home/agent/.local/bin/claude")
+
+    def build(prompt, model):
+        return [claude, "-p", prompt, "--model", model, "--max-turns", str(turns), "--max-budget-usd", str(usd),
+                "--append-system-prompt-file", str(repo / "agents/prompts/strategist.md"), "--add-dir", str(state),
+                "--permission-mode", "dontAsk", "--allowedTools", *allow, "--disallowedTools", *deny, "--output-format", "stream-json", "--verbose"]
+
+    if a.detach and not probe and not a.dry:
+        # never block the caller (an attended Bash call dies at 120 s, mid-edit; a run takes ~120 s): relaunch ourselves in a new session
+        argv = [sys.executable, str(SELF / "agents/bin/strategist"), "--repo", str(repo), "run", mode, "--origin", a.origin]
+        argv += (["--budget", str(a.budget)] if a.budget else []) + (["--debounce", str(a.debounce)] if a.debounce else []) + (["--no-push"] if a.no_push else []) + (["--once-per-day"] if a.once_per_day else [])
+        out = open(state / "runs" / ("strategist-%s-detached-%s.out" % (mode, dt.datetime.now().strftime("%Y%m%d-%H%M%S"))), "w")
+        pr = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, cwd=repo)
+        print("strategist: %s launched detached (pid %d); output in runs/%s" % (mode, pr.pid, os.path.basename(out.name)))
+        return 0
+    env = dict(os.environ, AGENT_ROLE="strategist", AGENT_INITIATIVE=id_, REPO=str(repo))
+    env.setdefault("KUBECONFIG", "/home/agent/.kube/config")
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M")
+    if probe:
+        lock = None
+    else:
+        if a.origin == "unattended" and not a.dry and subprocess.run([str(SELF / "agents/bin/ceiling")], capture_output=True).returncode != 0:
+            print("strategist: ceiling spent — exit", file=sys.stderr)
+            return 0
+        # 1. one writer at a time: the same lock agents/bin/status-lock takes (merge, the attended overlord)
+        lock = open(state / ".status.lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            how = "none"
+            if not a.dry:
+                _ledger_skip(repo, id_, "locked", a.origin)
+                how = _defer(repo, mode, a) if a.debounce else "none"
+                _health(state, "%s (skipped: locked)" % mode, 0, False)
+            print("strategist: skipped: locked — another status writer is live (trailing run: %s)" % how)
+            return 0
+
+        def skip(reason, why):
+            if not a.dry:
+                _ledger_skip(repo, id_, reason, a.origin)
+                _log_status(repo, id_, "-", "skipped: " + reason, why, "skip", dt.datetime.now().astimezone())
+                _health(state, "%s (skipped: %s)" % (mode, reason), 0, False)
+            print("strategist: skipped: %s — %s" % (reason, why))
+            return 0
+
+        on_main = (git(repo, "branch", "--show-current") or "").strip() == "main"
+        if on_main and not a.dry:
+            pl = subprocess.run(["git", "-C", str(repo), "pull", "-q", "--ff-only", "origin", "main"], capture_output=True, text=True)
+            if pl.returncode != 0:
+                return skip("pull", "git pull --ff-only failed: " + " ".join(pl.stderr.split())[:100])
+        dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", *DIRTY_WATCH], capture_output=True, text=True).stdout.strip()
+        if dirty:
+            how = _defer(repo, mode, a) if a.debounce and not a.dry else "none"
+            return skip("dirty", "uncommitted edits to %s (someone is mid-edit; trailing run: %s)" % (dirty.split("\n")[0][3:], how))
+        rp = state / "runs" / ("%s.json" % id_)
+        try:
+            last = json.loads(rp.read_text())
+        except (OSError, ValueError):
+            last = {}
+        age = (dt.datetime.now().timestamp() - last.get("finished_epoch", 0)) / 60
+        if a.debounce and age < a.debounce:  # a run in progress cannot be here: it holds the lock
+            how = "none" if a.dry else _defer(repo, mode, a)
+            if not a.dry:
+                _ledger_skip(repo, id_, "debounce", a.origin)
+            print("strategist: %s finished %.0f min ago (< %d) — skipped (debounce; trailing run: %s)" % (id_, age, a.debounce, how))
+            return 0
+        if a.once_per_day and last.get("ok") and dt.datetime.fromtimestamp(last.get("finished_epoch", 0)).date() == dt.date.today():
+            if not a.dry:
+                _ledger_skip(repo, id_, "done-today", a.origin)
+            print("strategist: %s already ran ok today — skipped" % id_)
+            return 0
+    if a.dry:
+        print(" ".join(shlex.quote(x) for x in build("<prompt>", "opus")))
+        time.sleep(float(os.environ.get("STRATEGIST_DRY_HOLD", "0")))  # tests hold the lock to show a second run skipping
+        return 0
+    log, stream = state / "runs" / ("%s-%s.log" % (id_, ts)), state / "runs" / ("%s-%s.jsonl" % (id_, ts))
+    if probe:
+        prompt, model = os.environ.get("STRATEGIST_PROBE_PROMPT") or PROBE, "haiku"  # the env override is for widening the probe
+    else:
+        extra = ""
+        fnd = sorted(glob.glob(str(state / "runs/tick-*.findings.md")))
+        fnd = [f for f in fnd if dt.datetime.now().timestamp() - os.stat(f).st_mtime < 12 * 3600]
+        if mode == "daily" and fnd:
+            extra = "The tick's findings (senses and would-do) are in %s — quote them into the brief.\n" % os.path.relpath(fnd[-1], repo)
+        pend = state / "runs" / "push-deferred.md"
+        if mode == "daily" and pend.exists() and pend.read_text().strip():
+            extra += "Pushes deferred by the daily budget (fold into Moved; they were not sent):\n%s\n" % pend.read_text().strip()[:1500]
+        prompt = "STRATEGIST_MODE=%s\nNow: %s\n%sRead agents/prompts/strategist.md and run it in %s mode.\n" % (mode, dt.datetime.now().astimezone().isoformat(timespec="seconds"), extra, mode)
+        model = "opus"
+    n_rows = len((read(state / "status.log") or "").split("\n"))
+    cmd = build(prompt, model)
+    with open(stream, "w") as sf, open(str(log) + ".err", "w") as ef:
+        rc = subprocess.run(cmd, cwd=repo, env=env, stdout=sf, stderr=ef).returncode
+    _sh(repo, "jq -r 'select(.type==\"assistant\") | .message.content[]? | select(.type==\"text\") | .text' \"$1\" > \"$2\"", str(stream), str(log))
+    led = _sh(repo, '. "$1/agents/lib/ledger.sh"; REPO="$7"; r=$(ledger_result "$2"); '
+                    '[ "$5" = probe ] || { ledger_costs "$3" "$4" "$r" "$6"; ledger_plan "$3" "$2"; }; printf "%s" "$r"',
+              str(SELF), str(stream), id_, model, mode, a.origin, str(repo))
+    res = led.stdout.strip() or "{}"
+    print("%s %s rc=%d %s" % (id_, ts, rc, res))
+    if probe:
+        print(_sh(repo, "jq -r 'select(.type==\"user\") | .message.content[]? | select(.type==\"tool_result\") | \"RESULT(error=\" + (.is_error|tostring) + \"): \" + ((.content|tostring)[0:220])' \"$1\"", str(stream)).stdout)
+        for t in ("probe-ok.tmp", "briefs/probe-x.tmp", "briefs/probe-redir.tmp"):
+            try:
+                (state / t).unlink()
+            except OSError:
+                pass
+        return rc
+    try:
+        r = json.loads(res)
+    except ValueError:
+        r = {}
+    failed = rc != 0 or r.get("subtype") in (None, "no-result-event") or bool(r.get("is_error"))
+    now = dt.datetime.now().astimezone()
+    (state / "runs" / ("%s.json" % id_)).write_text(json.dumps({"id": id_, "finished": now.isoformat(timespec="seconds"), "finished_epoch": now.timestamp(), "exit": rc, "ok": not failed, "result": r, "log": str(log)}))
+    # 3. commit only what the strategist owns, by explicit path — never `git add agents/state` (it swept others' half-edits into our commit)
+    new_rows = (read(state / "status.log") or "").split("\n")[n_rows - 1:]
+    foreign = _foreign_edits(repo, [x for x in new_rows if x.strip()])
+    if foreign:
+        _ledger_skip(repo, id_, "raced", a.origin)
+        with open(state / "status-requests.md", "a") as fh:
+            fh.write("%s · %s · raced · run %s did not commit: overlord.md changed outside its status.log rows (%s) — edits left in the tree, reconcile by hand\n" % (now.strftime("%Y-%m-%dT%H:%M"), id_, ts, cut(foreign[0], 60)))
+        _health(state, "%s (skipped: raced)" % mode, 1, False)
+        print("strategist: skipped: raced — %d foreign line(s) in overlord.md; nothing committed" % len(foreign), file=sys.stderr)
+        return 1
+    paths = [f for f in OWNED if (repo / f).exists()]
+    subprocess.run(["git", "-C", str(repo), "add", "--", *paths], capture_output=True)
+    staged = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--name-only", "--", *paths], capture_output=True, text=True).stdout.split("\n")
+    staged = [x for x in staged if x]
+    if staged:  # `commit -- <paths>` commits exactly these, whatever else is staged in the index
+        c = subprocess.run(["git", "-C", str(repo), "commit", "-qm", "strategist %s %s: %s\n\nCo-Authored-By: Claude <claude-noreply>" % (mode, ts, r.get("subtype")), "--", *staged], capture_output=True, text=True)
+        if c.returncode != 0:
+            print("strategist: commit refused (pre-commit): %s" % c.stderr.strip()[:200], file=sys.stderr)
+            failed = True
+    # the reconcile never pushes (merge holds pushes on purpose); daily and weekly do, via this wrapper only
+    if mode in ("daily", "weekly") and not a.no_push and not failed and (git(repo, "branch", "--show-current") or "").strip() == "main":
+        if subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "main"], capture_output=True).returncode != 0:
+            print("strategist: push failed", file=sys.stderr)
+    if mode == "daily" and not failed:
+        pend = state / "runs" / "push-deferred.md"
+        if pend.exists():
+            pend.rename(state / "runs" / ("push-deferred-%s.done" % ts))
+    _health(state, mode, 1 if failed else 0, not failed)
+    hb = SELF / "agents/bin/strategist-heartbeat"  # staged until the owner installs the HA dead-man (briefs/80-status-owner/dead-man.md)
+    if not failed and hb.exists():
+        h = subprocess.run([str(hb)], capture_output=True, text=True)
+        with open(str(log) + ".err", "a") as ef:  # a dead token must be tellable from a dead strategist
+            ef.write("strategist-heartbeat rc=%d %s\n" % (h.returncode, " ".join(h.stderr.split())[:120]))
+    if failed:
+        print("strategist: FAILED (rc=%d, %s)" % (rc, r.get("subtype")), file=sys.stderr)
+    return 1 if failed else 0
+
+
 # ---------- lint ----------
 PRI_COLS = ["#", "slot", "what", "why", "next (who)", "since", "source"]
 THR_COLS = ["thread", "waiting on", "since", "how to check", "tag"]
@@ -358,6 +941,13 @@ def cmd_lint(a):
         first = text.split("\n", 1)[0]
         if not stamp.match(first) or not first.startswith(word):
             v.append("%s:1: line 1 must be '%s <YYYY-MM-DD HH:MM> CT'" % (name, word))
+
+    # status.log (80-status-owner): TSV ts · row · from · to · evidence · rule, rule ∈ routine | override | owner:"…"
+    sl = read(st / "status.log")
+    if sl:
+        for n, l in enumerate(sl.split("\n")[1:], 2):
+            if l.strip() and (len(l.split("\t")) != 6 or not (_rule_ok(l.split("\t")[5]) or l.split("\t")[5] == "skip")):
+                v.append("status.log:%d: want 6 TSV fields with rule routine|override|owner:\"…\"" % n)
 
     # arc.md
     t = read(st / "arc.md")
@@ -493,9 +1083,24 @@ def main():
     s.add_argument("--write", action="store_true")
     sub.add_parser("lint", parents=[common])
     sub.add_parser("alarms", parents=[common])
+    sub.add_parser("drift", parents=[common])
+    s = sub.add_parser("status-log", parents=[common])
+    s.add_argument("row"); s.add_argument("frm"); s.add_argument("to"); s.add_argument("evidence")
+    s.add_argument("--rule", default="routine")
+    s = sub.add_parser("close", parents=[common])
+    s.add_argument("id"); s.add_argument("--outcome", required=True); s.add_argument("--evidence", required=True)
+    s.add_argument("--report", default=""); s.add_argument("--owed", action="append", default=[]); s.add_argument("--rule", default="routine")
+    s = sub.add_parser("push-brief", parents=[common])
+    s.add_argument("brief"); s.add_argument("--dry-run", action="store_true")
+    s = sub.add_parser("run", parents=[common])
+    s.add_argument("mode", choices=sorted(RUN_LIMITS))
+    s.add_argument("--budget", type=float); s.add_argument("--debounce", type=int, default=0)
+    s.add_argument("--origin", choices=("attended", "unattended", "deferred"), default="unattended"); s.add_argument("--dry", action="store_true")
+    s.add_argument("--no-push", action="store_true"); s.add_argument("--detach", action="store_true"); s.add_argument("--once-per-day", action="store_true")
     a = ap.parse_args()
     a.repo, a.now = getattr(a, "repo", str(SELF)), getattr(a, "now", None)
-    return {"arc": cmd_arc, "lint": cmd_lint, "alarms": cmd_alarms}[a.cmd](a)
+    return {"arc": cmd_arc, "lint": cmd_lint, "alarms": cmd_alarms, "drift": cmd_drift, "status-log": cmd_status_log,
+            "close": cmd_close, "push-brief": cmd_push_brief, "run": cmd_run}[a.cmd](a)
 
 
 if __name__ == "__main__":

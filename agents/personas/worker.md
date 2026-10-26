@@ -70,4 +70,7 @@ End with:
 (every Verify-with cell is one backticked, rerunnable, read-only command)
 
 ## Not done / needs a human
+
+Unspecified: <what the brief left open and how you resolved it> | none
 ```
+(the `Unspecified:` line is runner testimony — review 10, 2026-10-25; two returns naming the same gap get a rule)

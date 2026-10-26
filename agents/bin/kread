@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# kread <get|describe|logs> <resource> [name] [-n NS | -A] [-l SELECTOR] [--wide] [--tail N] [--since DUR] [--previous] [-c CONTAINER]
+# The coordinator's only cluster reach (80-adjutant, security review 10-25: a `kubectl get *` allow-glob over a full-rights kubeconfig
+# can be talked past by case, flag clustering and output templates). One verb, a fixed lowercase resource list, separate argv items
+# only; no Secrets, ConfigMaps or CRDs, no -o/--template/--raw/--server/--kubeconfig. Output of describe/logs is passed through a
+# redactor for credential-shaped values. Exit 2 on anything it will not run.
+set -uo pipefail
+die() { echo "kread: refused: $*" >&2; exit 2; }
+verb="${1:-}"; res="${2:-}"; [ $# -ge 2 ] || die "usage: kread <get|describe|logs> <resource> [name] [-n NS|-A] [-l SEL] [--wide] [--tail N] [--since DUR] [--previous] [-c CTR]"
+shift 2
+case "$verb" in get|describe|logs) ;; *) die "verb '$verb'";; esac
+if [ "$verb" = logs ]; then
+  # a pod, or deploy/<name> | job/<name> | statefulset/<name> | daemonset/<name>
+  [[ "$res" =~ ^((deploy|deployment|job|statefulset|daemonset)/)?[a-z0-9][a-z0-9.-]{0,252}$ ]] || die "logs target '$res'"
+else
+  case "$res" in
+    pods|pod|po|deployments|deployment|deploy|statefulsets|statefulset|sts|daemonsets|daemonset|ds|replicasets|replicaset|rs|services|service|svc|endpoints|ep|\
+    ingresses|ingress|ing|jobs|job|cronjobs|cronjob|cj|events|event|ev|nodes|node|no|namespaces|namespace|ns|persistentvolumeclaims|persistentvolumeclaim|pvc|\
+    persistentvolumes|persistentvolume|pv|networkpolicies|networkpolicy|netpol|horizontalpodautoscalers|hpa) ;;
+    *) die "resource '$res' is not on the list (no secrets, configmaps or CRDs)";;
+  esac
+fi
+name="" ns="" all=0 sel="" wide=0 tail=200 since="" prev=0 ctr=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) ns="${2:-}"; shift 2 || die "-n needs a value";;
+    -A) all=1; shift;;
+    -l) sel="${2:-}"; shift 2 || die "-l needs a value";;
+    --wide) wide=1; shift;;
+    --tail) tail="${2:-}"; shift 2 || die "--tail needs a value";;
+    --since) since="${2:-}"; shift 2 || die "--since needs a value";;
+    --previous) prev=1; shift;;
+    -c) ctr="${2:-}"; shift 2 || die "-c needs a value";;
+    -*) die "flag '$1'";;
+    *) [ -z "$name" ] || die "second name '$1'"; name="$1"; shift;;
+  esac
+done
+re_name='^[a-z0-9][a-z0-9.-]{0,252}$'
+[ -z "$name" ] || [[ "$name" =~ $re_name ]] || die "name '$name'"
+[ -z "$ns" ] || [[ "$ns" =~ $re_name ]] || die "namespace '$ns'"
+[ -z "$ctr" ] || [[ "$ctr" =~ $re_name ]] || die "container '$ctr'"
+[ -z "$sel" ] || [[ "$sel" =~ ^[A-Za-z0-9._/=,-]{1,200}$ ]] || die "selector '$sel'"
+[[ "$tail" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$tail" -le 500 ] || die "--tail must be 1..500"
+[ -z "$since" ] || [[ "$since" =~ ^[1-9][0-9]{0,3}[smh]$ ]] || die "--since like 30m"
+[ $all = 0 ] || [ -z "$ns" ] || die "-A and -n together"
+[ "$verb" != logs ] || [ $all = 0 ] || die "logs with -A"
+[ "$verb" != describe ] || [ $all = 0 ] || die "describe with -A (name a namespace)"
+# security 10-25 (final read): describe on a workload prints its env literals — get only for those kinds
+case "$verb:$res" in describe:pods|describe:pod|describe:po|describe:deployments|describe:deployment|describe:deploy|describe:statefulsets|describe:statefulset|describe:sts|describe:daemonsets|describe:daemonset|describe:ds|describe:replicasets|describe:replicaset|describe:rs|describe:jobs|describe:job|describe:cronjobs|describe:cronjob|describe:cj) die "describe on a workload kind prints env values — use get";; esac
+a=(--kubeconfig=/home/agent/.kube/config --request-timeout=20s "$verb")
+if [ "$verb" = logs ]; then
+  a+=("$res" --tail="$tail"); [ -z "$ns" ] || a+=(-n "$ns"); [ -z "$since" ] || a+=(--since="$since"); [ $prev = 0 ] || a+=(--previous); [ -z "$ctr" ] || a+=(-c "$ctr")
+else
+  a+=("$res"); [ -z "$name" ] || a+=("$name"); [ -z "$sel" ] || a+=(-l "$sel"); [ $all = 0 ] || a+=(-A); [ -z "$ns" ] || a+=(-n "$ns")
+  [ "$verb" != get ] || [ $wide = 0 ] || a+=(-o wide)
+fi
+red() { # credential-shaped values: NAME=value / NAME: value / "name": "value" with a secret-ish name, bearer tokens, JWTs, URLs with userinfo
+  sed -E \
+    -e 's/((TOKEN|SECRET|PASSWORD|PASSWD|PASS|APIKEY|API_KEY|KEY|AUTH|CRED[A-Z]*|COOKIE|DSN)[A-Za-z0-9_]*["\x27]?[[:space:]]*[:=][[:space:]]*)["\x27]?[^[:space:]].*/\1<redacted>/I' \
+    -e 's/([A-Za-z0-9_]*(token|secret|password|passwd|apikey|api_key|authkey|private_key|client_secret)[A-Za-z0-9_]*["\x27]?[[:space:]]*[:=][[:space:]]*)["\x27]?[^[:space:]",}]+/\1<redacted>/Ig' \
+    -e 's/(Bearer|Basic)[[:space:]]+[A-Za-z0-9._~+\/=-]{8,}/\1 <redacted>/g' \
+    -e 's/eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{5,}\.?[A-Za-z0-9_-]*/<redacted-jwt>/g' \
+    -e 's#(://)[^/@[:space:]]+:[^/@[:space:]]+@#\1<redacted>@#g'
+}
+KUBECONFIG=/home/agent/.kube/config kubectl "${a[@]}" 2>&1 | red | head -c 200000
+exit "${PIPESTATUS[0]}"

@@ -1,7 +1,7 @@
 # JOB — a one-off task in its own session (added 2026-09-30, overmind with the owner)
 
 You are a **JOB session**: the overlord started you (`create_session`) to do one bounded task that
-The owner asked for, so that the task's transcript does not live inside the long-lived LORD session and
+The owner asked for, so that the task's transcript does not live inside the long-lived ADJ session and
 get re-read on every later turn. You run on Sonnet unless the brief says otherwise.
 
 1. Title yourself per `agents/prompts/session-title.md`: `JOB - <what>` (the brief gives `<what>`).
@@ -15,7 +15,7 @@ get re-read on every later turn. You run on Sonnet unless the brief says otherwi
    him directly (10-01, owner: "job messages go through the active overlord"). Fair-game actions
    (ROUTING §2, in scope): do them under the habits — look before you touch, record the undo, `agents/bin/act`.
    **Your-hand actions and any question for owner: stage the exact command in your jobs file, then route the ask:**
-   1. If `agents/state/sessions/star-LORD` exists, `send_message` to that session id.
+   1. If `agents/state/sessions/star-ADJ` (else `star-LORD`) exists, `send_message` to that session id.
    2. If not, or if that call fails, `send_message` to the id in `agents/state/sessions/desk` (`prompts/desk.md`).
    3. If both fail, add the row to *Ask the owner* yourself and add a *Watching* line.
 
@@ -31,8 +31,8 @@ get re-read on every later turn. You run on Sonnet unless the brief says otherwi
    `agents/bin/drift classifier-deny - "JOB <what>: <action> — <reason verbatim>"` (the owner, 2026-10-06).
 4. Finish: write the result in `agents/state/jobs/<YYYY-MM-DD>-<slug>.md` — what was done, the
    attestations with their real output, anything owed. Update the job's line in
-   `agents/state/overlord.md` *Watching* to `DONE <date> → jobs/<file>` (the overlord moves it to
-   *Recently closed* on its next wake). Commit and push.
+   `agents/state/overlord.md` *Watching* to `DONE <date> → jobs/<file>`, and append one line to `agents/state/status-requests.md`
+   (`ts · <slug> · close · jobs/<file>`) — the strategist is the single writer of status and closes it on its next reconcile. Commit and push.
 5. Close per session-title.md "On close": retitle `✓ JOB - <what>`. Do not archive yourself — the
    daily sweep does it, so the owner sees the ✓ first.
 

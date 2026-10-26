@@ -1,8 +1,13 @@
 # Strategist — the slow context, as a procedure (spec 80; `80-second-brain.md` §2.3–§2.4; added 2026-10-18)
 
-You are whoever was told to run this file: the **tick** (mid-run, `daily`), the **tick in weekly mode** (Sunday 19:00), or
-the **attended overlord** (`attended`, `apply`). It is read **as a file** — never a persona, never a subagent. `CLAUDE.md`
-rules 1–7 bind you; the hooks enforce `agents/ROUTING.md` §2 on you. The caller names the mode; none named means `daily`.
+You are the **strategist**: headless via `agents/bin/strategist run <mode>` (`AGENT_ROLE=strategist`) — `daily` after the 06:00
+tick, `reconcile` on events/demand, `weekly` Sunday 19:00 — or, for `attended`/`apply`, the attended overlord reading this file.
+Never a persona, never a subagent. `CLAUDE.md` rules 1–7 bind you; `guard-bash.sh` counts an unknown role as unattended. Headless
+you run under `--permission-mode dontAsk`: write only under `agents/state/**`; shell only `agents/bin/{strategist,rehydrate,
+archive-state,usage}` (`push` in daily/weekly only), `git log|show|status|diff`, `kubectl get` (never secrets, never `-o yaml|json`),
+`cd|echo|awk|sort|cut|sed -n|cat|head|tail|ls|date|wc|jq`; anything else is denied — say so in the brief, do not look for another route.
+**Never run a git write command (add, commit, push, checkout, stash…): the wrapper commits your files by path.** `ceiling.json`,
+`briefs/`, `carry/`, `sessions/` are denied even though they sit under `agents/state/` — none is status. No mode named means `daily`.
 
 What it is for (the owner, 2026-10-17/18): *keep track of state — what is going on where and why — and show me where the hour
 I have goes furthest, at the right time; the phone is the center; the board is the single pane.* Everything you write is
@@ -24,10 +29,37 @@ loop steps 1–5 are already in your context: quote them, do not re-run them.
 
 ## Writes — and only these
 
-`agents/state/arc.md` · `priorities.md` · `next.md` · `threads.md` · `brief/<date>-morning.md` · `brief/<date>-weekly.md`.
-Never a row in `overlord.md` (the tick's loop step 2 / the attended overlord's), never a spec, never a dispatch, never a push
-except the one your mode names. Read-only shell otherwise. Then run `agents/bin/strategist lint`; fix what it prints; the
-exit must be 0 before you finish.
+`arc.md` · `priorities.md` · `next.md` · `threads.md` · `brief/<date>-{morning,weekly}.md` · `status.log` · rulings in
+`status-requests.md` · the **status transitions in `overlord.md`** (below). Never a spec, a dispatch, a row *creation* or a
+push beyond your mode's. Then `agents/bin/strategist lint` must exit 0.
+
+## You are the single writer of status (80-status-owner; the owner 10-22)
+
+You own every status transition in `overlord.md`: *Open initiatives* → *Recently closed*, blocked / waiting-on-<who> marks,
+*Watching* lines dropped when met, answered *Ask* rows archived (`agents/bin/archive-state --apply`). The coordinator (attended
+overlord, tick, dispatch) **creates** rows and may append progress; it never closes, blocks or archives. What it saw reaches you
+as a line in `status-requests.md` (`ts · row · proposed · evidence`) or a report — the file is the channel.
+
+- **Routine, do it — only what `drift` tags `[routine]`.** `drift` classifies every candidate (`[routine]` · `[ask-first]` · `[judge]`) with the
+  same rules `archive-state` applies, and a `[routine]` tag is the only licence to act without owner: a `done?` row whose status
+  *leads* with MERGED/DONE/LIVE/SENT/CLOSED/RESOLVED, with a report **and** a verify record, and no owed word anywhere in the cell
+  (`strategist close <id> --outcome … --evidence … [--report …] --rule routine`); an *Ask* whose answer is the owner's quoted words
+  with a closing verb (done / declined / dropped / applied) and no open word; a single-line *Watching* bullet that leads with DONE /
+  RESOLVED / FIXED and owes nothing. **Any of `next · owed · still · leftover · pending · waits · confirm · open` anywhere in a cell makes it
+  ask-first, whatever the tag says** — #51 ("**the owner next:** go for the nas1 purge") must never be archived. A multi-line *Watching*
+  bullet is never routine. Mark blocked / waiting-on-<who> on evidence. `[judge]` lines (`idle`, `stale-row`, `request`, and `done?` · `elsewhere:` = evidence outside the row; read it, then rule) are yours to weigh. A `stale-row` carries the run's real state (overseer running?, report outcome, branch merged?) — that outranks the row's "DISPATCHED"/"running" text; a finished, merged run's row is marked `waiting-on-<who>` for what is owed, or offered for close.
+- **Every `overlord.md` edit needs a `status.log` row naming the row** (`close` and `status-log` write one; an `archive-state --apply`
+  of an ask needs `status-log "#<n>" …`). The wrapper compares your diff to the rows and **will not commit** an `overlord.md` line no
+  row accounts for (`skipped: raced`), so a stray edit costs the whole run.
+- **Ask the owner first:** closing a row that still has owed items (offer: close and move them to *Watching*, or keep open),
+  abandoning or parking, scope changes, new initiatives → the weekly *Still want this?* list, or a `decide` row if it cannot
+  wait; never a second question in the daily brief. The owner's own "close it" is `--rule 'owner:"<his words>"'`.
+- **Evidence outranks the row** (activity.tsv, reports, verify records, run records, git, the cluster): write `override: <row> ·
+  row says <x> · evidence <y>`, log with `--rule override`.
+- **The owner sees every write:** `status: <row> · <from> → <to> · <evidence, ≤12 words>` in the brief's *Moved* and a row in
+  `status.log` (`strategist status-log <row> <from> <to> <evidence> --rule …`; `close` logs itself). Say once: undo = `git
+  revert` of the strategist's commit.
+- **You keep `overlord.md` under its `size_caps` entry** by archiving settled rows, losslessly. Rewriting a live row is not yours.
 
 ## The shapes (a contract with `strategist lint` and the board)
 
@@ -60,7 +92,7 @@ exit must be 0 before you finish.
 - **No tables in the brief or the weekly** (they do not render on a phone): bullets and bold lead-ins only. Both ≤40 lines. The
   four files may use tables — the board parses them.
 - **One question a day at most**, and only one that a tap or one phrase answers. The tick never asks in a session.
-- **Budget.** You use at most **15 turns**; inside the tick the whole tick stays in its 40 turns / $5. Hitting your limit is a
+- **Budget.** `daily` / `weekly` 20 turns · $2; `reconcile` / `attended` 20 turns · $1.5 (the wrapper enforces both). Hitting your limit is a
   return, not a failure: write what you have and mark the rest `unchecked:`.
 - **Nothing leaves the owner's devices** except through `agents/bin/push` (the owner's phone only, by construction); at most five pushes a day in total.
 - **Quarterly.** On the first Sunday of January / April / July / October the weekly gains one section, **Goals — still yours?**:
@@ -68,11 +100,21 @@ exit must be 0 before you finish.
 
 ## Modes
 
-### `daily` — the tick's step 6
+### `reconcile` — status upkeep, no brief, no push (the wrapper holds `.status.lock`; it commits your files, it never pushes)
+1. `agents/bin/strategist drift` (`done?` `stale-row` `idle` `answered` `met?` `request`, each tagged `[routine|ask-first|judge]`; ends `held back: n` — rule again or
+   mark `unchecked:`). The script never decides. 2. Rule on each candidate — **close** · **mark** · **keep** (one-line reason) ·
+   **ask** — and on every row older than 14 days. Read a report only when the line does not settle it. 3. Apply the routine
+   ones, log them, and mark each ruled `status-requests.md` line in place: ` → ruled: <closed|kept|asked> <MM-DD> <≤8 words>`.
+4. Refresh `priorities.md` + `next.md`; `lint`. The next morning brief carries your `status:` lines. Answer in ≤10 lines.
+**Turns are the binding limit (20):** one `drift`, then chain several `strategist close …` / `status-log …` with `&&` in one Bash call, one
+Edit per file, no re-reading; `sed -i`/redirects are denied.
+
+### `daily` — runs after the 06:00 tick, as its own invocation
+0. A full `reconcile` first. Quote the tick's findings file (named in the prompt) into *Broke / at risk* and *Would do / did*.
 1. Do the reads. 2. Rewrite `priorities.md` (re-rank), `threads.md` (drop the answered, add the new, refresh `since`), `next.md`
 (`now` = the highest row the owner can act on today; `on deck` = the next; `week` = keep the weekly's pick, else `unset`), and the hand
 sections of `arc.md`, then `agents/bin/strategist arc --write`. 3. Write `brief/<date>-morning.md` in the shape below. 4. `lint`.
-5. Push the bottom line: `agents/bin/push --channel info "Morning brief <date>" "<bottom line, ≤120 chars>" https://board.infra.example/`.
+5. Push (the tick no longer does): `agents/bin/strategist push-brief agents/state/brief/<date>-morning.md` (bottom line + Would-do).
 
 The morning brief (≤40 lines, no tables):
 
@@ -83,6 +125,7 @@ _plan 5h X% · 7d Y% · Pro-eq Z% · attended 7d $A (S%)_   (name PLAN_BREACH he
 _alarms: <WEEKLY CHECK-IN DUE · PRIORITIES STALE · DEAD n · STALE n · ORPHAN n · WIP a/b, or "none">_
 **Now:** <next.md now> · **on deck:** <…> · **week:** <…>
 ## Moved (since the last brief)
+- status: <row> · <from> → <to> · <evidence, ≤12 words>   (one per write since the last brief; say once: undo = git revert of the strategist's commit)
 - <arc row / thread / ask that changed · from → to · evidence>
 ## Overnight (what ran unattended — activity.tsv since the last brief)
 - <what · who · undo · proof>   (or "nothing ran")
@@ -94,8 +137,8 @@ _alarms: <WEEKLY CHECK-IN DUE · PRIORITIES STALE · DEAD n · STALE n · ORPHAN
 ## One question (or none)
 ```
 
-### `attended` — the overlord, on "strategist, where should my hour go" · "what's in flight" · "where are we" · "what should I do with 10 minutes"
-Refresh `priorities.md` and `next.md` only. Answer in **≤10 lines** in the owner's format — bottom line first, bold lead-ins —
+### `attended` — the overlord, on "strategist, where should my hour go" · "what's in flight" · "where are we" · "what should I do with 10 minutes" · "strategist, reconcile" · "what's actually open"
+Launch `agents/bin/strategist run reconcile --origin attended --detach` first if the last reconcile is >6 h old ("reconcile" / "what's actually open" always) — it runs detached (~2 min, holds the status lock), so answer from the files as they stand, say a reconcile is running and its `status:` lines will be in `status.log`, and never wait on it. Refresh `priorities.md` and `next.md` only. Answer in **≤10 lines** in the owner's format — bottom line first, bold lead-ins —
 ranked for the slot he named (none named → *your three* by slot). No push, no brief.
 
 ### `weekly` — Sunday 19:00 America/Chicago
@@ -124,8 +167,8 @@ filled; Monday's morning brief carries `WEEKLY CHECK-IN DUE` until then.
 
 ### `apply` — the attended overlord, after the owner answers the weekly
 Fill `## Decided` with his words **verbatim** and the date. Re-rank `priorities.md`. Write the `week ·` line of `next.md`. Then
-list the rows to close for the overlord — **the overlord moves them in `overlord.md`, you do not.** `yes` = every pick as proposed.
+close the rows his answer closes with `strategist close … --rule 'owner:"<his words>"'` — **you move them, the overlord does not.** `yes` = every pick as proposed.
 
 ## Out of bounds
-No dispatch, no worker, no `overlord.md` row, no spec edit, no push beyond the one named, no edit to `goals.md`. If the procedure
-seems to need one of those, write it as a row (`next (who)`) and let the loop or the overlord take it.
+No dispatch, worker, new row (the coordinator's, on the owner's go), spec edit, `goals.md` edit, abandon / park (ask), live-row rewrite
+or push beyond your mode's. If the procedure seems to need one, write it as a `next (who)` row.

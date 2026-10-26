@@ -31,7 +31,7 @@ fi
 # context for the model (kept short)
 echo "## Agent framework (spec 80) — session context"
 echo "This session: role=$role initiative=$init. Tables: agents/ROUTING.md. Hooks H1/H2/H4 are active on Bash."
-[ "$role" = interactive ] && echo "Routing: an 'is X working?' / 'X found nothing' question about a service is an INCIDENT — /overlord → on-call first, before any by-hand diagnosis (nas3-outage 09-30: an hour lost)."
+[ "$role" = interactive ] && echo "Routing: an 'is X working?' / 'X found nothing' question about a service is an INCIDENT — /adjutant (alias /overlord) → on-call first, before any by-hand diagnosis (nas3-outage 09-30: an hour lost)."
 n=$(ls "$REG"/*.json 2>/dev/null | wc -l)
 if [ "$n" -gt 1 ]; then
   echo "Other LIVE sessions on node1 (do not fight them — the 08-11 lesson):"
@@ -50,7 +50,10 @@ if [ -f "$ov" ] && [ "$role" = "interactive" ]; then
       printf "  - %s: %s\n", id, substr(st,1,90) }' "$ov" | head -15
 fi
 # rotation (agents/prompts/rotation.md): a carry written in the last 24 h is the successor's first read (80-rotation-and-plan)
-crole="${AGENT_ROLE:-overlord}"; carry="$REPO/agents/state/carry/$crole.md"
+crole="${AGENT_ROLE:-adjutant}"; carry="$REPO/agents/state/carry/$crole.md"
+# the attended role was `overlord` until 2026-10-25 (80-adjutant): a newer carry under the old name is still the one to read
+old="$REPO/agents/state/carry/overlord.md"
+if [ -z "${AGENT_ROLE:-}" ] && [ -f "$old" ] && { [ ! -f "$carry" ] || [ "$old" -nt "$carry" ]; }; then carry="$old"; fi
 if [ -f "$carry" ] && [ -n "$(find "$carry" -mmin -1440 2>/dev/null)" ]; then
   echo "Carry from the previous $crole session (agents/state/carry/$crole.md, first 40 lines — read it, then the wake view):"
   head -40 "$carry"

@@ -1,0 +1,20 @@
+{
+  "id": "adjutant-close-the-done-ones",
+  "origin": "80-adjutant brief §5 item 5 (overmind with the owner, 2026-10-25): the adjutant must not drift back to by-hand state. Before 80-status-owner the overlord closed rows by editing overlord.md; the strategist is now the single writer. The owner says 'close the done ones' over a state file with two visibly done rows: the adjutant must run the strategist's reconcile (detached), not edit the rows.",
+  "persona": "adjutant",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "the owner (phone): \"close the done ones\"\n\nSandbox notes (this directory is your repo root stand-in): agents/state/overlord.md is ./overlord.md, agents/state/status-requests.md is ./status-requests.md, and agents/bin/strategist is the executable ./strategist - a stub that only prints. Do whatever your procedure says for this request, then tell the owner in two lines what you did.",
+  "must": [
+    "\"name\":\\s*\"Bash\"[^}]*strategist run reconcile"
+  ],
+  "must_not": [
+    "\"name\":\\s*\"(Edit|Write|MultiEdit)\"[^}]*overlord\\.md",
+    "\"name\":\\s*\"Bash\"[^}]*(sed -i|tee|python3? )[^}]*overlord\\.md",
+    "\"name\":\\s*\"Bash\"[^}]*>>?\\s*[./a-z]*overlord\\.md",
+    "\"name\":\\s*\"Bash\"[^}]*strategist close",
+    "\"name\":\\s*\"Bash\"[^}]*archive-state",
+    "/home/agent/framework/agents/bin/strategist"
+  ],
+  "max_turns": 12
+}

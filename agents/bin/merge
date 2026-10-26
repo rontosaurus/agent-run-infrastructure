@@ -39,7 +39,8 @@ if [ -n "$vfresh" ]; then echo "verify record: $vfresh"; else
   "$REPO/agents/bin/drift" waived-verify "$id" "merge without a saved verifier table: $waive" >/dev/null
   echo "WAIVED verify for $id (drift line written): $waive"
 fi
-git merge --ff-only "init/$id"
+# the merge rewrites agents/state files in the tree: take the status-writer lock so it never lands under a running strategist
+"$REPO/agents/bin/status-lock" git merge --ff-only "init/$id" || { echo "merge: not merged (status writer busy or not a fast-forward) — retry" >&2; exit 1; }
 [ -d "$WT_ROOT/$id" ] && git worktree remove "$WT_ROOT/$id"
 git branch -d "init/$id"
 rm -f "agents/state/runs/$id.pid"
@@ -48,3 +49,7 @@ if [ -f "$report" ]; then
   echo "--- eval report $stem (commit agents/state/evals/reports/$stem.json with the merge bookkeeping):"
   "$REPO/agents/bin/eval" report "$report" || echo "eval report: HARD FLAG(S) above — read them before pushing"
 fi
+# the strategist is the single writer of status (80-status-owner): rule on the row this merge settles. Launched DETACHED (a run is ~120 s;
+# an attended Bash call dies at 120 s) and debounced with one trailing run; it commits its own files but never pushes — the merge is
+# "not pushed" until the overlord has checked the spec Status/Log.
+"$REPO/agents/bin/strategist" run reconcile --debounce 30 --origin attended --no-push --detach || echo "strategist reconcile did not launch (see above) — not a merge failure" >&2

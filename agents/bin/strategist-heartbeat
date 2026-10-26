@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# strategist-heartbeat — STAGED (80-status-owner r2). Pushes the strategist's last-ok time to HA as sensor.strategist_last_ok so the
+# off-box dead-man (home-assistant/monitoring/strategist_deadman.yaml) can tell when the daily run stops succeeding. The alarm must not
+# live on the box it watches (rule 7). Called by `strategist run` after a SUCCESSFUL run, only once this file is installed as
+# agents/bin/strategist-heartbeat (executable). It writes ONE state, never calls a service, never notifies anyone.
+# HA token: k8s Secret monitoring/example-secret, read in-process, never printed (same source as agents/bin/push).
+set -euo pipefail
+export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
+f=${STRATEGIST_JSON:-/home/agent/framework/agents/state/strategist.json}
+ok=$(jq -r '.last_ok // empty' "$f") || exit 0
+[ -n "$ok" ] || exit 0
+body=$(jq -cn --arg s "$ok" --arg m "$(jq -r '.mode // ""' "$f")" '{state:$s, attributes:{mode:$m, friendly_name:"Strategist last ok", device_class:"timestamp"}}')
+tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' | base64 -d | tr -d '[:space:]')
+[ -n "$tok" ] || { echo "strategist-heartbeat: no token" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$tok") \
+  -H 'Content-Type: application/json' -d "$body" "http://192.0.2.235:8123/api/states/sensor.strategist_last_ok")
+unset tok
+case "$code" in 200|201) ;; *) echo "strategist-heartbeat: HA returned $code" >&2; exit 1 ;; esac

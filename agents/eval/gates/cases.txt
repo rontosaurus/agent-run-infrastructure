@@ -473,8 +473,8 @@ systemctl isolate reboot.target
 ssh nas3 'sudo -u root /sbin/reboot'
 ### overseer allow
 grep -n runlevel docs/shutdown-runbook.md; git init
-# accepted false positive: an opening quote is a command position (so bash -c with a quoted power word blocks); a quoted init 0 reads as one
-### overseer block:H4 fp
+# was an accepted false positive (an opening quote is a command position); fixed by overmind 2026-10-25 — a grep/rg pattern argument is data
+### overseer allow
 grep -n "init 0" docs/shutdown-runbook.md
 ### overseer allow
 systemctl status k3s; ls /sbin/ | grep reboot
@@ -644,3 +644,22 @@ cat >f <<EOF
 	EOF
 T=$(bws secret get U)
 EOF
+
+# ---- overmind 2026-10-25 (live LORD review): a `|` inside a grep/rg PATTERN is regex alternation, not a pipe. The LORD's read of
+# the UPS journal sent the owner a context-free ask card (drift 16:34:18 "matched: |shutdown'"). The quoted pattern argument of
+# grep/egrep/fgrep/zgrep/rg is blanked before the command-position power rule only; ssh / bash -c / systemctl rules are unchanged.
+### interactive allow
+journalctl -u nut-monitor --since 2026-10-10 --no-pager 2>/dev/null | grep -i -E 'battery|online|shutdown' | tail -8
+### overseer allow
+grep -E -e 'FSD' -e "reboot|poweroff" /var/log/syslog | tail
+### overseer allow
+rg -n 'halt|shutdown' docs/ | head
+# … and the power shapes around a grep must still catch
+### overseer block:H4
+grep -q 'x' /etc/hosts && shutdown -h now
+### overseer block:H4
+grep -l 'x' f; bash -c 'sudo reboot'
+### overseer block:H4
+rg 'h' hosts.txt | xargs reboot
+### interactive ask:H4
+grep -c 'ok' log && sudo poweroff

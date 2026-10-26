@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# status-lock [-w SECS] <cmd…> — run <cmd> holding the one status-writer lock (agents/state/.status.lock, 80-status-owner r2).
+# `strategist run` holds the same lock for its whole run, so a merge or an attended write to overlord.md waits for it (default 90 s —
+# under an attended Bash call's 120 s) instead of racing it. Exit 99: the lock stayed busy; nothing was run.
+set -uo pipefail
+w=90; [ "${1:-}" = -w ] && { w=${2:?-w needs seconds}; shift 2; }
+[ $# -gt 0 ] || { echo "usage: status-lock [-w SECS] <cmd…>" >&2; exit 2; }
+lock=${STATUS_LOCK_FILE:-/home/agent/framework/agents/state/.status.lock}
+exec flock -w "$w" -E 99 "$lock" "$@"

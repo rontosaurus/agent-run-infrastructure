@@ -1,4 +1,4 @@
-# Rotation — carry, successor, ✓, archive (every LORD, MIND and JOB session; ROUTING §9, the owner 2026-10-17)
+# Rotation — carry, successor, ✓, archive (every ADJ, MIND and JOB session; ROUTING §9, the owner 2026-10-17)
 
 Run this at the H6 notice (150K context, or a resume after ≥55 min idle), at a close-out where work continues, when
 this session is on Fable, or when the owner says "rotate". Why: a successor starts from a 2–5 KB carry plus a ≤6 KB wake
@@ -6,7 +6,7 @@ view instead of re-writing 150K+ of context after an idle gap — the largest si
 Needs the `claude-code-remote` tools (`create_session`, `set_session_title`, `archive_session`). Without them
 (headless, `cs`), write the carry and stop at step 3 — say so in one line.
 
-`<role>` is the prompt name: `overlord` (LORD), `overmind` (MIND), `job` (JOB). `<carry>` is `agents/state/carry/<role>.md`;
+`<role>` is the prompt name: `adjutant` (ADJ; `overlord` before 2026-10-25), `overmind` (MIND), `job` (JOB). `<carry>` is `agents/state/carry/<role>.md`;
 a JOB uses `agents/state/carry/job-<first 8 of its session id>.md` because several run at once.
 
 1. **Write the carry** (`<carry>`, replacing the previous one; 2–5 KB). Line 1: `<role> · <date> · <why rotating> ·
@@ -45,4 +45,4 @@ not reread the predecessor's transcript. Delete nothing from the carry; the next
 ## Close without continuing
 
 A close-out where nothing continues writes no carry: `agents/bin/rotate record --kind done --role <ROLE> --old <id>
---carry - --title "✓ <ROLE> - <what>"`, then retitle `✓` and (LORD/MIND) delete `star-<ROLE>` as `session-title.md` says.
+--carry - --title "✓ <ROLE> - <what>"`, then retitle `✓` and (ADJ/MIND) delete `star-<ROLE>` as `session-title.md` says.

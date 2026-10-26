@@ -10,6 +10,9 @@
 #   --channel  Android notification channel (asks | alerts | info); default none (HA's own default).
 #   --dry-run  print the JSON body that would be POSTed and exit; no token read, no network.
 # (url + --channel added 2026-10-02, initiative 50-notify-tap-targets.)
+# Daily budget (80-status-owner r2, 2026-10-25): at most PUSH_BUDGET (default 5, ROUTING §7) sent per America/Chicago day, counted in
+# agents/state/runs/push-count-<date>. `--channel alerts` is exempt. Over budget the push is NOT sent: it is appended to
+# runs/push-deferred.md (the next morning brief folds it into Moved), a `push-deferred` row goes to costs.tsv, exit 0.
 set -euo pipefail
 export LC_ALL=C   # the URL regex below is the security check: ASCII ranges only
 # headless callers (recipes-daily.timer) have no KUBECONFIG, so kubectl fell back to root's k3s.yaml and the
@@ -52,6 +55,21 @@ if chan: d["channel"] = chan
 if d: b["data"] = d
 print(json.dumps(b))' "${pos[0]}" "${pos[1]}" "$chan" "$url")
 if [ "$dry" = 1 ]; then echo "$body"; exit 0; fi
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+sdir=${PUSH_STATE_DIR:-$ROOT/agents/state/runs}; mkdir -p "$sdir"
+budget=${PUSH_BUDGET:-5}; day=$(TZ=America/Chicago date +%F)
+cnt="$sdir/push-count-$day"
+exec 8>>"$cnt"; flock 8   # serialise the count/send/increment so two pushes cannot both take the last slot
+n=$(cat "$cnt" 2>/dev/null); n=${n:-0}
+if [ "$chan" != alerts ] && [ "$n" -ge "$budget" ]; then
+  printf -- '- %s · %s — %s\n' "$(TZ=America/Chicago date '+%F %H:%M')" "${pos[0]}" "${pos[1]}" >> "$sdir/push-deferred.md"
+  costs=${PUSH_COSTS_FILE:-$ROOT/agents/state/costs.tsv}
+  if [ -f "$costs" ]; then
+    printf '%s\tpush\t-\t0\t0\t0\tpush-deferred\tbudget %s/%s\n' "$(date -Is)" "$n" "$budget" >> "$costs"
+  fi
+  echo "push: over the daily budget ($n/$budget sent today) — deferred to the next brief, not sent"
+  exit 0
+fi
 HA=http://192.0.2.235:8123
 tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' | base64 -d | tr -d '[:space:]')
 [ -n "$tok" ] || { echo "push: no token in monitoring/example-secret" >&2; exit 1; }
@@ -60,4 +78,5 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
   -d "$body" "$HA/api/services/notify/mobile_app_owner_phone")
 unset tok
 [ "$code" = 200 ] || { echo "push: HA returned $code" >&2; exit 1; }
+[ "$chan" = alerts ] || echo $((n + 1)) > "$cnt"
 echo "push: sent to owner_phone"

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# commit-push [-C REPO] [-w SECS] -m "<message>" <path>… — the one way an attended session commits and pushes (80-adjutant addendum,
+# 2026-10-25: a LORD session and the MIND committed in the shared clone within seconds; `git pull --rebase` dropped one commit locally
+# after the dual-remote push had landed it on Forgejo only).
+#   1. takes the status lock (agents/bin/status-lock; -w SECS, default 60) so two sessions never interleave
+#   2. commits EXACTLY the named paths (`git commit -- <paths>`; never -A, never `.`, never a directory the caller did not name)
+#   3. fetches origin, rebases the branch onto origin/<branch>, checks the commit survived by subject
+#   4. pushes `origin <branch>` (origin pushes to nas2 AND Forgejo)
+#   5. verifies origin == forgejo == local, by ls-remote on both; says so if not.  NEVER forces anything.
+# Exit: 0 verified on both remotes · 1 commit/rebase/push failed (state left as it was, named) · 2 usage · 3 pushed but remotes disagree
+#       · 99 the lock stayed busy (nothing ran).
+# Test seams: STATUS_LOCK_FILE (status-lock), CP_REMOTES (default "origin forgejo").
+set -uo pipefail
+repo=/home/agent/framework; w=60; msg=""
+while [ $# -gt 0 ]; do case "$1" in
+  -C) repo=${2:?-C needs a path}; shift 2;; -w) w=${2:?-w needs seconds}; shift 2;; -m) msg=${2:?-m needs a message}; shift 2;;
+  --) shift; break;; -*) echo "commit-push: unknown option $1" >&2; exit 2;; *) break;; esac; done
+[ -n "$msg" ] && [ $# -gt 0 ] || { echo 'usage: commit-push [-C REPO] [-w SECS] -m "<message>" <path>…' >&2; exit 2; }
+for p in "$@"; do case "$p" in .|./|/|-A|--all|*'*'*|'') echo "commit-push: refused path '$p' — name explicit files or directories" >&2; exit 2;; esac; done
+here=$(dirname "$(readlink -f "$0")")
+if [ -z "${CP_INSIDE:-}" ]; then   # re-enter once under the lock
+  CP_INSIDE=1 exec "$here/status-lock" -w "$w" "$here/commit-push" -C "$repo" -w "$w" -m "$msg" -- "$@"
+fi
+export GIT_LITERAL_PATHSPECS=1   # `:/`, `:(top)`, globs and `?` in a named path are literal file names, never pathspec magic
+g() { git -C "$repo" "$@"; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+stash0=$(g stash list | wc -l)
+read -r -a remotes <<<"${CP_REMOTES:-origin forgejo}"
+br=$(g branch --show-current); [ -n "$br" ] || { echo "commit-push: detached HEAD — refusing" >&2; exit 1; }
+subject=${msg%%$'\n'*}
+g add -- "$@" || { echo "commit-push: git add failed" >&2; exit 1; }
+if g diff --cached --quiet -- "$@"; then echo "commit-push: nothing to commit in the named paths — checking the push only"; made=0
+else
+  g commit -q -m "$msg" -- "$@" || { echo "commit-push: commit refused (pre-commit?) — nothing pushed; the paths stay as they were, staged" >&2; exit 1; }
+  made=1; echo "commit-push: committed $(g rev-parse --short HEAD) on $br: $subject"
+fi
+if ! g fetch -q "${remotes[0]}" 2>/dev/null; then echo "commit-push: fetch from ${remotes[0]} failed — committed locally, NOT pushed" >&2; exit 1; fi
+if g rev-parse -q --verify "refs/remotes/${remotes[0]}/$br" >/dev/null; then
+  if ! g -c rebase.autoStash=true rebase -q "${remotes[0]}/$br" 2>"$tmp/rebase"; then
+    echo "commit-push: rebase onto ${remotes[0]}/$br failed — aborting it, nothing pushed: $(tr '\n' ' ' <"$tmp/rebase" | cut -c1-200)" >&2
+    g rebase --abort 2>/dev/null; exit 1
+  fi
+  rm -f "$tmp/rebase"
+fi
+# capture first: under pipefail, `git log | grep -q` fails when grep exits early and git log takes SIGPIPE (a false LOST, 10-25 19:1x)
+recent=$(g log -n 50 --format=%s)
+if [ $made = 1 ] && ! grep -qxF -- "$subject" <<<"$recent"; then
+  echo "commit-push: LOST COMMIT — '$subject' is not in the last 50 commits after the rebase; reflog has it (git reflog). Nothing pushed." >&2; exit 1
+fi
+if [ "$(g stash list | wc -l)" -gt "$stash0" ]; then echo "commit-push: WARNING — the rebase's auto-stash left an entry in the shared stash stack (git stash list); another session's edits may need re-applying" >&2; fi
+ahead=$(g log --format='%h %s' "${remotes[0]}/$br..HEAD" 2>/dev/null)
+n_ahead=$(printf '%s\n' "$ahead" | grep -c .)
+if [ "$n_ahead" -gt "$made" ]; then echo "commit-push: also pushing $((n_ahead - made)) commit(s) that were already local (another session's?):"; printf '%s\n' "$ahead" | sed 's/^/  /'; fi
+if ! g push -q "${remotes[0]}" "$br" 2>"$tmp/push"; then
+  echo "commit-push: push failed: $(tr '\n' ' ' <"$tmp/push" | cut -c1-200) — committed locally; check the remotes below" >&2; bad=1
+else bad=0; fi
+head=$(g rev-parse HEAD); mism=()
+for r in "${remotes[@]}"; do
+  tip=$(g ls-remote "$r" "refs/heads/$br" 2>/dev/null | cut -f1)
+  if [ "$tip" = "$head" ]; then echo "commit-push: $r/$br == local ($(echo "$head" | cut -c1-8))"; else mism+=("$r=${tip:-unreachable}"); fi
+done
+if [ ${#mism[@]} -gt 0 ]; then
+  echo "commit-push: REMOTES DISAGREE — local ${head:0:8}; ${mism[*]}. Nothing forced. Say so to the owner; do not re-run with force." >&2
+  [ $bad = 1 ] && exit 1; exit 3
+fi
+exit $bad

@@ -41,7 +41,8 @@ ask() { # $1 gate, $2 reason — attended sessions: a permission prompt; the own
   exit 0
 }
 t=""   # the text m/mb match — set per section: $body (heredoc data stripped) or the full $cmd
-m()  { hit="$(printf '%s' "$t" | grep -Eo -- "$1" | head -1 | head -c 80)"; [ -n "$hit" ]; }
+# m keeps $hit on a miss: the next m in a chain must not blank the match that set yh/u (drift lines read "matched: ?" 89/102, overmind 2026-10-25)
+m()  { local h; h="$(printf '%s' "$t" | grep -Eo -- "$1" | head -1 | head -c 80)"; [ -n "$h" ] && hit="$h"; [ -n "$h" ]; }
 mb() { printf '%s' "$t" | grep -Eq -- "$1"; }                                                    # a second condition, no capture
 
 q="'"
@@ -150,9 +151,11 @@ if m '\b(curl|wget|http|xh)\b[^;&|]*(/api/[A-Za-z0-9-]{20,}/|/clip/v2/)' && mb '
 m "$cpos"'(mdadm|parted|mkfs(\.[a-z0-9]+)?|wipefs|sgdisk|fdisk|lvremove|vgremove|pvremove|lvcreate|vgcreate|pvcreate|cryptsetup|zpool|btrfs)'"$wend" && yh="a storage-layout tool"
 m '\bssh\b[^;&|]*nas3[^;&|]*(/boot/config/(shares|disk|pools)|\bmover\b|\bnewperms\b|\bparity\b|\bmdcmd\b)' && yh="an Unraid array / share / mover change on nas3"
 m "$cpos"'(synoshare|synostgpool|synodisk|synoservice)'"$wend" && yh="a Synology storage / share tool"
-# e) host power / k3s stop
-{ m "$cpos"'(reboot|shutdown|poweroff|halt)'"$wend" \
-  || m "$cpos"'(init|telinit) +[016sS]'"$wend" \
+# e) host power / k3s stop. The command-position checks read $tg: $t with each quoted grep/rg PATTERN argument blanked to QX —
+# a `|` inside 'battery|shutdown' is regex alternation, not a pipe (overmind 2026-10-25: the LORD's UPS-journal read sent the owner
+# a context-free ask card). Only literal patterns ($, ` excluded in "…"); the ssh / bash -c / systemctl checks still read $t.
+tg="$(printf '%s' "$t" | sed -E ":a; s/(\b((e|f|z)?grep|rg)( +(-[^ '\"]+|QX))*) +('[^']*'|\"[^\"\$\`]*\")/\1 QX/; ta")"
+{ { t0="$t"; t="$tg"; m "$cpos"'(reboot|shutdown|poweroff|halt)'"$wend" || m "$cpos"'(init|telinit) +[016sS]'"$wend"; r=$?; t="$t0"; [ $r = 0 ]; } \
   || m '\bssh\b[^;&|]*[[:space:]"'"$q"']'"$bp"'(sudo('"$sopt"')* +)?'"$bp"'(reboot|shutdown|poweroff|halt)'"$wend" \
   || m '\b(bash|sh|zsh|dash|ksh)( +-[a-zA-Z]+)* +-[a-zA-Z]*c +'"$bp"'(sudo('"$sopt"')* +)?'"$bp"'(reboot|shutdown|poweroff|halt)'"$wend" \
   || m 'systemctl('"$sopt"')* +((stop|disable|restart|mask|kill) +k3s|reboot|soft-reboot|poweroff|halt|kexec|rescue|emergency|(isolate|start) +(reboot|poweroff|halt|kexec|rescue|emergency)(\.target)?)\b' \

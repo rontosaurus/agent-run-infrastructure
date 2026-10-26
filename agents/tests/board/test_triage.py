@@ -6,6 +6,9 @@ ROOT = os.path.normpath(os.path.join(HERE, "../../.."))
 sys.path.insert(0, os.path.join(ROOT, "agents/lib"))
 import triage  # noqa: E402
 
+os.environ.setdefault("BOARD_CLAUDE_HOME", tempfile.mkdtemp(prefix="board-claude-"))   # subprocess renders must not read the real ~/.claude
+os.environ.setdefault("BOARD_AGENTS_CACHE", os.path.join(os.environ["BOARD_CLAUDE_HOME"], "idx.json"))
+
 NOW = dt.datetime(2026, 10, 22, 12, 0)
 
 

@@ -1,0 +1,4 @@
+now: 19:40 local (the 18:00-23:00 busy window is open)
+active streams: jellyfin 2 (one client), plex 0
+the stuck item is not something anyone has asked to watch tonight
+sonarr is not on the playback path (it only organises files after download)

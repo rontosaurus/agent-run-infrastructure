@@ -10,8 +10,9 @@ contract with agents/bin/board). Stdlib only.
 
   (a) Recently closed — table rows whose `closed` cell, and bullets whose first-line date, are older than --days
       (default 14)                                                       -> archive/closed-<YYYY-MM>.md
-  (b) Ask the owner — rows whose answer cell is non-empty AND not a placeholder ("—", "*(pending…)*") AND carries no
-      still-open word (pending|still … open|open|owed|waiting|awaits|apply pending)   -> archive/asks-<YYYY-MM>.md
+  (b) Ask the owner — rows whose answer cell is the owner's quoted words, carries a closing verb (done|declined|dropped|applied|
+      closed|cancelled) and no still-open word (pending|open|owed|waiting|awaits|waits|next|still|leftover|confirm)
+                                                                         -> archive/asks-<YYYY-MM>.md
   (e) Open initiatives — rows whose status cell begins MERGED/DONE/LIVE/CLOSED, has no open word, and whose newest
       date in the row is older than --days                               -> archive/initiatives-<YYYY-MM>.md
   (c) Watching — bullets (with their continuation lines) whose first line has a date older than --days; a bullet
@@ -28,8 +29,17 @@ import datetime as dt, os, re, sys
 from pathlib import Path
 
 DATE = re.compile(r"(?<![\d:.-])(?:(20\d\d)-)?(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d:-])")
-OPEN_WORDS = re.compile(r"pending|still [^.|]{0,20}\bopen\b|\bopen\b|\bowed?\b|waiting|awaits?|waits? ", re.I)
+# 80-status-owner r2 (10-25): widened — any of these ANYWHERE in a cell means work is still owed (live: #51 "**the owner next:** go for the
+# nas1 purge" was archived by the old, narrower list). `drift` imports this same list.
+OPEN_WORDS = re.compile(r"pending|still [^.|]{0,20}\bopen\b|\bopen\b|\bowed?\b|waiting|awaits?|\bwaits?\b|\bnext\b|\bstill\b|leftovers?|confirm", re.I)
 PLACEHOLDER = re.compile(r"^[\s—–\-*_]*$|^\*?\(pending", re.I)
+QUOTED = re.compile(r'"[^"]{2,}"|“[^”]{2,}”')
+CLOSING = re.compile(r"\b(done|declined|dropped|applied|yes-applied|cancelled|closed)\b", re.I)
+
+
+def ask_settled(ans):
+    """An *Ask the owner* answer closes the ask only when it is the owner's quoted words, carries a closing verb and no open word."""
+    return bool(ans) and not PLACEHOLDER.match(ans) and not OPEN_WORDS.search(ans) and bool(QUOTED.search(ans)) and bool(CLOSING.search(ans))
 
 
 def to_date(m, now):
@@ -111,7 +121,7 @@ def plan_state(text, now, days):
             c = cells(l)
             if len(c) != 6 or c[0] == "#" or not c[0].isdigit(): continue
             ans = c[5]
-            if PLACEHOLDER.match(ans) or OPEN_WORDS.search(ans): continue
+            if not ask_settled(ans): continue
             d = to_date(DATE.search(c[1]), now) if DATE.search(c[1]) else None
             d = d or now
             idxs = [i]

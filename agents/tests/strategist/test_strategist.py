@@ -86,8 +86,11 @@ class Lint(unittest.TestCase):
     def test_row_without_who_or_goal_fails(self):
         def m(st):
             p = os.path.join(st, "priorities.md")
-            t = open(p).read().replace("(framework)", "", 1).replace("G1 no pod", "no goal here, no pod", 1)
-            open(p, "w").write(t)
+            import re
+            ls = open(p).read().split("\n")
+            i = next(n for n, l in enumerate(ls) if l.startswith("|") and l.count("|") > 6 and not l.startswith("| #") and "---" not in l)
+            ls[i] = re.sub(r"G[1-9]", "gx", ls[i]).replace("(framework)", "").replace("(the owner)", "").rstrip()  # the seed is live state: strip the goal and the who from row 1
+            open(p, "w").write("\n".join(ls))
         rc, out = self.lint_with(m)
         self.assertEqual(rc, 1)
         self.assertIn("names no goal", out)

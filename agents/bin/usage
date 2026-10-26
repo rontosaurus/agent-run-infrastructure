@@ -102,38 +102,47 @@ def classify(path):
         role = role + "/subagent"
     return project, agent, role, initiative, persona
 
+def parse_line(line):
+    """One transcript line -> (mid, (timestamp, session, model, cli version, usage dict)) for an assistant message
+    that carries usage, else None. Shared with agents/lib/agents_view.py (the board's Agents view) so the two never fork."""
+    if '"assistant"' not in line or '"usage"' not in line:
+        return None
+    try: e = json.loads(line)
+    except Exception: return None
+    if not isinstance(e, dict) or e.get("type") != "assistant": return None
+    msg = e.get("message") or {}
+    u = msg.get("usage"); mid = msg.get("id") or e.get("requestId") or e.get("uuid")
+    model = msg.get("model")
+    if not u or not model or model == "<synthetic>": return None
+    return mid, (e.get("timestamp", ""), e.get("sessionId", ""), model, e.get("version", ""), u)
+
+def counters(u):
+    """usage dict -> the ledger counters for ONE message (cache writes split 5m/1h; legacy single field = 5m)."""
+    cc = u.get("cache_creation") or {}
+    w5 = cc.get("ephemeral_5m_input_tokens"); w1 = cc.get("ephemeral_1h_input_tokens")
+    if w5 is None and w1 is None:
+        w5, w1 = u.get("cache_creation_input_tokens", 0) or 0, 0
+    return {"input": u.get("input_tokens", 0) or 0, "cache_write_5m": w5 or 0, "cache_write_1h": w1 or 0,
+            "cache_read": u.get("cache_read_input_tokens", 0) or 0, "output": u.get("output_tokens", 0) or 0,
+            "thinking": ((u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0),
+            "web_search": ((u.get("server_tool_use") or {}).get("web_search_requests", 0) or 0)}
+
 def scan_file(path):
     """-> {(day, session, model): counters}, cli. One count per API message id (content blocks repeat usage)."""
     seen = {}
     with open(path, errors="replace") as fh:
         for line in fh:
-            if '"assistant"' not in line or '"usage"' not in line:
-                continue
-            try: e = json.loads(line)
-            except Exception: continue
-            if e.get("type") != "assistant": continue
-            msg = e.get("message") or {}
-            u = msg.get("usage"); mid = msg.get("id") or e.get("requestId") or e.get("uuid")
-            model = msg.get("model")
-            if not u or not model or model == "<synthetic>": continue
-            seen[mid] = (e.get("timestamp", "")[:10], e.get("sessionId", ""), model, e.get("version", ""), u)
+            r = parse_line(line)
+            if r:
+                mid, (ts, sid, model, ver, u) = r
+                seen[mid] = (ts[:10], sid, model, ver, u)
     agg = collections.defaultdict(lambda: collections.Counter())
     cli = {}
     for day, sid, model, ver, u in seen.values():
         k = (day, sid, model)
-        cc = u.get("cache_creation") or {}
-        w5 = cc.get("ephemeral_5m_input_tokens"); w1 = cc.get("ephemeral_1h_input_tokens")
-        if w5 is None and w1 is None:
-            w5, w1 = u.get("cache_creation_input_tokens", 0) or 0, 0
         c = agg[k]
         c["messages"] += 1
-        c["input"] += u.get("input_tokens", 0) or 0
-        c["cache_write_5m"] += w5 or 0
-        c["cache_write_1h"] += w1 or 0
-        c["cache_read"] += u.get("cache_read_input_tokens", 0) or 0
-        c["output"] += u.get("output_tokens", 0) or 0
-        c["thinking"] += ((u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0)
-        c["web_search"] += ((u.get("server_tool_use") or {}).get("web_search_requests", 0) or 0)
+        c.update(counters(u))
         if ver: cli[k] = ver
     return agg, cli
 

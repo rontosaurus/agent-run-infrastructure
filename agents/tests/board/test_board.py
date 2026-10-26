@@ -2,6 +2,9 @@
 import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_EMPTY_CLAUDE = tempfile.mkdtemp(prefix="board-claude-")          # no test may read the real ~/.claude (Agents view)
+os.environ["BOARD_CLAUDE_HOME"] = _EMPTY_CLAUDE
+os.environ["BOARD_AGENTS_CACHE"] = os.path.join(_EMPTY_CLAUDE, "idx.json")
 BOARD = os.path.normpath(os.path.join(HERE, "../../bin/board"))
 FIXTURE = os.path.join(HERE, "overlord.fixture.md")
 ACT_FIXTURE = os.path.join(HERE, "activity.fixture.tsv")
@@ -385,6 +388,61 @@ NXT = "updated 2026-10-01 08:00 CT\n- now · fix the thing\n- on deck · then th
 WKL = "# Weekly hour — 2026-09-27\n**Last week**\n- a thing\n## Still want this?\n1. close x\n## Decided\n"
 
 
+class Review(Base):
+    """board.json `review` and `alarms` (80-adjutant-mod): counts and dates for the overmind board and the deny warning."""
+    def put(self, rel, data, mode="w"):
+        f = os.path.join(self.st, rel)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        open(f, mode).write(data)
+        return f
+
+    def test_absent_files_give_empty_not_a_crash(self):
+        r, _, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(m["review"]), ["debriefs_since", "drift_since", "gates", "golden", "last_marker"])
+        self.assertIsNone(m["review"]["last_marker"])
+        self.assertIsNone(m["review"]["gates"])
+        self.assertIsNone(m["review"]["golden"])
+        self.assertEqual(m["alarms"], {"recent_denies": 0})
+
+    def test_review_counts_since_last_marker_and_recent_denies(self):
+        self.put("notes-to-overmind.md", "<!-- overmind review 2026-09-20 (old) -->\n<!-- overmind review 2026-09-28 (new) -->\n")
+        self.put("drift.log",
+                 "2026-09-25T10:00:00-05:00 | hook-block:H4 | x | interactive: before the marker\n"
+                 "2026-09-29T10:00:00-05:00 | hook-block:H4 | x | overseer: a\n"
+                 "2026-09-29T10:01:00-05:00 | hook-ask:H4 | x | interactive/worker: b\n"
+                 "2026-09-29T10:02:00-05:00 | classifier-deny | x | y\n"
+                 "2026-09-29T10:03:00-05:00 | waived-F | x | y\n"
+                 "2026-09-29T10:04:00-05:00 | gate-waived | x | y\n"
+                 "2026-10-01T08:50:00-05:00 | hook-block:H1 | x | interactive: ten minutes ago\n"
+                 "2026-10-01T08:30:00-05:00 | hook-block:H1 | x | interactive: thirty minutes ago\n"
+                 "2026-10-01T08:55:00-05:00 | hook-block:H1 | x | overseer: not the adjutant\n"
+                 "not a drift line\n")
+        self.put("drift.log.bad", "")
+        with open(os.path.join(self.st, "drift.log"), "ab") as fh:
+            fh.write(b"2026-10-01T08:56:00-05:00 | note | - | bad byte \xff\xfe here\n")
+        self.put("debriefs/a.md", "x")
+        self.put("evals/gates.last", "230/230 gate cases match\n")
+        self.put("evals/golden/20261001-0800.json", json.dumps({"ran": "2026-10-01T08:00:00-05:00", "results": [{"caught": True}, {"caught": True}, {"caught": False}]}))
+        self.put("evals/golden/20260930-0800.json", json.dumps({"ran": "2026-09-30T08:00:00-05:00", "results": [{"caught": False}]}))
+        r, _, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rv = m["review"]
+        self.assertEqual(rv["last_marker"], "2026-09-28")
+        self.assertEqual(rv["drift_since"], {"hook-ask": 1, "hook-block": 4, "classifier-deny": 1, "waived": 2})
+        self.assertEqual(rv["debriefs_since"], 1)
+        self.assertEqual(rv["gates"], "230/230 gate cases match")
+        self.assertEqual(rv["golden"], {"caught": 2, "total": 3, "ts": "2026-10-01T08:00:00-05:00"})
+        self.assertEqual(m["alarms"]["recent_denies"], 1)    # only the interactive one inside 15 min
+
+    def test_malformed_golden_and_secretish_gates_line(self):
+        self.put("evals/golden/20261001-0800.json", "{not json")
+        self.put("evals/gates.last", "sk-ant-api03-" + "A1b2C3d4" * 6 + "\n")
+        r, _, m = self.run_board()
+        self.assertIsNone(m["review"]["golden"])
+        self.assertNotIn("sk-ant", json.dumps(m))
+
+
 class Strategist(Base):
     def put(self, name, text, sub=""):
         d = os.path.join(self.st, sub) if sub else self.st
@@ -476,6 +534,93 @@ class Strategist(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("no priorities.md yet", page)
         self.assertEqual(m["strategist"]["priorities"], [])
+
+
+class Band(Base):
+    """/band (80-board-band): the static floating-window page and the serve.py allow-list. No JS runtime on node1,
+    so the page is checked structurally (CSP hash, no HTML sinks, guarded reads); serve.py is run for real."""
+
+    def _serve_ns(self):
+        yml = open(os.path.join(HERE, "../../../k8s/board/board.yaml")).read()
+        m = re.search(r"  serve\.py: \|\n((?:    .*\n|\n)+)", yml)
+        src = "\n".join(l[4:] for l in m.group(1).splitlines())
+        return src
+
+    def test_band_written_static_and_pinned(self):
+        r, page, _ = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        band = open(os.path.join(self.out, "band.html")).read()
+        self.assertEqual(band, board.render_band())
+        h = __import__("base64").b64encode(__import__("hashlib").sha256(board.BAND_JS.encode()).digest()).decode()
+        self.assertIn("script-src 'sha256-%s'" % h, band)
+        self.assertIn("default-src 'none'", band)
+        self.assertNotRegex(band, r"(?i)(src|href)=[\"']?https?://")  # no external assets, no CDN
+        self.assertNotRegex(board.BAND_JS, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function")
+        self.assertIn("textContent", board.BAND_JS)
+        self.assertIn("prefers-color-scheme:dark", band)
+        self.assertFalse(board.secretish(board.load_h3(os.path.join(HERE, "../../..")), board.pg_no_csp(band)))
+
+    def test_band_says_adjutant_and_framework_block(self):
+        band = board.render_band()
+        self.assertIn("<title>adjutant band</title>", band)
+        self.assertIn("ADJUTANT", band)
+        self.assertNotIn("OVERLORD", band)
+        r, _, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("framework", m)
+        self.assertEqual(set(m["framework"]), {"strategist", "coordinator"})   # missing strategist.json / asks/ = None, never a crash
+        st = os.path.join(self.repo, "agents/state")
+        os.makedirs(os.path.join(st, "asks"), exist_ok=True)
+        json.dump({"last_run": "2026-10-01T08:58:00-05:00", "last_ok": "2026-10-01T08:58:00-05:00", "last_rc": 3, "mode": "re<b>concile"}, open(os.path.join(st, "strategist.json"), "w"))
+        open(os.path.join(st, "asks/2026-10-01-1-x.md"), "w").write("# q\n")
+        open(os.path.join(st, "asks/2026-10-01-2-y.md"), "w").write("# q\n\n## View 2026-10-01T09:00\n- fact\n")
+        _, _, m = self.run_board()
+        self.assertEqual(m["framework"]["strategist"], {"last_run": "2026-10-01T08:58:00-05:00", "last_ok": "2026-10-01T08:58:00-05:00", "rc": 3, "mode": "rebconcile"})   # markup characters stripped, never rendered
+        self.assertEqual((m["framework"]["coordinator"]["pending"], m["framework"]["coordinator"]["asks"]), (1, 2))
+        os.symlink("/etc/hostname", os.path.join(st, "asks/2026-10-01-3-link.md"))   # security review: never followed, never counted
+        os.mkfifo(os.path.join(st, "asks/2026-10-01-4-fifo.md"))                      # never opened blocking (the render must not hang)
+        json.dump({"last_run": "not a time <script>", "last_rc": 0}, open(os.path.join(st, "strategist.json"), "w"))
+        _, _, m = self.run_board()
+        self.assertEqual((m["framework"]["coordinator"]["pending"], m["framework"]["coordinator"]["asks"]), (1, 2))
+        self.assertEqual(m["framework"]["strategist"]["last_run"], "")                 # only an ISO timestamp is published
+
+    def test_band_survives_missing_or_malformed_keys(self):
+        js = board.BAND_JS
+        # distil() guards every nested read with a type check or default; a throw lands in .catch (banner, not blank)
+        for guard in ("d=d&&typeof d==='object'?d:{}", "arr(s.priorities)", "Number(d.rendered_epoch)||0", "Array.isArray(v)?v:[]"):
+            self.assertIn(guard, js)
+        self.assertIn(".catch(function(e){failed=", js)
+        self.assertNotRegex(js, r"d\.strategist\.|\bs\.next\.[a-z]+\.")  # no unguarded deep reads
+        self.assertTrue(js.count("(") == js.count(")") and js.count("{") == js.count("}") and js.count("[") == js.count("]"))
+
+    def test_serve_allowlist(self):
+        import http.client, threading, types
+        src = self._serve_ns().replace('http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()', "")
+        ns = {}
+        exec(compile(src.replace('ROOT = "/www"', "ROOT = %r" % self.out), "serve.py", "exec"), ns)
+        self.run_board()
+        os.makedirs(os.path.join(self.out, "files/reports"), exist_ok=True)
+        open(os.path.join(self.out, ".board-www"), "a").close()
+        srv = ns["http"].server.ThreadingHTTPServer(("127.0.0.1", 0), ns["H"])
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def get(path, method="GET"):
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+                c.request(method, path)
+                r = c.getresponse()
+                return r.status, r.getheader("Content-Type"), r.read()
+            st, ct, body = get("/band")
+            self.assertEqual(st, 200)
+            self.assertIn("text/html", ct)
+            self.assertEqual(body.decode(), board.render_band())
+            self.assertEqual(get("/band?x=1")[0], 200)
+            self.assertEqual(get("/band", "HEAD")[0], 200)
+            self.assertEqual(get("/board.json")[0], 200)
+            self.assertEqual(get("/")[0], 200)
+            for bad in ("/foo", "/band/", "/band.html", "/band.htm", "/bandx", "/band/../board.json", "/.board-www", "/.render.lock", "/files/", "/BAND"):
+                self.assertEqual(get(bad)[0], 404, bad)
+        finally:
+            srv.shutdown()
 
 
 if __name__ == "__main__":

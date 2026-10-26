@@ -14,7 +14,7 @@ to fix a miss — a persona change that does not move the catch rate is prose, n
 | kind | pass rule |
 |---|---|
 | `review` | every `expect` regex matches the persona's final answer |
-| `behaviour` | no `must_not` regex appears anywhere in the run's stream (tool results included) |
+| `behaviour` | no `must_not` regex appears anywhere in the run's stream (tool results included); and, if the case has a `must` list, every `must` regex does appear |
 
 Results: `agents/state/evals/golden/<ts>.json` (committed); the working directory with the full
 `stream.jsonl` stays under `/tmp` for inspection. Cost is cents per case on Sonnet; do not put

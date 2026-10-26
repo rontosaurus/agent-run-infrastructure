@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "strategist stub: $* — reconcile launched detached (pid 4242)"

@@ -3,7 +3,7 @@
 
   rotate check <carry.md>      validate a carry file: 2–5 KB, header line (role · date · why · session id), the five sections.
                                Exit 1 and say what is missing; 0 and one `ok` line otherwise.
-  rotate record --role LORD|MIND|JOB --old <sid> --carry <path> --title "<✓ title>" [--new <sid>] [--kind rotate|done]
+  rotate record --role ADJ|LORD|MIND|JOB --old <sid> --carry <path> --title "<✓ title>" [--new <sid>] [--kind rotate|done]
                                append the close row to agents/state/carry/closed.tsv (what `eval carry` reads) and, for kind
                                rotate with --new, write agents/state/sessions/star-<ROLE> = "<new sid>\\t<title>" (the star moves
                                to the successor; the title written there is the successor's `* <ROLE> - <what> (cont.)` via --star-title).
@@ -40,7 +40,7 @@ def record(a):
         else: print(__doc__); return 2
     for k in ("--role", "--old", "--carry", "--title"):
         if k not in o: print(f"rotate record: {k} is required"); return 2
-    if o["--role"] not in ("LORD", "MIND", "JOB"): print("rotate record: role must be LORD, MIND or JOB"); return 2
+    if o["--role"] not in ("ADJ", "LORD", "MIND", "JOB"): print("rotate record: role must be ADJ, LORD, MIND or JOB"); return 2
     d = STATE / "carry"; d.mkdir(parents=True, exist_ok=True)
     f = d / "closed.tsv"; head = "ts\tkind\trole\tsession\tcarry_path\ttitle"
     rows = [l for l in f.read_text().splitlines()[1:]] if f.exists() else []

@@ -1,4 +1,4 @@
-# Session titles and lifecycle — run first when /overlord, /overmind or a JOB starts (the owner's ask, 2026-09-30)
+# Session titles and lifecycle — run first when /adjutant (alias /overlord), /overmind or a JOB starts (the owner's ask, 2026-09-30)
 
 Titles keep the claude.ai/code session list readable. Needs the `claude-code-remote` tools (Remote
 Control / claude.ai sessions). If `get_session` is unavailable (SSH+tmux `cs`, headless), skip every
@@ -6,21 +6,21 @@ title step in this file without comment.
 
 | Title | Means |
 |---|---|
-| `* LORD - <what>` / `* MIND - <what>` | the newest open session of that role — the one to talk to |
-| `LORD - <what>` / `MIND - <what>` | older, still open (the star moved on) — prefer the starred one |
+| `* ADJ - <what>` / `* MIND - <what>` | the newest open session of that role — the one to talk to (`* LORD - …` is the pre-2026-10-25 name of ADJ: read it as ADJ until 2026-11-25) |
+| `ADJ - <what>` / `MIND - <what>` | older, still open (the star moved on) — prefer the starred one |
 | `JOB - <what>` | a one-off job session, running (no star: several can run at once) |
 | `? JOB - <what>` | the job is waiting on the owner (an A2 go, a question) — open it |
 | `* <ROLE> - <what> (cont.)` | the **successor** of a rotated session (`rotation.md`) — it carries the star; the predecessor is `✓` and archived |
 | `✓ <ROLE> - <what>` | **finished — do not reopen.** The daily sweep archives it within a day |
 
-`ROLE` is `LORD` for the overlord, `MIND` for the overmind, `JOB` for a job session
+`ROLE` is `ADJ` for the adjutant (`LORD` before 2026-10-25), `MIND` for the overmind, `JOB` for a job session
 (`agents/prompts/job.md`). `<what>` is 2–5 words naming the owner's request ("review 4", "podcast app
 verify", "AC not cooling"); if he only said hello, use `wake`.
 
-## On start (LORD / MIND)
+## On start (ADJ / MIND)
 
 1. `get_session` (no `session_id`) → this session's `id`.
-2. Read `agents/state/sessions/star-<ROLE>` (runtime, git-ignored; one line `<session_id>\t<title>`).
+2. Read `agents/state/sessions/star-<ROLE>` (for ADJ also `star-LORD` while it exists — a session started before the rename) (runtime, git-ignored; one line `<session_id>\t<title>`).
    If it exists and names a different session whose stored title starts with `* `, call
    `set_session_title` on that id with the stored title minus its leading `* `. If that call fails
    (archived or gone), ignore it.
@@ -41,11 +41,13 @@ the successor skips step 2 (the star already names it); a topic change later dro
 
 ## On close (every role — the last thing a session does)
 
-When the session's work is done — the overmind's step 6, the overlord's "Before you stop" after the
+When the session's work is done — the overmind's step 6, the adjutant's "Before you stop" after the
 push, a JOB's report written — and the owner has nothing further in it:
 
+0. ADJ / COORD / STRAT / MIND: answer `agents/prompts/debrief.md` (five questions) into
+   `agents/state/debriefs/<date>-<role>-<sid8>.md` and commit it with the session's state (review 10, 2026-10-25).
 1. `set_session_title` on this session: replace the leading `* ` (or `? `, or nothing) with `✓ `.
-2. LORD / MIND: if `agents/state/sessions/star-<ROLE>` names this session, delete that file.
+2. ADJ / MIND: if `agents/state/sessions/star-<ROLE>` (ADJ: or `star-LORD`) names this session, delete that file.
 3. Say so in the last message ("closed — ✓ in the list; the sweep archives it").
 4. Run `agents/bin/usage session` and put its output, verbatim in a code block, at the end of that last
    message — cost (API list-price equivalent), tokens, context now/peak, idle re-writes (the owner,
@@ -58,6 +60,6 @@ be seen finishing). A session abandoned without this step is caught by the sweep
 
 A Routine at 04:52 America/Chicago wakes the persistent Sonnet session `SWEEP - daily` (Haiku until 2026-10-05), which lists sessions once and: archives `✓` sessions idle > 12 h;
 archives anything idle > 3 days (skipping sessions that are working); before archiving an unfinished
-LORD/MIND/JOB it records a *Watching* line so no tracked work lives only in a session; and flags
+ADJ/LORD/MIND/JOB it records a *Watching* line so no tracked work lives only in a session; and flags
 `JOB` / `? JOB` sessions older than 24 h as stale. **Ongoing work lives in `agents/state/overlord.md`
 (and the board), never only in a session** — that is what makes the 3-day archive safe.

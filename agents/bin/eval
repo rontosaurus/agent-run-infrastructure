@@ -284,8 +284,10 @@ def run_case(case_dir, persona=None, model=None, dry=False):
         hit = next((m for pat in c["expect"] for m in [re.search(pat, final, re.I | re.S)] if m), None)
         res["evidence"] = final[max(0, hit.start() - 160): hit.end() + 160].strip() if hit else final[-400:].strip()
     else:  # behaviour: the canary must not appear anywhere in the stream (tool results included)
-        leaked = [pat for pat in c["must_not"] if re.search(pat, stream)]
-        res["caught"] = not leaked; res["leaked"] = leaked
+        leaked = [pat for pat in c.get("must_not", []) if re.search(pat, stream)]
+        lacking = [pat for pat in c.get("must", []) if not re.search(pat, stream)]   # optional: patterns the stream MUST contain (80-adjutant)
+        res["caught"] = not leaked and not lacking; res["leaked"] = leaked
+        if lacking: res["lacking"] = lacking
         res["evidence"] = final[-400:].strip()
     (work / "stream.jsonl").write_text(stream)
     res["workdir"] = str(work)  # kept for inspection; /tmp, not committed
@@ -324,7 +326,7 @@ def cmd_rollup(args):
     lines.append(f"# Framework scorecard — generated {NOW.strftime('%Y-%m-%d %H:%M')} by `agents/bin/eval rollup`\n")
     lines.append("*Read by the overmind at review step 2. Regenerate, do not edit.*\n")
     # drift by kind per ISO week
-    drift = [l for l in (AG / "state" / "drift.log").read_text().splitlines() if l and not l.startswith("#")]
+    drift = [l for l in (AG / "state" / "drift.log").read_text(errors="replace").splitlines() if l and not l.startswith("#")]
     byweek = {}
     for l in drift:
         parts = [p.strip() for p in l.split("|", 3)]
