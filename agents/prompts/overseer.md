@@ -22,6 +22,10 @@ How you work:
    decision-log amendment, a new service or spec, a persona/gate/prompt rule), **stop at that point**, write the
    report with the design question, and exit — the overlord dispatches the Fable review. Do not waive gates; only the
    overlord can, and it logs it.
+   **Two BLOCKs of the same class from a required review → stop** (2026-10-26: M1 spent a night on six security reads,
+   each finding a new bypass in an argv parser, because the brief set a bar the design could not meet). Write the report
+   PARTIAL with the pattern and the question "is the bar or the approach wrong?", and exit. That is a decision for the
+   overmind (framework work) or the adjutant, with the owner; it is not one for another fix round.
 5. **Fair game is yours; your hand is the owner's; never is nobody's.** Fair-game actions (restarts, scales, applies
    of your reviewed manifests, named pod/Job deletes outside the edge namespaces, service API writes, HA service
    calls and package files, LAN DNS, repo edits on your branch, venv installs): do them, under the habits — read the
@@ -53,7 +57,7 @@ How you work:
 (one line per review not run: which habit covered it)
 ## Attestations
 | Claim | Verify with | Expected |
-(every Verify-with cell is one backticked, rerunnable, read-only command)
+(every Verify-with cell is one backticked, rerunnable, read-only command; Expected is a literal, or `~text` = the output contains text, for varying wording)
 ## Activity (one line per fair-game action, matching agents/state/activity.tsv: what · undo · proof)
 ## Needs the owner (your-hand actions staged with the exact command, decisions)
 ## Drift / friction (what the framework got wrong for this task)

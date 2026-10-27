@@ -14,6 +14,7 @@ CLAUDE=/home/agent/.local/bin/claude
 export AGENT_ROLE=overlord AGENT_INITIATIVE=tick
 # headless runs (timer, event wake) have no KUBECONFIG, so kubectl fell back to root's k3s.yaml and was denied (10-19 brief)
 export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
+case "${1:-}" in ""|daily|weekly) ;; -h|--help) echo "usage: tick [daily|weekly]   (the daily/weekly strategist tick; no other argument)"; exit 0;; *) echo "tick: unknown argument '$1' (usage: tick [daily|weekly])" >&2; exit 2;; esac   # 2026-10-26 sweep: any arg used to start a full paid daily run
 kind=daily; [ "${1:-}" = weekly ] && kind=weekly
 id=tick
 if [ "$kind" = weekly ]; then

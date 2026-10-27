@@ -246,6 +246,31 @@ class CommitPush(unittest.TestCase):
     def tip(self, bare):
         return run(["git", "--git-dir", os.path.join(self.d, bare), "rev-parse", "main"]).stdout.strip()
 
+    def _advance_origin(self, name, text):   # another clone pushes a change to `name` so origin/main moves ahead of ours
+        other = os.path.join(self.d, "other")
+        run(["git", "clone", "-q", os.path.join(self.d, "origin.git"), other])
+        open(os.path.join(other, name), "w").write(text)
+        run(["git", "-C", other, "add", name]); run(["git", "-C", other, "commit", "-qm", "other " + name]); run(["git", "-C", other, "push", "-q", "origin", "main"])
+
+    def test_unrelated_dirty_file_is_restored_and_no_autostash_left(self):   # review 11 (drift 10-26 10:08)
+        open(os.path.join(self.work, "seed2"), "w").write("x\n"); self.g("add", "seed2"); self.g("commit", "-qm", "seed2"); self.g("push", "-q", "origin", "main")
+        self._advance_origin("moved", "m\n")
+        open(os.path.join(self.work, "seed"), "w").write("dirty unrelated edit\n")   # tracked, unrelated: the rebase must autostash it
+        open(os.path.join(self.work, "mine"), "w").write("mine\n")
+        r = self.cp("mine commit", "mine")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.g("stash", "list").stdout.strip(), "")
+        self.assertEqual(open(os.path.join(self.work, "seed")).read(), "dirty unrelated edit\n")
+
+    def test_leftover_autostash_is_reported_and_exit_nonzero(self):   # a stash pop that conflicts leaves the entry: never silent, never exit 0
+        self._advance_origin("seed", "upstream change\n")
+        open(os.path.join(self.work, "seed"), "w").write("conflicting local edit\n")
+        open(os.path.join(self.work, "mine"), "w").write("mine\n")
+        r = self.cp("mine commit", "mine")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("LEFTOVER AUTOSTASH", r.stderr)
+        self.assertNotEqual(self.g("stash", "list").stdout.strip(), "")
+
     def test_two_concurrent_callers_both_land_on_both_remotes(self):
         for n in ("a", "b"):
             open(os.path.join(self.work, n), "w").write(n)
@@ -312,7 +337,7 @@ class Wake(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="fn-")
         os.makedirs(os.path.join(self.d, "agents/bin")); os.makedirs(os.path.join(self.d, "agents/state/sessions")); os.makedirs(os.path.join(self.d, "agents/state/runs"))
-        open(os.path.join(self.d, "agents/bin/push"), "w").write("#!/bin/sh\n--channel\n")   # the --channel grep only
+        open(os.path.join(self.d, "agents/bin/notify"), "w").write("#!/bin/sh\n--channel\n")   # the --channel grep only
         self.env = dict(GENV, FN_REPO=self.d, FN_SESSIONS=os.path.join(self.d, "agents/state/sessions"), STRATEGIST_NO_DEFER="1")
 
     def tearDown(self):

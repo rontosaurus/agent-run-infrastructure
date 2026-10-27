@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# topics — the day's topic register and held-news files (80-coordinator-live §6). Runtime state, never committed.
+#   topics open <name> [ids…] [--force]   open a topic on the next free square (ring 🟦 🟥 🟨 🟩 🟪 🟧); an open name just gains the ids.
+#                                         More than 3 open → refuses "park one first" unless --force; a seventh is refused always.
+#   topics close <name> | lock <name> | unlock <name> | list
+#   topics tag <initiative id>            print the square of the topic holding that id, or open a topic named after the id
+#   topics hold <topic|square> "<what>" <path>   append `ts · what · path` to held/<topic slug>.md (the closed held list is the caller's rule)
+#   topics digest <topic|square>          print that topic's held lines and empty the file
+#   topics foot                           print the foot line (`🟦 power recovery · 🟥 library (2 held) · 🟨 proton (locked)`); nothing under 2 topics
+#   topics resolve <words…>               the best live topic for an unnamed turn (ids/name words, then recency), or `tie: a,b`
+# Register agents/state/sessions/topics.tsv: colour<TAB>topic<TAB>ids(comma)<TAB>opened<TAB>last<TAB>locked(0|1), no header.
+# A corrupt register (wrong column count, unknown colour, bad lock flag) → exit 2 with a message. Env: AGENTS_REPO (tests).
+set -euo pipefail
+REPO=${AGENTS_REPO:-/home/agent/framework}
+SD=$REPO/agents/state/sessions; REG=$SD/topics.tsv; HELD=$SD/held
+RING=(🟦 🟥 🟨 🟩 🟪 🟧)
+die() { echo "topics: $*" >&2; exit "${2:-1}"; }
+mkdir -p "$SD" "$HELD"; touch "$REG"
+exec 9>"$SD/.topics.lock"; flock -w 10 9 || die "register lock busy"
+now=$(date -Is)
+check() {   # validate the register
+  awk -F'\t' -v ring="${RING[*]}" 'BEGIN{n=split(ring,r," "); for(i=1;i<=n;i++) ok[r[i]]=1}
+    NF!=6 {printf "line %d: %d columns, want 6\n",NR,NF; bad=1; exit}
+    !($1 in ok) {printf "line %d: unknown colour %s\n",NR,$1; bad=1; exit}
+    $6!="0" && $6!="1" {printf "line %d: locked must be 0 or 1\n",NR; bad=1; exit}
+    ($1 in seen) {printf "line %d: colour %s used twice\n",NR,$1; bad=1; exit} {seen[$1]=1}
+    END{exit bad?1:0}' "$REG" >"$SD/.topics.err" || die "corrupt register $REG: $(cat "$SD/.topics.err") — fix or remove it" 2
+  rm -f "$SD/.topics.err"
+}
+check
+slug() { printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | sed 's/--*/-/g; s/^-//; s/-$//'; }
+clean() { case "$1" in *$'\t'*|*$'\n'*|'') die "bad topic text (empty, tab or newline)" 2;; esac; }
+rowof() { awk -F'\t' -v t="$1" '$2==t || $1==t {print; exit}' "$REG"; }   # by name or by square
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case "$cmd" in
+open)
+  force=0; args=()
+  for a in "$@"; do [ "$a" = --force ] && force=1 || args+=("$a"); done
+  [ ${#args[@]} -ge 1 ] || die 'usage: topics open <name> [ids…] [--force]' 2
+  name=${args[0]}; clean "$name"; ids=$(IFS=,; echo "${args[*]:1}")
+  if cur=$(rowof "$name") && [ -n "$cur" ]; then   # already open: merge ids, bump last
+    awk -F'\t' -v OFS='\t' -v t="$name" -v ids="$ids" -v now="$now" '$2==t { n=split(ids,a,","); for(i=1;i<=n;i++) if(a[i]!="" && index(","$3",", ","a[i]",")==0) $3=($3==""?a[i]:$3","a[i]); $5=now } {print}' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"
+    echo "$cur" | cut -f1; exit 0
+  fi
+  n=$(grep -c . "$REG" || true)
+  [ "$n" -lt 6 ] || die "all six squares are open — close one first (a seventh topic is refused even with --force)"
+  if [ "$n" -ge 3 ] && [ $force = 0 ]; then die "$n topics open (limit 3) — park one first, or --force if the owner chose it"; fi
+  used=$(cut -f1 "$REG"); col=""; for c in "${RING[@]}"; do grep -qxF "$c" <<<"$used" || { col=$c; break; }; done
+  printf '%s\t%s\t%s\t%s\t%s\t0\n' "$col" "$name" "$ids" "$now" "$now" >>"$REG"
+  echo "$col";;
+close)
+  name=${1:?usage: topics close <name>}; [ -n "$(rowof "$name")" ] || die "no open topic: $name"
+  awk -F'\t' -v t="$name" '!($2==t || $1==t)' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"; echo "closed $name";;
+lock|unlock)
+  name=${1:?usage: topics $cmd <name>}; [ -n "$(rowof "$name")" ] || die "no open topic: $name"
+  v=1; [ "$cmd" = unlock ] && v=0
+  awk -F'\t' -v OFS='\t' -v t="$name" -v v=$v '($2==t || $1==t){$6=v} {print}' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"; echo "$cmd $name";;
+list) cat "$REG";;
+tag)
+  id=${1:?usage: topics tag <initiative id>}
+  c=$(awk -F'\t' -v id="$id" '{n=split($3,a,","); for(i=1;i<=n;i++) if(a[i]==id){print $1; exit}}' "$REG")
+  if [ -n "$c" ]; then echo "$c"; else exec 9>&-; exec "$0" open "$id" "$id"; fi;;
+hold)
+  t=${1:?usage: topics hold <topic> "<what>" <path>}; what=${2:?}; path=${3:?}; clean "$what"
+  row=$(rowof "$t"); name=$(cut -f2 <<<"$row"); [ -n "$name" ] || name=$t   # held news may outlive a closed topic: fail open to the given name
+  printf '%s · %s · %s\n' "$now" "$what" "$path" >>"$HELD/$(slug "$name").md"
+  [ -z "$row" ] || { awk -F'\t' -v OFS='\t' -v t="$name" -v now="$now" '$2==t{$5=now} {print}' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"; };;
+digest)
+  t=${1:?usage: topics digest <topic>}; row=$(rowof "$t"); name=$(cut -f2 <<<"$row"); [ -n "$name" ] || name=$t
+  f=$HELD/$(slug "$name").md
+  if [ -s "$f" ]; then cat "$f"; : >"$f"; fi;;
+foot|resolve) exec 9>&-; AGENTS_REPO=$REPO exec /usr/bin/python3 -I "$(dirname "$(readlink -f "$0")")/../lib/topics_reg.py" "$cmd" "$@";;
+*) die 'usage: topics open|close|list|lock|unlock|tag|hold|digest|foot|resolve (see the header)' 2;;
+esac

@@ -1,0 +1,434 @@
+"""agents/bin/merge on a throwaway git repo (80-coordinator-live): own-paths dirty check, class-F refusal, coordinator green checks,
+behind-main rebase (clean -> re-verify, conflict -> goes up). Nothing here touches the live clone: AGENTS_REPO / MERGE_WT_ROOT /
+STATUS_LOCK_FILE point at a temp dir, MERGE_NO_TAILS=1 skips eval report + strategist, verify and the handoff checker are stubs."""
+import json, os, shutil, subprocess, tempfile, textwrap, unittest
+from pathlib import Path
+
+MERGE = Path(__file__).resolve().parents[3] / "agents/bin/merge"
+ID = "80-demo"
+SPEC = "roadmap/specs/80-demo.md"
+REPORT = f"agents/state/reports/{ID}-1-1.md"
+VREC = f"agents/state/evals/reports/{ID}-1-1.verify.md"
+
+STUB_VERIFY = textwrap.dedent("""\
+    #!/usr/bin/env bash
+    # stub verify: <report> --wt <wt>; writes the record into $AGENTS_REPO like the real one writes into the live repo
+    stem=$(basename "$1" .md); wt="$3"; mkdir -p "$AGENTS_REPO/agents/state/evals/reports"
+    r=PASS; [ "${STUB_VERIFY:-pass}" = fail ] && r=FAIL
+    printf 'commit: %s\\n| Claim | Result | Actual |\\n|---|---|---|\\n| c | %s | x |\\n' "$(git -C "$wt" rev-parse HEAD)" "$r" > "$AGENTS_REPO/agents/state/evals/reports/$stem.verify.md"
+    echo "$r       claim c"; case "$AGENTS_REPO" in */fresh) [ -n "${STUB_FAIL_CLAIM:-}" ] && echo "FAIL     $STUB_FAIL_CLAIM";; esac; echo "-> $stem.verify.md"
+    """)
+STUB_HANDOFF = ("import os, sys\n"
+                "if sys.argv[1] == 'field':\n"
+                "    print({'id': os.environ.get('STUB_HANDOFF_ID', '80-demo'), 'reviews': os.environ.get('STUB_HANDOFF_REVIEWS', '')}.get(sys.argv[3], '')); sys.exit(0)\n"
+                "sys.exit(0 if os.environ.get('STUB_HANDOFF', 'open') == 'open' else 1)\n")
+SPEC_TXT = "# spec\nStatus: old\n## Design\nd1\n## Log\n- 2026-10-01 one\n"
+VERIFY_OK = "| Claim | Result | Actual |\n|---|---|---|\n| a | PASS | x |\n| b | PASS (resolved: read the output) | y |\n"
+REPORT_OK = "# r\n## Reviews obtained\n| Review | Verdict |\n|---|---|\n| security | **APPROVE** |\n## Attestations\n"
+
+
+def git(cwd, *a, check=True):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    return subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, text=True, check=check, env=env)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="merge-test-"))
+        self.repo, self.wtroot = self.tmp / "repo", self.tmp / "wt"
+        self.repo.mkdir(); self.wtroot.mkdir()
+        (self.tmp / "verify").write_text(STUB_VERIFY); (self.tmp / "verify").chmod(0o755)
+        (self.tmp / "handoff.py").write_text(STUB_HANDOFF)
+        self.env = {**os.environ, "AGENTS_REPO": str(self.repo), "MERGE_WT_ROOT": str(self.wtroot), "MERGE_NO_TAILS": "1",
+                    "STATUS_LOCK_FILE": str(self.tmp / "lock"), "MERGE_VERIFY_BIN": str(self.tmp / "verify"),
+                    "MERGE_HANDOFF_PY": str(self.tmp / "handoff.py"), "MERGE_DRIFT_BIN": "/bin/true",
+                    "AGENT_ROLE": "interactive", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        git(self.repo, "init", "-q", "-b", "main")
+        self.write(self.repo, "README", "hello\n"); self.write(self.repo, "code.txt", "base\n"); self.write(self.repo, "other.txt", "o\n")
+        self.write(self.repo, SPEC, SPEC_TXT); self.write(self.repo, "agents/state/.keep", "")
+        self.commit(self.repo, "init")
+        self.wt = self.wtroot / ID
+        git(self.repo, "worktree", "add", "-q", "-b", f"init/{ID}", str(self.wt), "main")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, base, rel, text):
+        p = Path(base) / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
+
+    def commit(self, cwd, msg):
+        git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", msg)
+
+    def branch_work(self, files=None, report=REPORT_OK, verify=VERIFY_OK, spec=True, vrec=True):
+        """code commit, then report + verify record (+ spec Status/Log) on init/<id> — the shape a finished overseer leaves."""
+        for rel, txt in (files or {"code.txt": "changed\n"}).items():
+            self.write(self.wt, rel, txt)
+        self.commit(self.wt, "code")
+        self.write(self.wt, REPORT, report)
+        if vrec: self.write(self.wt, VREC, self.vtext(verify))
+        if spec:
+            self.write(self.wt, SPEC, "# spec\nStatus: new\n## Design\nd1\n## Log\n- 2026-10-01 one\n- 2026-10-25 two\n")
+        self.commit(self.wt, "report")
+
+    def head(self):
+        return git(self.wt, "rev-parse", "HEAD").stdout.strip()
+
+    def vtext(self, body=VERIFY_OK, sha=None):   # read 7 #3: a verify record names the commit it was run at
+        return f"commit: {sha or self.head()}\n" + body
+
+    def merge(self, *args, role="interactive", **env):
+        e = {**self.env, "AGENT_ROLE": role, **env}
+        return subprocess.run([str(MERGE), ID, *args], capture_output=True, text=True, env=e, cwd=self.tmp)
+
+    def merged(self):
+        return git(self.repo, "rev-parse", "--verify", "-q", f"init/{ID}", check=False).returncode != 0
+
+
+class OwnPaths(Base):
+    def test_unrelated_dirty_file_does_not_block(self):
+        self.branch_work()
+        self.write(self.repo, "other.txt", "dirty\n")          # tracked, modified, not touched by the branch
+        self.write(self.repo, "scratch.tmp", "x\n")             # untracked
+        r = self.merge()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(self.merged())
+        self.assertEqual((self.repo / "code.txt").read_text(), "changed\n")
+        self.assertEqual((self.repo / "other.txt").read_text(), "dirty\n")   # left alone
+
+    def test_dirty_touched_file_blocks(self):
+        self.branch_work()
+        self.write(self.repo, "code.txt", "dirty\n")           # the branch touches code.txt
+        r = self.merge()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("dirty", r.stderr); self.assertIn("code.txt", r.stderr)
+        self.assertFalse(self.merged())
+
+    def test_no_verify_record_refuses_and_waive_merges(self):
+        self.write(self.wt, "code.txt", "changed\n"); self.commit(self.wt, "code")
+        self.write(self.wt, REPORT, REPORT_OK); self.commit(self.wt, "report")
+        r = self.merge()
+        self.assertEqual(r.returncode, 1); self.assertIn("no verifier table", r.stderr)
+        r = self.merge("--waive", "test")
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+
+class FPaths(Base):
+    def test_f_path_refused_without_flag(self):
+        self.branch_work({"agents/hooks/guard.sh": "#!/bin/sh\n"})
+        r = self.merge()
+        self.assertEqual(r.returncode, 1); self.assertIn("class-F", r.stderr); self.assertIn("agents/hooks/guard.sh", r.stderr)
+        self.assertFalse(self.merged())
+
+    def test_every_f_prefix_refused(self):
+        for rel in (".claude/settings.json", "agents/personas/x.md", "agents/ROUTING.md", "agents/state/ceiling.json", "roadmap/ROADMAP.md",
+                    "agents/prompts/x.md", "agents/state/handoffs/2026-10-25-1-x.md", "agents/bin/x", "agents/lib/x.py", "agents/eval/roles/cases.jsonl",
+                    "agents/hooks/settings.hooks.json", "hosts/node1/roles/coordinator/CLAUDE.md", "agents/state/evals/reviews/80-demo-security.md"):
+            with self.subTest(rel=rel):
+                git(self.repo, "worktree", "remove", "--force", str(self.wt)); git(self.repo, "branch", "-D", f"init/{ID}")
+                git(self.repo, "worktree", "add", "-q", "-b", f"init/{ID}", str(self.wt), "main")
+                self.branch_work({rel: "x\n"})
+                r = self.merge()
+                self.assertEqual(r.returncode, 1, rel); self.assertIn("class-F", r.stderr)
+
+    def test_f_path_ok_lets_a_non_coordinator_through(self):
+        self.branch_work({"agents/hooks/guard.sh": "#!/bin/sh\n"})
+        r = self.merge("--f-path-ok", "overmind review, the owner's go")
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+    def test_coordinator_f_path_is_a_hard_refusal(self):
+        self.branch_work({"agents/prompts/x.md": "x\n"})
+        for extra in ([], ["--f-path-ok", "why"]):
+            r = self.merge(*extra, "--handoff", "agents/state/handoffs/h.md", role="coordinator")
+            self.assertEqual(r.returncode, 1); self.assertIn("goes up", r.stderr)
+        self.assertFalse(self.merged())
+
+    def test_spec80_design_section_change_is_f_but_status_log_is_not(self):
+        # a branch of init id 80-* editing only Status/Log of spec 80 is fine; touching ## Design is class F
+        spec80 = "roadmap/specs/80-agent-framework.md"
+        git(self.repo, "worktree", "remove", "--force", str(self.wt)); git(self.repo, "branch", "-D", f"init/{ID}")
+        self.write(self.repo, spec80, SPEC_TXT); self.commit(self.repo, "spec80")
+        git(self.repo, "worktree", "add", "-q", "-b", f"init/{ID}", str(self.wt), "main")
+        self.write(self.wt, spec80, "# spec\nStatus: new\n## Design\nd1\n## Log\n- 2026-10-01 one\n- two\n"); self.commit(self.wt, "log only")
+        self.write(self.wt, REPORT, REPORT_OK); self.write(self.wt, VREC, self.vtext()); self.commit(self.wt, "report")
+        r = self.merge()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # now a Design edit
+        git(self.repo, "worktree", "add", "-q", "-b", f"init/{ID}", str(self.wt), "main")
+        self.write(self.wt, spec80, "# spec\nStatus: new2\n## Design\nCHANGED\n## Log\n- 2026-10-01 one\n- two\n"); self.commit(self.wt, "design")
+        self.write(self.wt, REPORT, REPORT_OK + "x\n"); self.write(self.wt, VREC, self.vtext(VERIFY_OK + "| z | PASS | z |\n")); self.commit(self.wt, "report")
+        r = self.merge()
+        self.assertEqual(r.returncode, 1); self.assertIn("Design section", r.stderr)
+
+
+class CoordinatorGreen(Base):
+    """r2 (2026-10-26): for a coordinator the verify record and the reviews come from main (files the overseer cannot write)."""
+    def setUp(self):
+        super().setUp()
+        self.write(self.repo, f"agents/state/runs/{ID}.json", '{"handoff": "agents/state/handoffs/h.md"}')
+        self.write(self.repo, "agents/state/sessions/star-COORD", "x\ty\tcsid\tz\n")   # r3 E: 3rd field = the coordinator's session id
+        self.tr_dir, self.meta_type = "csid", None   # None -> the meta says the persona the file is for
+
+    def go(self, *extra, **kw):
+        return self.merge("--handoff", "agents/state/handoffs/h.md", *extra, role="coordinator", **kw)
+
+    def branch_work(self, files=None, report=REPORT_OK, verify=VERIFY_OK, spec=True, reviews=None, vrec_main=True):
+        super().branch_work(files, report, verify, spec, vrec=False)
+        if vrec_main: self.write(self.repo, VREC, self.vtext(verify))
+        if vrec_main:
+            git(self.repo, "add", VREC); git(self.repo, "commit", "-q", "--allow-empty", "-m", "coordinator: verify record")
+        sha = self.head()
+        for i, (p, v) in enumerate(({"security": "**APPROVE**"} if reviews is None else reviews).items()):
+            aid = "a%016x" % (0xabc0 + i)
+            self.write(self.tmp, f"tr/proj/{self.tr_dir}/subagents/agent-{aid}.jsonl", self.transcript(v.strip("*")))
+            if self.meta_type != "none":
+                self.write(self.tmp, f"tr/proj/{self.tr_dir}/subagents/agent-{aid}.meta.json", '{"agentType": "%s"}' % (self.meta_type or p))
+            self.write(self.repo, f"agents/state/evals/reviews/{ID}-{p}.md", f"# review\nagent: {aid}\ncommit: {sha}\nVerdict: {v}\nwhy\n")
+            git(self.repo, "add", f"agents/state/evals/reviews/{ID}-{p}.md"); git(self.repo, "commit", "-q", "--allow-empty", "-m", f"review: {ID} {p}")
+
+    @staticmethod
+    def transcript(v, tool_input=None):   # the real shape: one json object per line, content blocks; verdict in the final assistant text
+        a = lambda blocks: json.dumps({"type": "assistant", "message": {"role": "assistant", "content": blocks}}) + "\n"
+        out = ""
+        if tool_input: out += a([{"type": "tool_use", "name": "Bash", "input": {"command": tool_input}}])
+        return out + a([{"type": "text", "text": "Reviewed.\n\nVerdict: %s" % v}])
+
+    def merge(self, *args, **env):
+        return super().merge(*args, **{"MERGE_TRANSCRIPTS": str(self.tmp / "tr"), **env})
+
+    def test_backdated_code_commit_after_reviewed_sha_refused(self):   # read 7 #3: the date is the overseer's to forge, the sha is not
+        self.branch_work()
+        self.write(self.wt, "code2.txt", "later\n"); git(self.wt, "add", "-A")
+        git(self.wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "late code", "--date=@1000000000 +0000")   # backdated
+        self.write(self.repo, VREC, self.vtext())   # a verify record bound to the new head, so only the review is stale
+        git(self.repo, "add", VREC); git(self.repo, "commit", "-q", "-m", "verify again")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("stale", r.stderr); self.assertIn("code2.txt", r.stderr)
+
+    def test_docs_only_commit_after_reviewed_sha_accepted(self):
+        self.branch_work()
+        self.write(self.wt, "docs/note.md", "n\n"); self.commit(self.wt, "docs")
+        r = self.go()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_review_without_commit_line_refused(self):
+        self.branch_work()
+        f = self.repo / f"agents/state/evals/reviews/{ID}-security.md"
+        f.write_text("".join(l for l in f.read_text().splitlines(True) if not l.startswith("commit:")))
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-q", "-m", f"review: {ID} security")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("commit: <40-hex sha>", r.stderr); self.assertFalse(self.merged())
+
+    def test_review_commit_not_on_branch_refused(self):
+        self.branch_work()
+        f = self.repo / f"agents/state/evals/reviews/{ID}-security.md"
+        f.write_text(f.read_text().replace(self.head(), "0123456789abcdef0123456789abcdef01234567"))
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-q", "-m", f"review: {ID} security")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("does not exist", r.stderr)
+
+    def test_verify_record_without_commit_line_refused(self):
+        self.branch_work()
+        self.write(self.repo, VREC, VERIFY_OK); git(self.repo, "add", VREC); git(self.repo, "commit", "-q", "-m", "no sha")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("no verifier table", r.stderr)
+
+    def test_transcript_verdict_only_from_final_assistant_text(self):   # read 7 #4
+        self.branch_work(reviews={})
+        aid = "a%016x" % 0xabc0
+        self.write(self.tmp, f"tr/proj/csid/subagents/agent-{aid}.jsonl", self.transcript("BLOCK", tool_input="echo Verdict: APPROVE"))
+        self.write(self.tmp, f"tr/proj/csid/subagents/agent-{aid}.meta.json", '{"agentType": "security"}')
+        self.write(self.repo, f"agents/state/evals/reviews/{ID}-security.md", f"agent: {aid}\ncommit: {self.head()}\nVerdict: APPROVE\n")
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-q", "-m", f"review: {ID} security")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("the transcript's verdict (BLOCK) is not the file's (APPROVE)", r.stderr); self.assertFalse(self.merged())
+
+    def test_review_without_review_commit_or_transcript_goes_up(self):   # read 5 R1 + E
+        self.branch_work(reviews={})
+        self.write(self.repo, f"agents/state/evals/reviews/{ID}-security.md", "Verdict: APPROVE\n"); self.write(self.repo, "x.txt", "x\n")
+        git(self.repo, "add", "-A"); git(self.repo, "commit", "-q", "-m", "forged")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("review:", r.stderr); self.assertIn("transcript", r.stderr)
+
+    def test_diff_content_loadbalancer_needs_security(self):   # read 5 D
+        self.branch_work({"k8s/x/service.yaml": "spec:\n  type: LoadBalancer\n"}, report=REPORT_OK.replace("security", "notes"), reviews={})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("required review security", r.stderr)
+
+    def test_report_table_alone_never_satisfies_a_review(self):
+        self.branch_work(reviews={})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("required review security", r.stderr); self.assertFalse(self.merged())
+
+    def test_handoff_reviews_field_and_internet_path_add_requirements(self):
+        self.branch_work(report=REPORT_OK.replace("security", "notes"), reviews={"security": "APPROVE"})
+        r = self.go(STUB_HANDOFF_REVIEWS="security, on-call")
+        self.assertEqual(r.returncode, 1); self.assertIn("required review on-call", r.stderr)
+
+    def test_internet_path_needs_security(self):
+        self.branch_work({"k8s/traefik/x.yaml": "x\n"}, report=REPORT_OK.replace("security", "notes"), reviews={})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("required review security", r.stderr)
+
+    def test_handoff_of_another_initiative_goes_up(self):
+        self.branch_work()
+        r = self.go(STUB_HANDOFF_ID="80-other")
+        self.assertEqual(r.returncode, 1); self.assertIn("authorises its own work only", r.stderr); self.assertFalse(self.merged())
+
+    def test_handoff_must_be_the_one_dispatch_recorded(self):
+        self.branch_work()
+        r = self.merge("--handoff", "agents/state/handoffs/other.md", role="coordinator")
+        self.assertEqual(r.returncode, 1); self.assertIn("dispatch recorded", r.stderr)
+        os.remove(self.repo / f"agents/state/runs/{ID}.json")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("dispatch recorded", r.stderr); self.assertFalse(self.merged())
+
+    def test_verify_record_on_the_branch_does_not_count(self):
+        self.branch_work(vrec_main=False)
+        self.write(self.wt, VREC, VERIFY_OK); self.commit(self.wt, "overseer's own record")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("no verifier table", r.stderr); self.assertFalse(self.merged())
+
+    def test_meta_agenttype_mismatch_refused(self):   # r3 E
+        self.meta_type = "on-call"; self.branch_work()
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("transcript agentType on-call is not the persona security", r.stderr); self.assertFalse(self.merged())
+
+    def test_missing_meta_refused(self):
+        self.meta_type = "none"; self.branch_work()
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("meta.json", r.stderr); self.assertFalse(self.merged())
+
+    def test_transcript_in_another_session_dir_refused(self):   # r3 E
+        self.tr_dir = "othersid"; self.branch_work()
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("not under the coordinator's session dir", r.stderr); self.assertFalse(self.merged())
+
+    def test_no_coordinator_sid_refused(self):
+        self.branch_work(); (self.repo / "agents/state/sessions/star-COORD").unlink()
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("no coordinator session id", r.stderr); self.assertFalse(self.merged())
+
+    def test_matching_persona_and_dir_accepted(self):
+        self.branch_work(reviews={"security": "APPROVE", "on-call": "APPROVE"}, report=REPORT_OK.replace("| security |", "| on-call |\n| security |"))
+        r = self.go()
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+    def test_verify_pass_edited_over_fresh_fail_refused(self):   # r3 H: FAIL edited to PASS in the record
+        self.branch_work()   # the stub fails only in merge's scratch "fresh" run, not in the post-rebase re-verify
+        r = self.go(STUB_FAIL_CLAIM="a")
+        self.assertEqual(r.returncode, 1); self.assertIn("fresh verify run", r.stderr); self.assertFalse(self.merged())
+
+    def test_verify_fail_named_in_resolution_accepted(self):
+        self.branch_work(verify=VERIFY_OK + "\n## Resolution (overmind)\n- a -> PASS by hand: the output was read.\n")
+        r = self.go(STUB_FAIL_CLAIM="a")
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+    def test_all_green_merges(self):
+        self.branch_work()
+        r = self.go()
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+    def test_waive_denied(self):
+        self.branch_work()
+        r = self.merge("--waive", "x", "--handoff", "h.md", role="coordinator")
+        self.assertEqual(r.returncode, 1); self.assertIn("denied to the coordinator", r.stderr)
+
+    def test_handoff_required_and_must_be_open(self):
+        self.branch_work()
+        r = self.merge(role="coordinator")
+        self.assertEqual(r.returncode, 1); self.assertIn("--handoff", r.stderr)
+        r = self.go(STUB_HANDOFF="closed")
+        self.assertEqual(r.returncode, 1); self.assertIn("not open", r.stderr); self.assertFalse(self.merged())
+
+    def test_verify_row_not_pass_goes_up(self):
+        self.branch_work(verify=VERIFY_OK + "| c | CHECK | unresolved |\n")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("goes up", r.stderr); self.assertIn("CHECK", r.stderr); self.assertFalse(self.merged())
+
+    def test_review_not_exactly_approve_goes_up(self):
+        for verdict in ("APPROVE WITH CHANGES", "CONCERN", "BLOCK"):
+            with self.subTest(verdict=verdict):
+                git(self.repo, "worktree", "remove", "--force", str(self.wt)); git(self.repo, "branch", "-D", f"init/{ID}", check=False)
+                git(self.repo, "worktree", "add", "-q", "-b", f"init/{ID}", str(self.wt), "main")
+                self.branch_work(reviews={"security": verdict})
+                r = self.go()
+                self.assertEqual(r.returncode, 1, verdict); self.assertIn("goes up", r.stderr); self.assertIn(verdict, r.stderr)
+
+    def test_spec_status_and_log_must_change(self):
+        self.branch_work(spec=False)
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("Status", r.stderr); self.assertFalse(self.merged())
+
+    def test_spec_status_changed_but_no_log_line_refused(self):
+        self.branch_work(spec=False)
+        self.write(self.wt, SPEC, "# spec\nStatus: new\n## Design\nd1\n## Log\n- 2026-10-01 one\n"); self.commit(self.wt, "status only")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("Log", r.stderr)
+
+
+class BehindMain(Base):
+    def advance_main(self, rel="other.txt", text="main moved\n"):
+        self.write(self.repo, rel, text); self.commit(self.repo, "main moves")
+
+    def test_clean_rebase_reverifies_then_merges(self):
+        self.branch_work()
+        self.advance_main()
+        r = self.merge()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("rebased init/", r.stdout); self.assertIn("re-verify after rebase: 1 PASS", r.stdout)
+        self.assertEqual((self.repo / "other.txt").read_text(), "main moved\n")
+        self.assertEqual((self.repo / "code.txt").read_text(), "changed\n")
+        self.assertTrue(self.merged())
+        self.assertEqual(git(self.repo, "status", "--porcelain").stdout.strip(), "")   # no stray verify record left in main's tree
+
+    def test_rebase_then_failing_reverify_refuses_and_leaves_main_clean(self):
+        self.branch_work()
+        self.advance_main()
+        r = self.merge(STUB_VERIFY="fail")
+        self.assertEqual(r.returncode, 1); self.assertIn("verify no longer passes", r.stderr); self.assertFalse(self.merged())
+        self.assertEqual(git(self.repo, "status", "--porcelain").stdout.strip(), "")
+
+    def drift_stub(self):
+        log = self.tmp / "drift.out"
+        stub = self.tmp / "drift"
+        stub.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "' + str(log) + '"\n'); stub.chmod(0o755)
+        return stub, log
+
+    def test_waive_over_failing_reverify_writes_the_drift_line(self):   # 2026-10-26: this branch merged silently
+        self.branch_work()
+        self.advance_main()
+        stub, log = self.drift_stub()
+        r = self.merge("--waive", "known shape FAIL", STUB_VERIFY="fail", MERGE_DRIFT_BIN=str(stub))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout); self.assertTrue(self.merged())
+        self.assertIn("WAIVED verify for", r.stdout); self.assertIn("known shape FAIL", r.stdout)
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(f"waived-verify {ID} merge over a verifier table with failures (0 PASS / 1 FAIL / 0 CHECK-REFUSED-SKIP; verify exit 0): known shape FAIL", lines[0])
+
+    def test_waive_over_passing_reverify_writes_no_drift_line(self):
+        self.branch_work()
+        self.advance_main()
+        stub, log = self.drift_stub()
+        r = self.merge("--waive", "unneeded", MERGE_DRIFT_BIN=str(stub))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout); self.assertNotIn("WAIVED", r.stdout)
+        self.assertFalse(log.exists())
+
+    def test_conflicting_rebase_aborts_and_goes_up(self):
+        self.branch_work()
+        self.advance_main("code.txt", "main edit of the same file\n")
+        before = git(self.wt, "rev-parse", "HEAD").stdout
+        r = self.merge()
+        self.assertEqual(r.returncode, 1); self.assertIn("goes up", r.stderr); self.assertIn("conflicts", r.stderr)
+        self.assertEqual(git(self.wt, "rev-parse", "HEAD").stdout, before)               # branch untouched
+        self.assertEqual(git(self.wt, "status", "--porcelain").stdout.strip(), "")        # no rebase left in progress
+        self.assertFalse(self.merged())
+
+    def test_not_behind_skips_rebase(self):
+        self.branch_work()
+        r = self.merge()
+        self.assertEqual(r.returncode, 0); self.assertNotIn("rebased", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

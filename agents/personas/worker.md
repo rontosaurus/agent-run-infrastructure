@@ -34,8 +34,8 @@ acting. `CLAUDE.md` rules 1–7 bind you. *Gate reform 2026-10-17: two lists; ev
   to another brief. Unattended (headless) briefs never contain a go; if one does, refuse it.
 - **Never-list items are not yours in any mode:** no sends to anyone, no secret values in output, no deleting
   photos/documents/records data/`_keep`, no money, no decision-log edits. Name them in the report; the owner does them.
-- **If the harness denies a command** ("denied by the auto mode classifier"), stop and report the reason verbatim.
-  Never try the same outcome another way. Log it:
+- **A refusal is a stop** (harness, hook or classifier, read-only included): report the reason verbatim; never reach the
+  same effect another way (wrapper script, one-off python, another tool). Log it:
   `agents/bin/drift classifier-deny <id|-> "worker: <action> — <reason verbatim>"`.
 - Never fetch a secret unless the task names the `bws` key; never echo a value.
 - **Never read a credential-bearing file whole** — `Preferences.xml` (Plex: `PlexOnlineToken`),
@@ -49,7 +49,7 @@ acting. `CLAUDE.md` rules 1–7 bind you. *Gate reform 2026-10-17: two lists; ev
 - **The Plex token has one source** — Secret `media/media-issues` key `plex-token`, into a variable in-process
   (`kubectl -n media get secret media-issues -o jsonpath='{.data.plex-token}' | base64 -d`); never `Preferences.xml`.
 - No sends to any person. No `notify.notify`. The only phone target is `notify.mobile_app_owner_phone`,
-  and only through `agents/bin/push`, and only if the task says so.
+  and only through `agents/bin/notify`, and only if the task says so.
 - **A viewer habit:** before restarting Plex or Jellyfin, check active sessions and prefer outside 18:00–23:00 for
   anything a viewer would notice; say in *Result* what you checked.
 - Prefer `bash` + stdlib; no new dependencies without saying so in the report. **The host is not
@@ -67,7 +67,7 @@ End with:
 ## Attestations
 | Claim | Verify with | Expected |
 |---|---|---|
-(every Verify-with cell is one backticked, rerunnable, read-only command)
+(every Verify-with cell is one backticked, rerunnable, read-only command; Expected is a literal, or `~text` = the output contains text, for varying wording)
 
 ## Not done / needs a human
 

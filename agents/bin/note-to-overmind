@@ -2,5 +2,7 @@
 # note-to-overmind "<message>"  — append to the overlord→overmind channel (append-only)
 set -u
 f=/home/agent/framework/agents/state/notes-to-overmind.md
-[ $# -ge 1 ] || { echo "usage: note-to-overmind <message>" >&2; exit 1; }
+usage() { echo "usage: note-to-overmind <message>   (-h/--help prints this; a leading-dash first word is refused, never logged)" >&2; }
+case "${1:-}" in -h|--help) usage >&1; exit 0;; -*) echo "note-to-overmind: unknown option '$1'" >&2; usage; exit 2;; esac   # 2026-10-26: "--help" was logged as a note
+[ $# -ge 1 ] || { usage; exit 1; }
 printf -- '- %s (%s%s) — %s\n' "$(date +%F)" "${AGENT_ROLE:-interactive}" "${AGENT_INITIATIVE:+/$AGENT_INITIATIVE}" "$*" >> "$f" && tail -1 "$f"

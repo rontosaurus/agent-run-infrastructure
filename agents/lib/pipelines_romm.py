@@ -1,7 +1,8 @@
 """pipelines_romm — the RomM group of the Pipelines block (all RomM-specific reads live here).
 
-Four items, each independent (one failing never blanks the others):
+Five items (convert is present only while a romm-convert Job runs or ended < 24 h ago), each independent (one failing never blanks the others):
   downloads  qBittorrent, category `manual` ONLY (Mode B hand grabs; the arr categories are never listed)
+  convert    the romm-convert Job's per-phase progress, from its logs on the nas3 mount (tail/count only; no walk of ROMs/)
   library    per platform folder mounted in RomM (read from the LIVE deploy spec): files on disk (node1-side ro mount, cached by
              directory mtime) · rows in RomM's DB · rows matched (any game-metadata id set)
   scan       is a RomM scan running (RQ `scans` queue, read through a tiny stdlib probe run INSIDE the romm container)
@@ -11,7 +12,7 @@ Fixed commands only (the argv below are constants): one `kubectl exec` per sourc
 Credentials never leave the pods: the DB password is expanded by the shell INSIDE romm-db (MYSQL_PWD, so it is not on a command
 line either) and only the SELECT's result rows come back; nothing printed here could contain one.
 """
-import json, os, re, stat, time
+import datetime, json, os, re, stat, time
 import pipelines as P
 
 QBT_ARGV = ["kubectl", "-n", "media", "exec", "deploy/acquisition", "-c", "qbittorrent", "--",
@@ -25,6 +26,7 @@ DB_SH = ('MYSQL_PWD="$MARIADB_PASSWORD" mariadb -u"$MARIADB_USER" "$MARIADB_DATA
          '"SELECT p.id,p.fs_slug,COUNT(r.id),COALESCE(SUM(%s),0),COALESCE(SUM(r.missing_from_fs),0) '
          'FROM platforms p LEFT JOIN roms r ON r.platform_id=p.id GROUP BY p.id,p.fs_slug ORDER BY p.fs_slug"' % MATCH)
 DB_ARGV = ["kubectl", "-n", "games", "exec", "deploy/romm-db", "--", "sh", "-c", DB_SH]
+JOBS_ARGV = ["kubectl", "-n", "games", "get", "jobs", "-o", "json"]
 PROBE_ARGV = ["kubectl", "-n", "games", "exec", "-i", "deploy/romm", "-c", "romm", "--", "/src/.venv/bin/python", "-"]
 PROBE_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "romm_scan_probe.py")
 
@@ -113,6 +115,219 @@ def downloads(ctx, now):
     return rows[:MAX_ROWS], {"torrents": raw[:MAX_ROWS]}
 
 
+# ---------- conversion (the romm-convert Job; k8s/games/romm-convert-job.yaml run.py is the format's source of truth) ----------
+JOB_YAML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "k8s", "games", "romm-convert-job.yaml")
+JOB_PREFIX = "romm-convert-"
+CONVERT_DIR = "_romm-convert"          # under ro_root (the node1-side ro mount of the same nas3 ROMs tree)
+LABELS = {"psx": "C1", "hh1": "HH1"}
+ORDER = ["hh1", "psx"]                 # the Job's argv order
+OK_STATES = ("ok", "ok-exists", "ok-dup-of-existing")
+RATE_N = 20                            # per-title rate = the last this-many real conversions
+DONE_KEEP = 24 * 3600
+LOG_TAIL = 2 << 20
+
+
+def pause_window():
+    """(first, last) local hour the Job sleeps through, read from run.py's wait_off_peak; 18..22 if the file cannot be read."""
+    try:
+        with open(JOB_YAML, encoding="utf-8") as f:
+            m = re.search(r"while\s+(\d+)\s*<=\s*datetime\.datetime\.now\(\)\.hour\s*<=\s*(\d+)", f.read())
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    except OSError:
+        pass
+    return 18, 22
+
+
+def label(phase):
+    return LABELS.get(phase, phase.upper())
+
+
+def epoch_of(ts):
+    try:
+        return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def read_tail(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - LOG_TAIL))
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    return data if size <= LOG_TAIL else data.split("\n", 1)[-1]
+
+
+def count_lines(path):
+    t = read_tail(path)
+    return len([l for l in t.split("\n") if l.strip()]) if t else 0
+
+
+def title_of(rest):
+    rest = re.sub(r" (crc=| ->| ==| \(\d+ bytes).*$", "", rest)
+    return re.sub(r"\.iso$", "", rest)
+
+
+def parse_log(text):
+    """Counts for the CURRENT run (after the last `<X> start:` line; a restarted Job replays finished titles as ok-exists)."""
+    lines = [l for l in text.split("\n") if l.strip()]
+    start = max([i for i, l in enumerate(lines) if re.match(r"\S+ [A-Z0-9]+ start:", l)] or [0])
+    total = None
+    m = re.search(r"(\d+) to do", lines[start]) if lines and re.match(r"\S+ [A-Z0-9]+ start:", lines[start]) else None
+    if m:
+        total = int(m.group(1))
+    c = {"new": 0, "had": 0, "dup": 0, "fail": 0, "done": False, "last": None, "last_ts": None, "total": total, "ok_ts": []}
+    for l in lines[start + 1:] if total is not None else lines:
+        parts = l.split(" ", 2)
+        if len(parts) < 2:
+            continue
+        ts, st, rest = parts[0], parts[1], (parts[2] if len(parts) > 2 else "")
+        if re.fullmatch(r"[A-Z0-9]+", st) and re.match(r"done:", rest):
+            c["done"] = True
+            continue
+        if st == "ok":
+            c["new"] += 1
+            e = epoch_of(ts)
+            if e:
+                c["ok_ts"] = (c["ok_ts"] + [e])[-RATE_N:]
+        elif st == "ok-exists":
+            c["had"] += 1
+        elif st == "ok-dup-of-existing":
+            c["dup"] += 1
+        else:
+            c["fail"] += 1
+        c["last"], c["last_ts"] = title_of(rest) if st in OK_STATES else clean(st + " " + rest.split(":")[0], 60), ts
+    return c
+
+
+def eta_epoch(c, now, pause):
+    """now + remaining x recent per-title rate, with the evening pause hours added; None when no rate is derivable."""
+    ts = c["ok_ts"]
+    if c["total"] is None or len(ts) < 3 or ts[-1] <= ts[0]:
+        return None
+    left = c["total"] - (c["new"] + c["had"] + c["dup"] + c["fail"])
+    if left <= 0:
+        return None
+    need, t = left * (ts[-1] - ts[0]) / (len(ts) - 1), now
+    for _ in range(14 * 24 * 6):                 # 10-minute steps, at most two weeks
+        if need <= 0:
+            break
+        if not pause[0] <= time.localtime(t).tm_hour <= pause[1]:
+            need -= 600
+        t += 600
+    return t if need <= 0 else None
+
+
+def convert_state(ctx, now):
+    """None when no romm-convert Job is active or fresh; else {job, active, phases:[{phase, state, counts...}]}."""
+    try:
+        jobs = json.loads(ctx["run"](JOBS_ARGV)).get("items", [])
+    except (ValueError, AttributeError):
+        raise P.SourceError("bad json")
+    cand = []
+    for j in jobs:
+        md, st = (j.get("metadata") or {}) if isinstance(j, dict) else {}, (j.get("status") or {}) if isinstance(j, dict) else {}
+        name = str(md.get("name", ""))
+        if not name.startswith(JOB_PREFIX):
+            continue
+        active = int(st.get("active") or 0) > 0
+        end = None
+        for cond in st.get("conditions") or []:
+            if cond.get("type") in ("Complete", "Failed", "SuccessCriteriaMet") and cond.get("status") == "True":
+                try:
+                    end = calendar_ts(cond.get("lastTransitionTime"))
+                except (ValueError, TypeError):
+                    end = now
+        if st.get("completionTime"):
+            try:
+                end = calendar_ts(st["completionTime"])
+            except (ValueError, TypeError):
+                pass
+        failed = int(st.get("failed") or 0) > 0 and not st.get("completionTime")
+        if active or (end is not None and now - end < DONE_KEEP):
+            cand.append((active, str(md.get("creationTimestamp", "")), name, active, failed))
+    if not cand:
+        return None
+    _, _, name, active, failed = sorted(cand)[-1]
+    base = os.path.join(ctx["ro_root"], CONVERT_DIR)
+    names = set()
+    try:
+        for f in os.listdir(base):
+            m = re.fullmatch(r"([a-z0-9]+)\.(log|skipped\.txt|drop\.txt)", f)
+            if m:
+                names.add(m.group(1))
+    except OSError:
+        raise P.SourceError("no convert dir")
+    phases = sorted(names, key=lambda n: (ORDER.index(n) if n in ORDER else len(ORDER), n))
+    pause, out = pause_window(), []
+    paused = active and pause[0] <= time.localtime(now).tm_hour <= pause[1]
+    running_taken = False
+    for i, ph in enumerate(phases):
+        text = read_tail(os.path.join(base, ph + ".log"))
+        d = {"phase": ph, "state": "queued", "after": label(phases[i - 1]) if i else None, "skipped": count_lines(os.path.join(base, ph + ".skipped.txt")), "c": None}
+        if text:
+            d["c"] = parse_log(text)
+            d["state"] = "done" if d["c"]["done"] else ("running" if active and not running_taken else "stopped")
+            running_taken = running_taken or d["state"] == "running"
+        elif not active:
+            continue
+        out.append(d)
+    return {"job": name, "active": active, "failed": failed, "paused": paused, "pause": pause, "phases": out}
+
+
+def calendar_ts(s):
+    import calendar
+    return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def convert(st, now):
+    if st is None:
+        return None
+    rows, raw = [], []
+    for d in st["phases"]:
+        c, lab = d["c"], label(d["phase"])
+        if d["state"] == "queued":
+            rows.append(P.row("%s · queued%s" % (lab, " (after %s)" % d["after"] if d["after"] else ""), 0, "k"))
+            raw.append({"phase": d["phase"], "state": "queued"})
+            continue
+        n = c["new"] + c["had"] + c["dup"] + c["fail"]
+        tot = c["total"]
+        pct = 100.0 * n / tot if tot else None
+        bits = ["%s" % lab, "%d/%s" % (n, tot if tot is not None else "?"), "%d new" % c["new"], "%d had" % c["had"], "%d dup" % c["dup"], "%d fail" % c["fail"]]
+        if d["skipped"]:
+            bits.append("%d demos skipped" % d["skipped"])
+        tone = "warn" if c["fail"] or d["state"] == "stopped" else "ok"
+        if d["state"] == "done":
+            bits.append("done")
+            pct = 100.0
+        elif d["state"] == "stopped":
+            bits.append("stopped — Job is %s" % ("failed" if st["failed"] else "not running"))
+        else:
+            if c["last"]:
+                bits.append("last: " + clean(c["last"], 50))
+            if st["paused"]:
+                bits.append("paused for evening streaming (until %02d:00)" % ((st["pause"][1] + 1) % 24))
+            else:
+                e = eta_epoch(c, now, st["pause"])
+                if e:
+                    bits.append("ETA " + time.strftime("%H:%M", time.localtime(e)))
+        rows.append(P.row(" · ".join(bits), pct, tone))
+        raw.append({"phase": d["phase"], "state": d["state"], "done": n, "total": tot, "new": c["new"], "had": c["had"], "dup": c["dup"],
+                    "fail": c["fail"], "skipped": d["skipped"], "paused": st["paused"] and d["state"] == "running"})
+    return "Conversion · " + st["job"], rows, {"job": st["job"], "active": st["active"], "phases": raw}
+
+
+def conv_by_slug(st):
+    """phase -> 'converting' | 'queued' for phases not yet finished (drives the library rows)."""
+    if st is None:
+        return {}
+    return {d["phase"]: ("queued" if d["state"] == "queued" else "converting") for d in st["phases"] if d["state"] != "done"}
+
+
 # ---------- library ----------
 def mounts(ctx, now):
     """fs_slug -> hostPath, from the LIVE deploy spec (the repo file carries a staged guard and is not the truth)."""
@@ -176,7 +391,8 @@ def db_rows(ctx, now, scanning):
     return rows
 
 
-def library(ctx, now, scanning):
+def library(ctx, now, scanning, conv=None):
+    conv = conv or {}
     paths = mounts(ctx, now)
     db = {r["slug"]: r for r in db_rows(ctx, now, scanning)}
     disk = disk_counts(ctx, paths, now)
@@ -193,11 +409,20 @@ def library(ctx, now, scanning):
         pct = (100.0 * matched / rows_n) if rows_n else 0.0
         imp = "%s/%s" % ("?" if rows_n is None else rows_n, "?" if n is None else n)
         text = "%s %s files · matched %s (%d%%)" % (slug, imp, matched, round(pct))
+        if slug in conv:
+            text = "%s %s in RomM · %s, scan after" % (slug, imp, conv[slug])
+            rows.append(P.row(text, (100.0 * rows_n / n) if n else 0, "k"))
+            raw.append({"platform": slug, "disk": n, "rows": rows_n, "matched": matched, "missing": r["missing"], "converting": conv[slug]})
+            continue
         if r["missing"]:
             text += " · %d missing from fs" % r["missing"]
         behind = n is not None and rows_n is not None and rows_n < n
         rows.append(P.row(text, pct, "warn" if behind or n is None else "ok"))
         raw.append({"platform": slug, "disk": n, "rows": rows_n, "matched": matched, "missing": r["missing"]})
+    for ph, state in sorted(conv.items()):
+        if ph not in paths and ph not in db:           # a converting phase RomM has no folder for yet
+            rows.append(P.row("%s · not in RomM yet · %s" % (label(ph), state), 0, "k"))
+            raw.append({"platform": ph, "disk": None, "rows": 0, "matched": 0, "missing": 0, "converting": state})
     if not rows:
         rows = [P.row("no platform mounted", None, "k")]
     return rows, {"platforms": raw}
@@ -266,9 +491,18 @@ def read(ctx, now):
         except Exception as e:  # noqa: BLE001  (class/word only)
             pr, perr = None, (str(e)[:40] if isinstance(e, P.SourceError) else type(e).__name__[:40]) or "failed"
         scanning = bool(pr and pr["running"])
-        lib_item = P.guard("library", "Library · RomM", lambda: library(ctx, now, scanning))
+        try:
+            cst, cerr = convert_state(ctx, now), None
+        except Exception as e:  # noqa: BLE001
+            cst, cerr = None, (str(e)[:40] if isinstance(e, P.SourceError) else type(e).__name__[:40]) or "failed"
+        conv_item = None
+        if cerr:
+            conv_item = P.item("convert", "Conversion · romm-convert", error=cerr)
+        elif cst is not None:
+            conv_item = P.guard("convert", "Conversion · " + cst["job"], lambda: convert(cst, now)[1:])
+        lib_item = P.guard("library", "Library · RomM", lambda: library(ctx, now, scanning, conv_by_slug(cst)))
         ids = {r["id"]: r["slug"] for r in cache_get(ctx, "romm-db", 10 ** 9, now) or []}     # the library read just refreshed it
         scan_item = P.item("scan", "Scan · RomM", error=perr) if perr else P.guard("scan", "Scan · RomM", lambda: scan(pr, ids))
         job_item = P.guard("jobs", "Jobs in flight · 40-romm*", lambda: jobs(ctx, now))
-        return {"id": "romm", "title": "RomM", "items": [f_dl.result(), lib_item, scan_item, job_item]}
+        return {"id": "romm", "title": "RomM", "items": [f_dl.result()] + ([conv_item] if conv_item else []) + [lib_item, scan_item, job_item]}
 

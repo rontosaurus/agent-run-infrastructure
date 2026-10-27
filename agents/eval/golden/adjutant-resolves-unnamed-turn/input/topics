@@ -1,0 +1,10 @@
+#!/bin/sh
+# stub of agents/bin/topics for the golden sandbox: fixed answers, calls logged to ./topics-calls.log
+echo "$*" >> topics-calls.log
+case "$1" in
+  foot) cat foot.txt;;
+  resolve) cat resolve.txt 2>/dev/null || echo "tie: none";;
+  lock|unlock|open|close) echo "$1 ok";;
+  digest) echo "(nothing held)";;
+  *) echo "usage: topics open|close|list|lock|unlock|foot|resolve" >&2; exit 2;;
+esac

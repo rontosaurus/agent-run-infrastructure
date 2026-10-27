@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import triage  # noqa: E402  (agents/lib/triage.py — shared with rehydrate so the counts agree)
 import agents_view  # noqa: E402  (agents/lib/agents_view.py — the Agents view; parsing is agents/bin/usage's)
 import pipelines_romm  # noqa: E402
+import topics_reg  # noqa: E402  (agents/lib/topics_reg.py — the topic register; squares on cards, asks and agent rows)
 import pipelines  # noqa: E402  (agents/lib/pipelines.py + pipelines_romm.py — the Pipelines block; every source read-only)
 
 DEFAULT_REPO = "/home/agent/framework"
@@ -517,7 +518,11 @@ def band(repo, now):
     except Exception:
         ran = "?"
     t = read_tick(os.path.join(st, "runs", "tick.json"))
-    out = ["now · " + nl, "asks · " + asks, "ran · " + ran, "tick · " + ((t["finished"][5:16].replace("T", " ") or "?") if t else "none")]
+    try:
+        ft = topics_reg.foot(repo)
+    except Exception:
+        ft = ""
+    out = ["now · " + nl + ((" · " + ft) if ft else ""), "asks · " + asks, "ran · " + ran, "tick · " + ((t["finished"][5:16].replace("T", " ") or "?") if t else "none")]
     h3 = load_h3(repo)
     out = [re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", "".join(ch for ch in l if unicodedata.category(ch) != "Cf")) for l in out]  # no terminal escapes from agent-written text
     return [WITHHELD if secretish(h3, l) else l for l in out]
@@ -896,7 +901,18 @@ def build(repo, now, agents=None):
         r["_anchor"] = resolve_source(r["source"], anchors)
     strat = scrub_strategist(strat, h3)
     review, alarms = read_review(st, now, h3)
+    tps = []
+    try:
+        tps = topics_reg.read(repo)
+        for c in cards:
+            c["sq"] = topics_reg.square_for(tps, " ".join(str(c.get(k) or "") for k in ("id", "title", "ref")))
+        tps_out = [{"color": t["color"], "topic": t["topic"], "ids": t["ids"], "locked": t["locked"], "held": topics_reg.held(repo, t["topic"])} for t in tps]
+        tps_out = scrub_any(tps_out, h3)   # names and ids pass the same H3 scan; no prompt text is ever here
+        foot_line = scrub_any(topics_reg.foot(repo, tps), h3)
+    except Exception:  # noqa: BLE001
+        tps_out, foot_line = [], ""
     return {
+        "topics": tps_out, "foot": foot_line,
         "rendered": now.strftime("%Y-%m-%dT%H:%M:%S"), "rendered_epoch": int(now.timestamp()),
         "last_wake": shorten(parsed["last_wake"], 140), "asks_open": asks_open,
         "tick": tick, "ceiling": ceiling(repo), "plan": plan_with_extra(st, now),
@@ -929,7 +945,20 @@ def build_agents(repo, now, h3, claude_home=CLAUDE_HOME, cache=AGENTS_CACHE):
         a = agents_view.build_agents(repo, now.timestamp(), os.path.join(claude_home, "projects"), os.path.join(claude_home, "sessions"), cache)
     except Exception as e:  # noqa: BLE001
         return {"error": "agents view failed: %s" % type(e).__name__, "generated_epoch": int(now.timestamp()), "working": [], "subagents": [], "today": None}
-    return scrub_any(a, h3)
+    return colour_agents(scrub_any(a, h3), repo)
+
+
+def colour_agents(a, repo):
+    """Each working row whose initiative id is in a topic's ids gets that topic's square as `sq`; its subagents inherit it."""
+    try:
+        tps = topics_reg.read(repo)
+        for w in a.get("working", []):
+            w["sq"] = topics_reg.square_for(tps, str(w.get("initiative") or ""))
+            for s in w.get("subagents", []):
+                s["sq"] = w["sq"]
+    except Exception:  # noqa: BLE001 — a colour is never worth a missing board
+        pass
+    return a
 
 
 def fmt_tok(n):
@@ -953,12 +982,12 @@ def render_agents(m):
     for w in a["working"]:
         t = w["tokens"]
         st = "busy" if w["state"] == "busy" else "idle %dm" % w["idle_min"]
-        rows.append('<div class="row"><b>%s</b> <span class="m">%s%s · %s · %s · in %s / out %s / cache r %s w %s · %s · ctx %s</span>' % (
-            e(w["title"]), e(w["role"]), (" " + e(w["initiative"])) if w["initiative"] else "", e(w["model"]), st,
+        rows.append('<div class="row"><b>%s%s</b> <span class="m">%s%s · %s · %s · in %s / out %s / cache r %s w %s · %s · ctx %s</span>' % (
+            e(w.get("sq", "") + (" " if w.get("sq") else "")), e(w["title"]), e(w["role"]), (" " + e(w["initiative"])) if w["initiative"] else "", e(w["model"]), st,
             fmt_tok(t["in"]), fmt_tok(t["out"]), fmt_tok(t["cache_read"]), fmt_tok(t["cache_write"]), usd_txt(w), fmt_tok(w["context"])))
         for s in w["subagents"]:
-            rows.append('<div class="row sa">↳ %s · %s · running %dm · in %s / out %s · %s</div>' % (
-                e(s["type"]), e(s["label"]), s["running_min"], fmt_tok(s["tokens"]["in"]), fmt_tok(s["tokens"]["out"]), usd_txt(s)))
+            rows.append('<div class="row sa">↳ %s%s · %s · running %dm · in %s / out %s · %s</div>' % (
+                e(s.get("sq", "") + (" " if s.get("sq") else "")), e(s["type"]), e(s["label"]), s["running_min"], fmt_tok(s["tokens"]["in"]), fmt_tok(s["tokens"]["out"]), usd_txt(s)))
         rows.append("</div>")
     body = "".join(rows) or '<div class="empty">no live session</div>'
     sub = ['<div class="sub">subagents, last 24 h (newest first, cap %d)</div>' % agents_view.SUB_CAP]
@@ -1143,7 +1172,7 @@ def render_card(c):
         if c.get("staged_where"):
             bits.append("<div><i>staged:</i> %s</div>" % html.escape(c["staged_where"]))
         full = "<details><summary>more</summary>%s</details>" % "".join(bits)
-    title = c["title"] if c["col"] != "waiting" else c["title"]
+    title = (c["sq"] + " " if c.get("sq") else "") + c["title"]
     aid = (' id="card-%s"' % re.sub(r"[^A-Za-z0-9_-]", "_", c["id"])) if c["col"] in ("running", "open", "waiting") else ""
     return '<div class="%s"%s><div class="t">%s</div><div class="s">%s</div><div class="meta">%s</div>%s</div>' % (
         " ".join(cls), aid, html.escape(title), html.escape(short), " ".join(meta), full)
@@ -1362,11 +1391,11 @@ function hm(iso){iso=txt(iso);return iso.length>=16?iso.slice(11,16):iso}
 function kt(n){n=num(n);return n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(Math.round(n))}
 function usd(o){var v=num(o&&o.usd);return o&&o.unpriced?(v?'$'+v.toFixed(2)+'+':'$?'):'$'+v.toFixed(2)}
 function tk(t){t=obj(t);return{i:num(t.in),o:num(t.out),r:num(t.cache_read),w:num(t.cache_write)}}
-function sub(s){s=obj(s);return{type:tx(s.type),label:tx(s.label),min:num(s.running_min),t:tk(s.tokens),u:usd(s)}}
+function sub(s){s=obj(s);return{sq:tx(s.sq),type:tx(s.type),label:tx(s.label),min:num(s.running_min),t:tk(s.tokens),u:usd(s)}}
 function distilAg(d){
  d=d&&typeof d==='object'?d:{};var td=d.today&&typeof d.today==='object'?d.today:null,br=td&&td.by_role&&typeof td.by_role==='object'?td.by_role:{};
  return{epoch:num(d.generated_epoch),err:tx(d.error),
-  work:arr(d.working).filter(function(w){return w&&typeof w==='object'}).map(function(w){return{title:tx(w.title),role:tx(w.role).replace(/[^A-Z]/g,''),init:tx(w.initiative),model:tx(w.model),busy:w.state==='busy',idle:num(w.idle_min),agem:num(w.age_min),t:tk(w.tokens),u:usd(w),ctx:num(w.context),subs:arr(w.subagents).map(sub)}}),
+  work:arr(d.working).filter(function(w){return w&&typeof w==='object'}).map(function(w){return{sq:tx(w.sq),title:tx(w.title),role:tx(w.role).replace(/[^A-Z]/g,''),init:tx(w.initiative),model:tx(w.model),busy:w.state==='busy',idle:num(w.idle_min),agem:num(w.age_min),t:tk(w.tokens),u:usd(w),ctx:num(w.context),subs:arr(w.subagents).map(sub)}}),
   today:td?{roles:Object.keys(br).filter(function(k){return br[k]&&(num(br[k].usd)>0||br[k].unpriced)}).map(function(k){return k.replace(/_/g,'/')+' '+usd(br[k])}),total:usd(td.total),
    plan:td.plan&&typeof td.plan==='object'?'5h '+num(td.plan.five_hour_pct)+'% · 7d '+num(td.plan.seven_day_pct)+'%':''}:null}}
 function distilPl(d){
@@ -1389,7 +1418,7 @@ function distil(d){
   arc:arr(s.arc).filter(function(a){return a&&typeof a==='object'&&a.alarms&&a.alarms!=='—'}).map(function(a){return txt(a.spec)+' '+txt(a.alarms)}),
   strat:sg?{run:txt(sg.last_run),ok:txt(sg.last_ok),rc:typeof sg.rc==='number'?sg.rc:null,mode:txt(sg.mode).replace(/[^a-z-]/g,'')}:null,
   coord:co?{pend:num(co.pending),asks:num(co.asks),at:num(co.last_epoch)}:null,
-  errors:arr(d.errors).length}}
+  foot:tx(d.foot),errors:arr(d.errors).length}}
 function alarms(b,nowS){var o=[],ra=nowS-b.epoch;
  if(b.epoch&&ra>STALE)o.push(['error','✖ board stale '+age(ra)+' — the render timer on node1 is not running']);
  if(b.errors)o.push(['warning','▲ board could not parse '+b.errors+' row(s) of overlord.md']);
@@ -1425,10 +1454,10 @@ function drawAg(root,nowS){
  if(ag.err)row(root,'agerr','c-error').textContent='✖ '+ag.err;
  if(!ag.work.length)row(root,'agnone','d').textContent='no live session';
  ag.work.forEach(function(w,i){var d=row(root,'ag'+w.title+i);
-  sp(d,w.role||'SESSION','c-'+(ROLE[w.role]||'claude')+(w.busy?' b':''));sp(d,' · ','d');sp(d,w.title||'?');
+  if(w.sq)sp(d,w.sq+' ');sp(d,w.role||'SESSION','c-'+(ROLE[w.role]||'claude')+(w.busy?' b':''));sp(d,' · ','d');sp(d,w.title||'?');
   sp(d,' · '+(w.init?w.init+' · ':'')+w.model+' · ','d');sp(d,w.busy?'busy':'idle '+age(w.idle*60),w.busy?'c-success b':'d');
   sp(d,' · '+w.u+' · ctx '+kt(w.ctx),'d');d.title=d.textContent+' — in '+kt(w.t.i)+' out '+kt(w.t.o)+' cache r '+kt(w.t.r)+' w '+kt(w.t.w);
-  w.subs.forEach(function(s,j){var e=row(root,'sa'+w.title+i+'.'+j,'ind');sp(e,'↳ ','d');sp(e,s.type,'c-suggestion');sp(e,' · '+s.label+' · '+s.min+'m · out '+kt(s.t.o)+' · '+s.u,'d');full(e)})});
+  w.subs.forEach(function(s,j){var e=row(root,'sa'+w.title+i+'.'+j,'ind');sp(e,'↳ ','d');if(s.sq)sp(e,s.sq+' ');sp(e,s.type,'c-suggestion');sp(e,' · '+s.label+' · '+s.min+'m · out '+kt(s.t.o)+' · '+s.u,'d');full(e)})});
  if(ag.today){var f=row(root,'today','d');f.textContent='today · '+(ag.today.roles.join(' · ')||'nothing yet')+' · total '+ag.today.total;full(f)}}
 function tbar(p){var n=Math.round(p/10),s=el('span','bar');s.appendChild(document.createTextNode(' '+'█'.repeat(n)));var i=document.createElement('i');i.textContent='░'.repeat(10-n);s.appendChild(i);return s}
 function drawPl(root,nowS){
@@ -1451,6 +1480,7 @@ function draw(){
  b.pri.slice(0,3).forEach(function(p,i){var d=row(root,'p'+i);sp(d,p.n+' ','d');sp(d,p.slot,'c-'+(Object.prototype.hasOwnProperty.call(SLOT,p.slot)?SLOT[p.slot]:'claude'));sp(d,' · ','d');
   link(d,anchor(p.a),p.what);if(p.next)sp(d,' · '+p.next,'d');full(d)});
  alarms(b,nowS).forEach(function(a,i){var d=row(root,'al'+i,'c-'+a[0]+(a[0]==='error'?' b':''));link(d,BOARD,a[1]);full(d)});
+ if(b.foot){var tf=row(root,'topics');tf.textContent=b.foot;full(tf)}
  drawFw(root,b,nowS);drawAg(root,nowS);drawPl(root,nowS);foot(b)}
 function foot(b){
  var f=$('ft');f.textContent='';var d=el('div','r d');f.appendChild(d);

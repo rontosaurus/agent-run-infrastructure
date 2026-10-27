@@ -9,7 +9,7 @@
                         else the H5 registry): tokens, API-equivalent $, context now/peak, idle re-writes, subagent share
   usage plan [--json] [--scan] plan tracking (percentage based): latest plan-usage.tsv reading (5 h / 7 d %), the Pro-equivalent
                         (7 d % x ceiling.json pro_multiplier; "at Pro this week would have run out on <date>" above 100 %),
-                        the last 7 readings, and the attended share of list cost over 7 days. USAGE_STATE=<dir> reads a fixture.
+                        the last 7 readings, and the attended share of list cost over 7 days (live coordinator/strategist sessions excluded, shown on a separate Framework line). USAGE_STATE=<dir> reads a fixture.
   usage price           re-price check: today's prices vs the price on each row's day (from agents/eval/prices.json)
 
 Why tokens, not just dollars: the CLI's own `total_cost_usd` (agents/state/costs.tsv) is list price on the day,
@@ -308,6 +308,14 @@ def _fnum(x):
     try: return float(x)
     except (TypeError, ValueError): return None
 
+def is_live_role(r):
+    """A persistent coordinator/strategist session row (framework spend, 80-coordinator-live §7): role column, the role folder as
+    project dir (…-sessions-roles-coordinator|strategist), or a roles/<sid> file naming the role. Same predicate as `ceiling --live`."""
+    if r["role"].split("/")[0] in ("coordinator", "strategist") or r["project"].endswith(("-roles-coordinator", "-roles-strategist")):
+        return True
+    try: return (STATE / "sessions" / "roles" / r["session"]).read_text().strip() in ("coordinator", "strategist")
+    except OSError: return False
+
 def plan_data(now=None):
     """Latest plan reading + Pro-equivalent + trend + attended share. Utilisation in plan-usage.tsv is a 0..1 fraction."""
     now = now or datetime.datetime.now().astimezone()
@@ -339,14 +347,16 @@ def plan_data(now=None):
         d["latest"] = L
         d["trend"] = [round(_fnum(x["seven_day_util"]) * 100, 1) for x in rows[-7:]]
     cut = (now - datetime.timedelta(days=7)).date().isoformat()
-    tot = att = 0.0
+    tot = att = fw = 0.0
     try:
         for r in read_ledger().values():
             if r["day"] < cut: continue
             v = _fnum(r["list_usd_on_day"]) or 0.0; tot += v
-            if not (r["role"].startswith("overseer") or r["role"].startswith("eval")): att += v
+            if is_live_role(r): fw += v
+            elif not (r["role"].startswith("overseer") or r["role"].startswith("eval")): att += v
     except OSError: pass
     d["attended"] = {"usd": round(att, 2), "total_usd": round(tot, 2), "share_pct": round(100 * att / tot) if tot else None}
+    d["framework"] = {"usd": round(fw, 2)}   # live coordinator/strategist: excluded from the attended share
     return d
 
 def cmd_plan(argv):
@@ -369,6 +379,7 @@ def cmd_plan(argv):
         print(f"  7 d trend (last {len(d['trend'])} readings): " + " ".join(f"{t:g}%" for t in d["trend"]))
     a = d["attended"]
     print(f"  Attended, last 7 days: ${a['usd']:.2f} of ${a['total_usd']:.2f} list" + (f" ({a['share_pct']}%)" if a["share_pct"] is not None else ""))
+    print(f"  Framework (live coordinator/strategist, not in the attended share), last 7 days: ${d['framework']['usd']:.2f} list")
     if d["plan_7d_max_pct"] is not None: print(f"  Breaker: tick proposes-only above {d['plan_7d_max_pct']}% 7 d")
 
 def cmd_price(_):

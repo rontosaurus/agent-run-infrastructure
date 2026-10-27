@@ -47,17 +47,18 @@ class Fx(unittest.TestCase):
         self.calls = []
         self.failing = set()
         self.torrents, self.probe, self.db = TORRENTS, PROBE_IDLE, DB
+        self.jobs_doc = {"items": [{"metadata": {"name": "romm-backup-1"}, "status": {"succeeded": 1}}]}
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run_(self, argv, stdin=None, timeout=0):
         self.calls.append(argv)
-        key = {id(R.QBT_ARGV): "qbt", id(R.ROMM_SPEC_ARGV): "spec", id(R.DB_ARGV): "db", id(R.PROBE_ARGV): "probe"}[id(argv)]
+        key = {id(R.QBT_ARGV): "qbt", id(R.ROMM_SPEC_ARGV): "spec", id(R.DB_ARGV): "db", id(R.PROBE_ARGV): "probe", id(R.JOBS_ARGV): "jobs"}[id(argv)]
         if key in self.failing:
             raise P.SourceError("exit 1")
         return {"qbt": lambda: json.dumps(self.torrents), "spec": lambda: SPEC.replace("@RO@", self.ro), "db": lambda: self.db,
-                "probe": lambda: json.dumps(self.probe)}[key]()
+                "probe": lambda: json.dumps(self.probe), "jobs": lambda: json.dumps(self.jobs_doc)}[key]()
 
     def ctx(self, jobs=None):
         return {"run": self.run_, "cache": os.path.join(self.tmp, "cache"), "ro_root": self.ro,
@@ -129,6 +130,77 @@ class Sources(Fx):
         self.build(now=NOW + 60)
         self.assertEqual(sum(1 for c in self.calls if c is R.DB_ARGV), n + 1)      # scanning: re-read
 
+    # ---- conversion (80-adjutant-mod r2) ----
+    def convert_fx(self, hour=14, psp_lines=None, psx=False):
+        d = os.path.join(self.ro, "_romm-convert")
+        os.makedirs(d, exist_ok=True)
+        day = "2026-10-26T%02d:" % hour
+        lines = ["2026-10-26T09:00:00 HH1 start: 10 zips, 2 skipped (demo/beta/proto/sample/kiosk), 8 to do",
+                 "2026-10-26T09:01:00 ok Old (USA).iso crc=1 5 bytes 1s"]          # before the last start: the first run, replayed below
+        lines += ["%s00:00 HH1 start: 10 zips, 2 skipped (demo/beta/proto/sample/kiosk), 8 to do" % day,
+                  "%s00:01 ok-exists Old (USA).iso (5 bytes, size match)" % day]
+        lines += psp_lines if psp_lines is not None else [
+            "%s01:00 ok Alpha (USA).iso crc=1 5 bytes 1s" % day, "%s02:00 ok Beta (USA).iso crc=1 5 bytes 1s" % day,
+            "%s03:00 ok Gamma (USA).iso crc=1 5 bytes 1s" % day, "%s04:00 ok-dup-of-existing Delta (USA).iso == pre-existing X.iso (CRC+size equal)" % day,
+            "%s05:00 FAIL Eps (USA).zip: size mismatch" % day]
+        open(os.path.join(d, "hh1.log"), "w").write("\n".join(lines) + "\n")
+        open(os.path.join(d, "hh1.skipped.txt"), "w").write("a (Demo).zip\nb (Beta).zip\n")
+        if psx:
+            open(os.path.join(d, "psx.drop.txt"), "w").write("Some Demo CD (USA)\n")
+        self.jobs_doc = {"items": [{"metadata": {"name": "romm-convert-20261026", "creationTimestamp": "2026-10-26T14:00:00Z"}, "status": {"active": 1}}]}
+        return time.mktime(time.strptime("2026-10-26T%02d:30:00" % hour, "%Y-%m-%dT%H:%M:%S"))
+
+    def test_convert_absent_without_a_job(self):
+        self.convert_fx()
+        self.jobs_doc = {"items": [{"metadata": {"name": "romm-convert-old"}, "status": {"succeeded": 1, "completionTime": "2026-10-20T01:00:00Z",
+                                                                                        "conditions": [{"type": "Complete", "status": "True", "lastTransitionTime": "2026-10-20T01:00:00Z"}]}}]}
+        g = self.build(now=time.mktime(time.strptime("2026-10-26T14:30:00", "%Y-%m-%dT%H:%M:%S")))
+        self.assertNotIn("convert", self.items(g))
+
+    def test_convert_row_counts_fail_skipped_and_queued_phase(self):
+        now = self.convert_fx(psx=True)
+        g = self.build(now=now)
+        it = self.items(g)["convert"]
+        self.assertEqual(it["title"], "Conversion · romm-convert-20261026")
+        r = it["rows"][0]
+        self.assertTrue(r["text"].startswith("HH1 · 6/8 · 3 new · 1 had · 1 dup · 1 fail · 2 demos skipped · last: "), r["text"])   # Old (USA) replayed as had; run 1 not counted
+        self.assertIn("ETA ", r["text"])
+        self.assertEqual(r["tone"], "warn")                                                   # a fail line
+        self.assertEqual(r["pct"], 75.0)
+        self.assertEqual(it["rows"][1]["text"], "C1 · queued (after HH1)")
+        self.assertNotIn("paused", r["text"])
+
+    def test_convert_pause_window_is_read_from_run_py(self):
+        self.assertEqual(R.pause_window(), (18, 22))
+        now = self.convert_fx(hour=19)
+        r = self.items(self.build(now=now))["convert"]["rows"][0]["text"]
+        self.assertIn("paused for evening streaming", r)
+        self.assertNotIn("ETA", r)
+
+    def test_convert_stopped_and_done_phases(self):
+        now = self.convert_fx(psp_lines=["2026-10-26T14:01:00 ok A.iso crc=1 5 bytes 1s", "2026-10-26T14:02:00 HH1 done: ok=1 fail=0 of 8"])
+        self.assertTrue(self.items(self.build(now=now))["convert"]["rows"][0]["text"].endswith("done"))
+        self.convert_fx(psp_lines=["2026-10-26T14:01:00 ok A.iso crc=1 5 bytes 1s"])
+        self.jobs_doc = {"items": [{"metadata": {"name": "romm-convert-1"}, "status": {"failed": 1, "conditions": [{"type": "Failed", "status": "True", "lastTransitionTime": "2026-10-26T19:00:00Z"}]}}]}
+        r = self.items(self.build(now=time.mktime(time.strptime("2026-10-26T14:30:00", "%Y-%m-%dT%H:%M:%S"))))["convert"]["rows"][0]
+        self.assertIn("stopped", r["text"])
+        self.assertEqual(r["tone"], "warn")
+
+    def test_library_rows_say_converting_and_add_the_unmounted_phase(self):
+        now = self.convert_fx(psx=True)
+        self.db = "1\thh2\t3\t2\t0\n2\tc2\t2\t2\t0\n"
+        rows = [r["text"] for r in self.items(self.build(now=now))["library"]["rows"]]
+        self.assertIn("C1 · not in RomM yet · queued", rows)
+        self.assertTrue(any(t.startswith("hh2 3/3 files") for t in rows))                    # no conversion for hh2: unchanged
+        self.assertIn("HH1 · not in RomM yet · converting", rows)                            # hh1 is not mounted in the fixture
+        shutil.copy(os.path.join(self.ro, "_romm-convert", "hh1.log"), os.path.join(self.ro, "_romm-convert", "c2.log"))
+        rows = [r["text"] for r in self.items(self.build(now=now))["library"]["rows"]]
+        self.assertIn("c2 2/2 in RomM · converting, scan after", rows)                      # mounted + converting: the bare count is replaced
+
+    def test_convert_unavailable_when_jobs_read_fails(self):
+        self.failing = {"jobs"}
+        self.assertEqual(self.items(self.build())["convert"]["status"], "unavailable")
+
     def test_each_source_failing_is_its_own_unavailable_item(self):
         for k, kind in (("qbt", "downloads"), ("db", "library"), ("probe", "scan"), ("spec", "library")):
             self.failing = {k}
@@ -168,7 +240,7 @@ class Sources(Fx):
         self.probe = PROBE_RUN
         self.build()
         for c in self.calls:
-            self.assertTrue(any(c is a for a in (R.QBT_ARGV, R.ROMM_SPEC_ARGV, R.DB_ARGV, R.PROBE_ARGV)))
+            self.assertTrue(any(c is a for a in (R.QBT_ARGV, R.ROMM_SPEC_ARGV, R.DB_ARGV, R.PROBE_ARGV, R.JOBS_ARGV)))
         flat = json.dumps([R.QBT_ARGV, R.ROMM_SPEC_ARGV, R.DB_ARGV, R.PROBE_ARGV])
         self.assertIn("$MARIADB_PASSWORD", flat)                  # expanded inside the pod, not here
         self.assertIn("MYSQL_PWD=", flat)                         # so it is not on the mariadb command line either
@@ -288,7 +360,7 @@ class Wiring(Fx):
         self.assertEqual(r.returncode, 0, r.stderr)
         d = json.load(open(os.path.join(out, "pipelines.json")))
         kinds = {i["kind"]: i for i in d["groups"][0]["items"]}
-        self.assertEqual({k: v["status"] for k, v in kinds.items()}, {"downloads": "unavailable", "library": "unavailable", "scan": "unavailable", "jobs": "ok"})
+        self.assertEqual({k: v["status"] for k, v in kinds.items()}, {"downloads": "unavailable", "convert": "unavailable", "library": "unavailable", "scan": "unavailable", "jobs": "ok"})
         self.assertEqual(sorted(os.listdir(out)), sorted(before + ["pipelines.json"]))
         env["PATH"] = os.environ["PATH"]
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)

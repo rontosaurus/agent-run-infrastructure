@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# handoff — the adjutant's side of the coordinator channel (80-coordinator-live §5). The FILE is the channel; the message is a pointer.
+#   handoff new --topic "<square> <name>" --id <initiative id|-> [--review design] --words <file|-> --what "<…>" --oob "<…>"
+#               [--go 'GO ask #N: "…"'] <slug>
+#       numbers agents/state/handoffs/<date>-<n>-<slug>.md, writes the front matter (from: = field 1 of star-ADJ, else star-LORD),
+#       commits it on main with commit-push (the open-check reads main), then PRINTS the pointer line for the adjutant to SendMessage
+#       to the star-COORD session — or says "no coordinator live" (bash cannot SendMessage; no model is spent here).
+#   handoff close <path>   status: closed, commit      handoff list   open handoffs (path · id · topic)
+# Refused for the roles coordinator and strategist (a session cannot author what it acts on). Env: AGENTS_REPO (tests).
+set -euo pipefail
+REPO=${AGENTS_REPO:-/home/agent/framework}
+SD=$REPO/agents/state/sessions; HD=$REPO/agents/state/handoffs
+die() { echo "handoff: $*" >&2; exit "${2:-1}"; }
+role=interactive   # role.sh: the tree's coordinator/strategist beats $AGENT_ROLE
+if [ -x "$REPO/agents/lib/role.sh" ]; then role=$("$REPO/agents/lib/role.sh" role 2>/dev/null || echo interactive)
+elif [ -n "${AGENT_ROLE:-}" ]; then role=$AGENT_ROLE; fi
+case "$role" in coordinator|strategist) die "refused: role $role may not write handoffs (the adjutant's)" 4;; esac
+cmd=${1:-}; [ $# -gt 0 ] && shift
+frontval() { sed -n "s/^$2: *//p" "$1" | head -1; }
+case "$cmd" in
+new)
+  topic=""; id=""; review=""; words=""; what=""; oob=""; go=""; slug=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --topic) topic=${2:?}; shift 2;; --id) id=${2:?}; shift 2;; --review) review=${2:?}; shift 2;; --words) words=${2:?}; shift 2;;
+    --what) what=${2:?}; shift 2;; --oob) oob=${2:?}; shift 2;; --go) go=${2:?}; shift 2;;
+    -*) die "unknown option $1" 2;; *) slug=$1; shift;; esac; done
+  [ -n "$topic" ] && [ -n "$id" ] && [ -n "$words" ] && [ -n "$what" ] && [ -n "$oob" ] && [ -n "$slug" ] || die 'usage: handoff new --topic "<square> <name>" --id <id|-> [--review design] --words <file|-> --what "…" --oob "…" [--go "…"] <slug>' 2
+  [[ "$slug" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "slug must be lowercase letters, digits, hyphens" 2
+  [ -z "$review" ] || [ "$review" = design ] || die "--review takes only: design" 2
+  [ "$id" = - ] || [[ "$id" =~ ^[0-9]{2}-[a-z0-9-]+$ ]] || die "--id must look like 40-bazarr-repoint, or -" 2
+  [ -z "$go" ] || [[ "$go" == 'GO ask #'* ]] || die '--go must start with: GO ask #N: "…"' 2
+  case "$topic$what$oob" in *$'\n'---$'\n'*) die "text may not contain a bare --- line" 2;; esac
+  from=""
+  for r in ADJ LORD; do from=$(cut -f1 "$SD/star-$r" 2>/dev/null || true); [ -n "$from" ] && break; done
+  [ -n "$from" ] || die "no star-ADJ or star-LORD session registered — nothing to put in from:"
+  if [ "$words" = - ]; then wtxt=$(cat); else [ -f "$words" ] || die "words file not found: $words" 2; wtxt=$(cat "$words"); fi
+  [ -n "$wtxt" ] || die "the owner's words are empty — a handoff carries them verbatim" 2
+  mkdir -p "$HD"; today=$(date +%F)
+  n=$(ls "$HD" 2>/dev/null | sed -n "s/^$today-\([0-9]*\)-.*/\1/p" | sort -n | tail -1); n=$(( ${n:-0} + 1 ))
+  f=$HD/$today-$n-$slug.md
+  { printf -- '---\nid: %s\ntopic: %s\nstatus: open\nfrom: %s\n' "$id" "$topic" "$from"
+    [ -z "$review" ] || printf 'review: %s\n' "$review"
+    printf -- '---\n## the owner'"'"'s words\n%s\n\n## What\n%s\n\n## Out of bounds\n%s\n' "$wtxt" "$what" "$oob"
+    [ -z "$go" ] || printf '\n## Go\n%s\n' "$go"; } > "$f"
+  "$REPO/agents/bin/commit-push" -C "$REPO" -m "handoff: $today-$n-$slug.md" "$f" >&2 || die "commit failed — $f is written but NOT on main; no pointer sent" 1
+  echo "$f"
+  coord=$(cut -f1 "$SD/star-COORD" 2>/dev/null || true)
+  if [ -n "$coord" ]; then echo "send to $(cut -f2 "$SD/star-COORD") ($coord): handoff ready: $f"
+  else echo "no coordinator live — the handoff is committed; open the day's coordinator, then send: handoff ready: $f"; fi;;
+close)
+  f=${1:?usage: handoff close <path>}; case "$f" in /*) ;; *) f=$REPO/$f;; esac
+  case "$(readlink -f "$f")" in "$(readlink -f "$HD")"/*) ;; *) die "not under $HD" 2;; esac
+  [ -f "$f" ] || die "not found: $f" 2
+  grep -q '^status: open$' "$f" || die "$f is not open" 1
+  sed -i '0,/^status: open$/s//status: closed/' "$f"
+  "$REPO/agents/bin/commit-push" -C "$REPO" -m "handoff closed: $(basename "$f" .md)" "$f" >&2 || die "commit failed — status changed locally only"
+  echo "closed $f";;
+list)
+  for f in "$HD"/*.md; do [ -e "$f" ] || continue
+    [ "$(frontval "$f" status)" = open ] && printf '%s\t%s\t%s\n' "$f" "$(frontval "$f" id)" "$(frontval "$f" topic)"; done; true;;
+*) die 'usage: handoff new|close|list (see the header)' 2;;
+esac

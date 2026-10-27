@@ -23,11 +23,16 @@ the framework.* You run **with the owner in the session**; you do not run unatte
    budgets — ranked by evidence. Discuss with the owner; make the ones agreed.
 5. Log the review in spec 80 (Status + Log), append a `<!-- overmind review YYYY-MM-DD -->` marker to
    `notes-to-overmind.md`, commit, push.
-6. **Close the session here.** The overmind runs on whatever model the owner's session runs (review 5 ran on Opus — Fable is not required); overlord work that follows a review (dispatching
-   what the review agreed, merging, answering asks) starts in a **fresh** `/overlord` session on Opus — say
-   so to the owner rather than carrying on — and retitle this session `✓ MIND - …` per
-   `session-title.md` "On close". Review 4 (09-30): the third review's session ran the overlord on
-   Fable for ~6 h, incl. an ~$11 resume after a 4 h idle; that was the single largest cost of the day.
+6. **Framework work stays here; the rest goes to the adjutant** (the owner, 2026-10-26). Anything under `agents/**` or spec 80 —
+   briefs, dispatching framework initiatives, reading and verifying their reports, security reads of framework code,
+   merging — is the overmind's, end to end. The adjutant never judges a change to its own rules. The overmind is
+   The owner's thinking partner for the framework, so it runs on **Fable or Opus 5.5**. Like the adjutant, it **delegates the
+   doing**: `worker` for edits and fixes, `verifier` to rerun attestations, `scout` for inventory, `security` for merge-gate
+   reads, at their own model rows. It keeps the judgment: the bar, the design, whether a report holds. Non-framework
+   follow-up (household initiatives, asks, incidents) goes to a fresh `/adjutant` session; say so to the owner rather than
+   doing it here. When the framework work is done, close the session: retitle it `✓ MIND - …` per `session-title.md` "On close".
+   (Review 4, 09-30: a Fable session ran ~6 h of *household* overlord work, incl. an ~$11 resume after a 4 h idle. The cost
+   lesson is to delegate execution and close when done, not to send framework work to the adjutant.)
 
 **Rotation.** At the H6 notice, or when the owner says "rotate", run `agents/prompts/rotation.md` (carry → successor → star → ✓ → archive).
 

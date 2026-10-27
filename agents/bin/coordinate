@@ -20,7 +20,7 @@ and, if the run is killed or leaves the file shorter than it found it, the snaps
 appended — so a kill leaves no dirty shared state. A ledger row goes to costs.tsv (id `coordinate`, origin attended|unattended;
 only unattended counts toward the ceiling, and an unattended run exits first when the ceiling is spent).
 """
-import argparse, datetime as dt, json, os, re, shlex, subprocess, sys, time
+import argparse, datetime as dt, json, os, re, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SELF = Path(__file__).resolve().parents[2]
@@ -130,10 +130,37 @@ def rules(ask_rel):
     return allow, DENY
 
 
-def build(claude, repo, prompt, model, turns, usd, ask_rel, role_prompt=True):
+LIVE_HDR = re.compile(r"^## Live session\s*$")
+
+
+def headless_prompt(text):
+    """coordinator.md minus its `## Live session` section (a section runs to the next `## ` header). The live section is for the persistent
+    coordinator session (80-coordinator-live); a headless run must never load it. No such header -> the whole file."""
+    out, skip = [], False
+    for line in text.splitlines(keepends=True):
+        if LIVE_HDR.match(line):
+            skip = True
+            continue
+        if skip and line.startswith("## "):
+            skip = False
+        if not skip:
+            out.append(line)
+    return "".join(out)
+
+
+def prompt_file(keep=False):
+    """Write the assembled headless system prompt to a temp file and return its path."""
+    src = SELF / "agents/prompts/coordinator.md"
+    fd, name = tempfile.mkstemp(prefix="coordinator-headless-", suffix=".md")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(headless_prompt(src.read_text()))
+    return name
+
+
+def build(claude, repo, prompt, model, turns, usd, ask_rel, role_prompt=True, sys_file=None):
     allow, deny = rules(ask_rel)
     return [claude, "-p", prompt, "--model", model, "--max-turns", str(turns), "--max-budget-usd", str(usd),
-            *(["--append-system-prompt-file", str(SELF / "agents/prompts/coordinator.md")] if role_prompt else []),   # a probe tests the rules, not the model's obedience
+            *(["--append-system-prompt-file", sys_file or prompt_file()] if role_prompt else []),   # a probe tests the rules, not the model's obedience
             "--permission-mode", "dontAsk", "--allowedTools", *allow, "--disallowedTools", *deny,
             "--output-format", "stream-json", "--verbose"]
 
@@ -175,10 +202,13 @@ def run_sync(a, repo, p):
     snap.write_bytes(orig)
     ask_rel = os.path.relpath(p, repo)
     claude = os.environ.get("CLAUDE_BIN", "/home/agent/.local/bin/claude")
-    prompt = ("COORDINATE\nNow: %s\nAsk file: %s\nRead agents/prompts/coordinator.md, then the ask file, gather the facts, and append one View to the ask file.\n"
+    prompt = ("COORDINATE\nNow: %s\nAsk file: %s\nYour instructions are already in the system prompt (do not open agents/prompts/coordinator.md). "
+              "Read the ask file, gather the facts, and append one View to the ask file.\n"
               % (dt.datetime.now().astimezone().isoformat(timespec="seconds"), ask_rel))
-    cmd = build(claude, repo, prompt, "sonnet", a.turns, a.budget, ask_rel)
-    if a.dry:
+    sys_file = prompt_file()
+    cmd = build(claude, repo, prompt, "sonnet", a.turns, a.budget, ask_rel, sys_file=sys_file)
+    if a.dry:   # the assembled system prompt (coordinator.md minus `## Live session`) stays on disk so a caller can inspect it
+        print("system prompt (headless sections only): %s" % sys_file)
         print(" ".join(shlex.quote(x) for x in cmd))
         return 0
     env = child_env(repo, "coordinate")
@@ -196,6 +226,10 @@ def run_sync(a, repo, p):
                 pass
             rc = pr.wait()
     res = ledger(repo, "coordinate", "sonnet", stream, a.origin)
+    try:
+        os.unlink(sys_file)
+    except OSError:
+        pass
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     if p.is_symlink() or os.stat(p).st_ino != ino:   # swapped for a link or another file while it ran: write nothing through it
         st = os.stat(p)

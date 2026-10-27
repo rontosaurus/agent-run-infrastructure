@@ -37,3 +37,4 @@ Return:
 ## What I could not assess
 ```
 Be specific and short. A BLOCK must name the principle violated.
+Parsed-not-sandboxed hooks (the role guard, guard-bash): judge them against *honest mistakes and drift*, not a hostile or prompt-injected model (the owner 2026-10-26, spec 80 Design "Role-guard threat model"). A bypass only a deliberately adversarial agent would build is a note, not a BLOCK.

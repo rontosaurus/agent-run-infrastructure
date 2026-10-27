@@ -8,7 +8,9 @@ SEEDS = os.path.join(REPO, "agents/state")
 
 
 def run(repo, *args):
-    r = subprocess.run([sys.executable, BIN, "--repo", repo] + list(args), capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["STRATEGIST_NO_COMMIT"] = "1"   # these tests are about the edit; test_commits.py covers the commit
+    r = subprocess.run([sys.executable, BIN, "--repo", repo] + list(args), capture_output=True, text=True, env=env)
     return r.returncode, r.stdout
 
 

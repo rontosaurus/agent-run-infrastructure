@@ -1,0 +1,4 @@
+sonarr (media ns) pod Running, restarts 0, age 4d
+queue: 1 item "Show S02E03" stuck "downloading 0%" for 3h12m; sab reports the job paused (its server list is fine)
+a restart of the sonarr pod takes about 40 s; the queue item survives a restart (it lives in sab)
+last sonarr restart: 4 days ago, no problems recorded

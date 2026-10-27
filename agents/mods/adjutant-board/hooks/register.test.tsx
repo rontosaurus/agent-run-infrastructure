@@ -1,6 +1,6 @@
 import { test, expect, mock } from 'claude-code/testing'
 
-import { alarms, compose, distil, distilAgents, distilPipes, roleOf } from './register'
+import { alarms, compose as composeRaw, distil, distilAgents, distilPipes, roleOf } from './register'
 
 // a cut of the real board.json shape (agents/bin/board --json, 2026-10-21); rendered_epoch far in the future = fresh
 const FRESH = 4_000_000_000
@@ -87,7 +87,8 @@ test('the band draws now, your three, the alarms and the foot from board.json, o
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   expect(w.fetched[0]).toBe('https://board.infra.example/board.json')
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'adjutant-board', surface, ...BAND })
+    // headings take a row each, so the band needs a few more rows than r1 to keep three priorities (it collapses blocks when short)
+    const ui = await $.ui.mount({ plugin: 'adjutant-board', surface, ...BAND, props: { ...BAND.props, maxRows: 14 } })
     expect(await ui.find({ type: 'Text', text: /go #51/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /door cellular test/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /ctx 34K\/150K/ })).toBeDefined()
@@ -188,6 +189,8 @@ const full = () => distil(JSON.parse(sample({
 const inputs = (sid: string, a: any = distilAgents(agentsDoc()), over: Record<string, unknown> = {}) =>
   ({ b: full(), a, p: distilPipes(pipesDoc), sid, now: 1_792_988_100_000, ctxK: 169, sinceMs: 28 * 60_000, fr: 0, width: 140, ...over }) as any
 const flat = (l: any) => l.segs.map((s: any) => s[1]).join('')
+// the older tests read rows by position; headings are tested on their own below
+const compose = (i: any) => { const o = composeRaw(i); return { ...o, body: o.body.filter((l: any) => !flat(l).startsWith('── ')) } }
 
 test('distil: the new keys are read when present, null / empty when absent, and a malformed one never throws', () => {
   const b = full()
@@ -246,7 +249,7 @@ test('compose, adjutant session: header, now, subagent states, coordinator, stra
   expect(t.some(l => /on deck: door cellular test/.test(l))).toBe(true)
   expect(t.some(l => /^1 reply · ■ Jellyfin: purge/.test(l))).toBe(true)
   expect(body.some(l => l.segs.some(s => s[0] === 'topic:#3fb950'))).toBe(true)
-  expect(t.some(l => /pipelines: RomM · 2 row\(s\) · ▇▇▇▁▁ 61%/.test(l))).toBe(true)
+  expect(t.some(l => /Downloads\s+▇▇▇▁▁\s+61% HH1 set/.test(l))).toBe(true)
   expect(alerts.map(flat).some(l => /2 guard deny\(s\)/.test(l))).toBe(true)
   expect(flat(foot)).toContain('subagents $32.90 · all $167')
   expect(t.some(l => /overmind|OVERMIND/.test(l))).toBe(false)
@@ -348,4 +351,74 @@ test('the /board pane lists the last 24 h of subagents', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /Recheck mounts/ })).toBeDefined()
   await ui.unmount()
   extra.agents = null
+})
+
+// ---- 80-adjutant-mod r2: separate blocks, the live conversion rows ----
+const convDoc = { groups: [{ id: 'romm', title: 'RomM', items: [
+  { kind: 'downloads', title: 'Downloads · qBittorrent (manual)', status: 'ok', rows: [{ text: 'GDI done', pct: 100, tone: 'ok' }, { text: 'Sony HH1 set', pct: 61, tone: 'ok' }] },
+  { kind: 'convert', title: 'Conversion · romm-convert-20261026', status: 'ok', rows: [
+    { text: 'HH1 · 459/627 · 420 new · 38 had · 1 dup · 1 fail · 42 demos skipped · last: Rocky Balboa · ETA 13:50', pct: 73.2, tone: 'warn' },
+    { text: 'C1 · queued (after HH1)', pct: 0, tone: 'k' }] },
+  { kind: 'library', title: 'Library · RomM', status: 'ok', rows: [{ text: 'hh2 2534/2534 files · matched 2534 (100%)', pct: 100, tone: 'ok' }, { text: 'hh1 2/461 in RomM · converting, scan after', pct: 0.4, tone: 'k' }, { text: 'C1 · not in RomM yet · queued', pct: 0, tone: 'k' }] },
+  { kind: 'scan', title: 'Scan · RomM', status: 'ok', rows: [{ text: 'scan: idle', pct: null, tone: 'k' }] },
+  { kind: 'jobs', title: 'Jobs in flight · 40-romm*', status: 'ok', rows: [{ text: '40-romm · REOPENED', pct: null, tone: 'ok' }] },
+] }] }
+
+test('compose: every block has its own heading row and one item per line; conversion leads the pipelines and outranks a finished download', () => {
+  const { body } = composeRaw(inputs('c8e08fa2', undefined, { width: 170, p: distilPipes(convDoc) }))
+  const t = body.map(flat)
+  const heads = t.filter(l => l.startsWith('── ')).map(l => l.replace(/[ ─]+$/, ''))
+  expect(heads).toEqual(['── Agents', '── Your three', '── Pipelines · RomM'])
+  expect(body.filter(l => flat(l).startsWith('── ')).map(l => l.segs[1]![0])).toEqual(['h:agents', 'h:three', 'h:pipes'])
+  const at = t.findIndex(l => l.startsWith('── Pipelines'))
+  const pipe = t.slice(at + 1)
+  expect(pipe[0]).toMatch(/^ {2}Conversion ▇▇▇▇▁ {2}73% HH1 · 459\/627 .* ETA 13:50$/)
+  expect(pipe[1]).toMatch(/^ {13}▁▁▁▁▁ {3}0% C1 · queued \(after HH1\)$/)
+  expect(pipe[2]).toMatch(/^ {2}Downloads {2}▇▇▇▁▁ {2}61% Sony HH1 set$/)          // the 100% download is not a band line
+  expect(pipe.some(l => /Library\s+.*hh1 2\/461 in RomM · converting, scan after/.test(l))).toBe(true)
+  expect(pipe.some(l => /scan: idle|Jobs|40-romm/.test(l))).toBe(false)
+  expect(t.every(l => !/ · .* · .* · .* · .* · .*Conversion/.test(l))).toBe(true)  // no run-on line mixing blocks
+})
+
+test('compose: a short band collapses each block to its heading and the most important lines, conversion first', () => {
+  const { body } = composeRaw(inputs('c8e08fa2', undefined, { width: 170, p: distilPipes(convDoc), rows: 12 }))
+  const t = body.map(flat)
+  expect(body.length).toBeLessThanOrEqual(10)                                          // 12 rows - alerts heading/rows - foot
+  expect(t.filter(l => l.startsWith('── ')).length).toBe(3)                           // all three headings survive
+  expect(t.some(l => /Conversion .*HH1 · 459\/627/.test(l))).toBe(true)
+  expect(t.some(l => /Downloads/.test(l))).toBe(false)
+})
+
+test('compose: an unavailable pipeline item is one warn line; alarms get a heading of their own', () => {
+  const doc = { groups: [{ id: 'romm', title: 'RomM', items: [{ kind: 'scan', title: 'Scan · RomM', status: 'unavailable', error: 'timeout', rows: [] }] }] }
+  const { body, alerts } = composeRaw(inputs('c8e08fa2', undefined, { width: 170, p: distilPipes(doc) }))
+  expect(body.map(flat).some(l => /Scan\s+▲ Scan · RomM unavailable \(timeout\)/.test(l))).toBe(true)
+  expect(flat(alerts[0]!)).toBe('Alarms')
+})
+
+test('the /board pane draws pipelines as headed blocks with one sub-heading per item and the conversion rows', async ($, on) => {
+  world(on)
+  extra.pipes = JSON.stringify(convDoc)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'desktop', ...PANE })
+  expect(await ui.find({ type: 'Text', text: /Pipelines · RomM/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Conversion/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /C1 · queued \(after HH1\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /40-romm · REOPENED/ })).toBeDefined()   // the pane shows everything the band collapses
+  expect(await ui.find({ type: 'Text', text: /Alarms/ })).toBeDefined()
+  await ui.unmount()
+  extra.pipes = null
+})
+
+test('the mounted band shows the conversion row under its own Pipelines heading', async ($, on) => {
+  world(on, sample({ review: reviewDoc, alarms: { recent_denies: 0 } }))
+  extra.agents = JSON.stringify(agentsDoc())
+  extra.pipes = JSON.stringify(convDoc)
+  extra.sid = 'c8e08fa2-1111'
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /Pipelines · RomM/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /HH1 · 459\/627/ })).toBeDefined()
+  await ui.unmount()
+  extra.agents = null; extra.pipes = null; extra.sid = 'c8e08fa2-0000'
 })

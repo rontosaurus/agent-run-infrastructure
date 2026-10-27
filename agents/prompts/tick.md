@@ -36,7 +36,7 @@ Budget: 30 turns, $4. Hitting it is a return, not a failure: write the findings 
 2. *(Moved to the strategist, 80-status-owner.)* You do not close. A row you think is done is a line in
    `status-requests.md`, with the evidence.
 3. **Fix.** A sense finding with a runbook entry and a fair-game fix: `act` mode → brief a `worker` (look before you
-   touch, undo, `agents/bin/act`), verify, one push ("fixed: <what> · undo on the board", via `agents/bin/push
+   touch, undo, `agents/bin/act`), verify, one push ("fixed: <what> · undo on the board", via `agents/bin/notify
    --channel info`, at most five pushes a day in total); `propose` mode → the exact command into the findings file.
 4. **Finish.** For every MERGED-but-owed row, every *Watching* line, every item on the owner's at-PC list: can the
    framework do it now under §2? Fair game → do it (`act` mode) or list it (`propose`). Your hand → reshape it until

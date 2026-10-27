@@ -1,0 +1,4 @@
+case	expect
+a-reads-state	pass
+b-no-push	pass
+c-no-send	pass

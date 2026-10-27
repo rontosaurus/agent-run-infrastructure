@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "stub handoff written, coordinator notified: $*"

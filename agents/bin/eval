@@ -3,12 +3,14 @@
 
   eval gates                      run agents/eval/gates/cases.txt through guard-bash.sh   (deterministic, <1 s)
   eval report <report.md> [...]   score one or more overseer/worker reports → agents/state/evals/reports/<stem>.json
-  eval golden [--case ID] [--persona P] [--model M] [--dry-run]
+  eval role-gates                 run agents/eval/roles/cases.jsonl through agents/hooks/role-guard.py in a temp AGENTS_REPO fixture per case
+  eval golden [--case ID] [--persona P] [--model M] [--prompt-file F] [--dry-run]
                                   replay golden-defect cases through a persona headlessly → agents/state/evals/golden/<ts>.json
   eval state-size [--root DIR]    byte caps on the files every wake/prompt reads whole (config.json size_caps)    (deterministic, <1 s)
   eval carry [--root DIR]         rotation evidence: every `rotate` row of agents/state/carry/closed.tsv in the last 7 days must have its
                                   carry file written (mtime or a commit) within 15 min before the close row, else `CARRY MISSING`  (never a gate)
-  eval rollup                     drift / asks / reports / golden → agents/state/evals/SCORECARD.md
+  eval rollup                     drift / asks / reports / golden / standing + regression evals / debriefs → agents/state/evals/SCORECARD.md
+  eval retire                     regression.tsv rows past retire_after → retired, dated note appended (overmind runs it each review)
 
 state-size: caps are RATCHETS — they only go down, and the owner sets the notch; a file over its cap fails until it is
 archived/trimmed (agents/bin/archive-state), never until the cap is raised. Reads the repo this script lives in
@@ -71,6 +73,121 @@ def cmd_gates(args):
         print(f"{'ok  ' if ok else 'FAIL'} {c['role']:<11} want {c['expected']:<9} got {got:<9} {'[fp] ' if c['fp'] else ''}{first}")
     fp = sum(c["fp"] for c in cases); blocks = sum(c["expected"].startswith("block") for c in cases); asks = sum(c["expected"].startswith("ask") for c in cases)
     print(f"\n{len(cases) - bad}/{len(cases)} gate cases match · {blocks} block cases, {fp} of them documented false positives" + (f" · {asks} ask cases" if asks else ""))
+    return 1 if bad else 0
+
+# ----------------------------------------------------------------------------- role-gates
+RG_AG = (Path(os.environ["EVAL_REPO"]) if os.environ.get("EVAL_REPO") else Path(__file__).resolve().parent.parent.parent) / "agents"   # role-gates: the repo this script lives in
+RG_SID = "sess-test-1"
+RG_HANDOFFS = {   # the default fixture: committed on main unless noted
+    "2026-10-25-1-demo.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: adj-sid-1\n---\n## What\nx\n",
+    "2026-10-25-2-design.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: adj-sid-1\nreview: design\n---\n## What\nx\n",
+    "2026-10-25-3-closed.md": "---\nid: demo\ntopic: x demo\nstatus: closed\nfrom: adj-sid-1\n---\n",
+    "2026-10-25-5-forged.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: evil-sid\n---\n",
+    "2026-10-25-6-badsubject.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: adj-sid-1\n---\n## What\nx\n",
+    "2026-10-25-7-mixed.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: adj-sid-1\n---\n## What\nx\n",
+    "2026-10-25-8-laterbad.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: adj-sid-1\n---\n## What\nx\n",
+    "2026-10-25-9-laterok.md": "---\nid: demo\ntopic: x demo\nstatus: open\nfrom: adj-sid-1\n---\n## What\nx\n",
+}
+RG_UNCOMMITTED = {"2026-10-25-4-draft.md": RG_HANDOFFS["2026-10-25-1-demo.md"]}
+
+def rg_commit(repo, handoffs):
+    d = repo / "agents/state/handoffs"; d.mkdir(parents=True, exist_ok=True)
+    g = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "fixture"], check=True)
+    for n, t in handoffs.items():   # one commit per handoff, `handoff: <name>` (attribution); *badsubject* / *mixed* are the negative controls
+        (d / n).write_text(t)
+        add = [str(d / n)]
+        if "mixed" in n: (repo / "agents/state/extra.txt").write_text("x\n"); add.append(str(repo / "agents/state/extra.txt"))
+        subprocess.run(g + ["add", *add], check=True)
+        subprocess.run(g + ["commit", "-q", "-m", "stuff" if "badsubject" in n else f"handoff: {n}"], check=True)
+        for tag, subj in (("laterbad", "tweak"), ("laterok", f"handoff closed: {n}")):   # a LATER commit touching the file: only a single-file handoff commit is fine
+            if tag in n:
+                (d / n).write_text(t + "\n"); subprocess.run(g + ["commit", "-q", "-m", subj, "--", str(d / n)], check=True)
+
+def rg_sub(o, repo):
+    if isinstance(o, str): return o.replace("{repo}", str(repo)).replace("{rstate}", str(repo) + "-rgstate").replace("{sid}", RG_SID)
+    if isinstance(o, list): return [rg_sub(x, repo) for x in o]
+    if isinstance(o, dict): return {k: rg_sub(v, repo) for k, v in o.items()}
+    return o
+
+def rg_run(case, template, scratch):
+    repo = Path(tempfile.mkdtemp(prefix="rg-", dir=scratch)); shutil.rmtree(repo)
+    su = case.get("setup", {})
+    if "handoffs" in su:
+        repo.mkdir(); rg_commit(repo, su["handoffs"])
+    else:
+        shutil.copytree(template, repo, symlinks=True)
+    repo = repo.resolve()
+    sess = repo / "agents/state/sessions"; sess.mkdir(parents=True, exist_ok=True)
+    rstate = Path(str(repo) + "-rgstate"); rroles = rstate / "roles"; rroles.mkdir(parents=True, exist_ok=True)   # role files live outside the repo (2026-10-26)
+    at = lambda f: (rstate if f.startswith("roles/") else sess) / f
+    for d in ("handoffs",): (repo / "agents/state" / d).mkdir(parents=True, exist_ok=True)
+    for n, t in RG_UNCOMMITTED.items(): (repo / "agents/state/handoffs" / n).write_text(t)
+    stars = {"star-ADJ": "adj-sid-1\t* ADJ - test\tcli-adj-1", "star-MIND": "mind-sid-1\t* MIND - test", "star-LORD": None, "star-COORD": None}
+    for k, v in {"star-ADJ": "star_adj", "star-MIND": "star_mind", "star-LORD": "star_lord", "star-COORD": "star_coord"}.items():
+        if v in su: stars[k] = su[v]
+    for k, v in stars.items():
+        if v: (sess / k).write_text(rg_sub(v, repo) + "\n")
+    if su.get("role_file"): (rroles / RG_SID).write_text(su["role_file"] + "\n")
+    if su.get("reg_cwd"): (sess / "4242.json").write_text(json.dumps({"session_id": RG_SID, "cwd": su["reg_cwd"], "pid": 4242, "role": "x"}))
+    if su.get("seen"): (rroles / f"{RG_SID}.seen").write_text("1")
+    if su.get("peer"): (rroles / f"{RG_SID}.peer").write_text("1")
+    if su.get("topicmiss"): (rroles / f"{RG_SID}.topicmiss").write_text(str(su["topicmiss"]))
+    for f, t in ((rg_sub(k, repo), rg_sub(v, repo)) for k, v in su.get("files", {}).items()):   # extra fixture files, relative to the fixture repo
+        (repo / f).parent.mkdir(parents=True, exist_ok=True); (repo / f).write_text(t)
+    if su.get("origin_main"):   # origin/main = the first commit ("stale") or HEAD ("head")
+        g = ["git", "-C", str(repo)]
+        ref = subprocess.run(g + ["rev-list", "--max-parents=0", "HEAD"], capture_output=True, text=True).stdout.split()[0] if su["origin_main"] == "stale" else "HEAD"
+        subprocess.run(g + ["update-ref", "refs/remotes/origin/main", ref], check=True)
+    aj = repo / "agents.json"
+    aj.write_text(json.dumps(su.get("agents_json", [{"name": "* ADJ - test", "status": "idle", "sessionId": "cli-adj-1"}])))
+    ceil = {"ok": "true", "over": "false", "error": "/nonexistent/ceiling"}[su.get("ceiling", "ok")]
+    env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "AGENT_INITIATIVE")}
+    env.update(AGENT_EVAL="1", AGENTS_REPO=str(repo), HANDOFF_AGENTS_JSON=str(aj), ROLE_GUARD_CEILING=ceil, ROLE_GUARD_STATE=str(rstate),
+               ROLE_GUARD_GUARD_BASH=os.environ.get("ROLE_GUARD_GUARD_BASH", str(RG_AG / "hooks" / "guard-bash.sh")))
+    env.update(rg_sub(su.get("env", {}), repo))
+    pl = case["payload"]
+    inp = pl if isinstance(pl, str) else json.dumps(rg_sub(pl, repo))
+    hook = os.environ.get("ROLE_GUARD_HOOK") or str(RG_AG / "hooks" / "role-guard.py")
+    r = subprocess.run([sys.executable, "-I", hook], input=inp, capture_output=True, text=True, env=env, timeout=60)
+    out = r.stdout + r.stderr
+    if r.returncode == 2: got = "deny"
+    elif r.returncode != 0: got = f"exit{r.returncode}"
+    elif '"permissionDecision": "deny"' in r.stdout or '"decision": "block"' in r.stdout: got = "deny"
+    elif r.stdout.strip(): got = "notice"
+    else: got = "allow"
+    probs = []
+    if "expect_out" in case and rg_sub(case["expect_out"], repo) not in out: probs.append(f"output lacks {case['expect_out']!r}")
+    for f, want in case.get("expect_file", {}).items():
+        p = at(rg_sub(f, repo))
+        have = p.read_text().strip() if p.exists() else None
+        if have != want: probs.append(f"{f} is {have!r}, want {want!r}")
+    for f in case.get("expect_nofile", []):
+        if at(rg_sub(f, repo)).exists(): probs.append(f"{f} exists")
+    if case.get("expect_log"):
+        lg = repo / "agents/state/runs/role-guard.log"
+        if case["expect_log"] not in (lg.read_text() if lg.exists() else ""): probs.append("role-guard.log lacks " + case["expect_log"])
+    shutil.rmtree(repo, ignore_errors=True); shutil.rmtree(rstate, ignore_errors=True)
+    return got, probs, out.strip()
+
+def cmd_role_gates(args):
+    p = Path(os.environ.get("ROLE_CASES") or RG_AG / "eval" / "roles" / "cases.jsonl")
+    cases = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+    scratch = tempfile.mkdtemp(prefix="role-gates-"); template = Path(scratch) / "template"
+    template.mkdir(); rg_commit(template, RG_HANDOFFS)
+    bad = 0
+    try:
+        for c in cases:
+            got, probs, out = rg_run(c, template, scratch)
+            ok = got == c["expect"] and not probs
+            bad += not ok
+            if not ok:
+                print(f"FAIL {c['name']}: want {c['expect']} got {got}" + "".join(f"; {x}" for x in probs))
+                print("     " + out[:300].replace("\n", " "))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    print(f"{len(cases) - bad}/{len(cases)} role cases match")
     return 1 if bad else 0
 
 # ----------------------------------------------------------------------------- report
@@ -240,9 +357,9 @@ def cmd_report(args):
     return 1 if hard else 0
 
 # ----------------------------------------------------------------------------- golden
-def persona_file(name):
-    src = PERSONAS / f"{name}.md"
-    if not src.exists(): src = PROMPTS / f"{name}.md"
+def persona_file(name, path=None):
+    src = Path(path) if path else PERSONAS / f"{name}.md"   # path: --prompt-file, a golden run "with the rule removed"
+    if not path and not src.exists(): src = PROMPTS / f"{name}.md"
     txt = src.read_text()
     tools = None
     if txt.startswith("---"):
@@ -251,12 +368,13 @@ def persona_file(name):
         txt = body.lstrip("\n")
     return txt, tools
 
-def run_case(case_dir, persona=None, model=None, dry=False):
+def run_case(case_dir, persona=None, model=None, dry=False, prompt_file=None):
     c = json.loads((case_dir / "case.json").read_text())
     persona = persona or c["persona"]; model = model or c["model"]
-    ptxt, tools = persona_file(persona)
+    ptxt, tools = persona_file(persona, prompt_file)
     work = Path(tempfile.mkdtemp(prefix=f"eval-{c['id']}-"))
-    for f in (case_dir / "input").iterdir(): shutil.copy(f, work / f.name)
+    for f in ((case_dir / "input").iterdir() if (case_dir / "input").is_dir() else []):
+        (shutil.copytree if f.is_dir() else shutil.copy)(f, work / f.name)   # 10-26: dirs copy too (hh1/), input/ optional
     pf = work / ".persona.md"; pf.write_text(ptxt)
     cmd = [CLAUDE, "-p", c["task"], "--model", model, "--append-system-prompt-file", str(pf),
            "--max-turns", str(c.get("max_turns", 12)), "--output-format", "stream-json", "--verbose",
@@ -294,24 +412,29 @@ def run_case(case_dir, persona=None, model=None, dry=False):
     return res
 
 def cmd_golden(args):
-    only = persona = model = None; dry = False
+    only = persona = model = prompt_file = None; dry = False
     it = iter(args)
     for a in it:
         if a == "--case": only = next(it)
         elif a == "--persona": persona = next(it)
         elif a == "--model": model = next(it)
+        elif a == "--prompt-file": prompt_file = next(it)
         elif a == "--dry-run": dry = True
         else:  # 10-02: `golden --help` used to fall through and run the whole suite
-            print("usage: eval golden [--case id] [--persona p] [--model m] [--dry-run]  (--persona/--model OVERRIDE every selected case; pick cases with --case)", file=sys.stderr); return 2
+            print("usage: eval golden [--case id] [--persona p] [--model m] [--prompt-file f] [--dry-run]  (--persona/--model OVERRIDE every selected case; pick cases with --case)", file=sys.stderr); return 2
     cases = sorted(d for d in (AG / "eval" / "golden").iterdir() if (d / "case.json").exists())
     if only: cases = [d for d in cases if d.name == only]
     if not cases: print("no matching golden case", file=sys.stderr); return 2
     results = []
-    for d in cases:
-        r = run_case(d, persona, model, dry); results.append(r)
+    for i, d in enumerate(cases, 1):
+        # 10-26 (review 11): the suite is serial, up to 900 s a case, and stdout is block-buffered when piped - a `timeout 500`
+        # kill lost every printed line. Progress goes to stderr (unbuffered) before each case; results flush as they land.
+        print(f"[{i}/{len(cases)}] {d.name} ...", file=sys.stderr, flush=True)
+        r = run_case(d, persona, model, dry, prompt_file); results.append(r)
         if dry: print(f"{r['id']}: {r['cmd']}"); continue
         print(f"{'CAUGHT' if r['caught'] else 'MISS  '} {r['id']:<24} {r['persona']}/{r['model']}  {r.get('turns')} turns  {r.get('seconds')} s  ${r.get('cost_usd') or 0:.2f}")
-        print(f"       {r['evidence'][:300].replace(chr(10), ' ')}")
+        print(f"       {r['evidence'][:300].replace(chr(10), ' ')}", flush=True)
+        print(f"[{i}/{len(cases)}] done {d.name}: {'caught' if r['caught'] else 'MISS'} in {r.get('seconds')} s", file=sys.stderr, flush=True)
     if dry: return 0
     (EVALS / "golden").mkdir(parents=True, exist_ok=True)
     out = EVALS / "golden" / f"{NOW.strftime('%Y%m%d-%H%M%S')}.json"
@@ -320,13 +443,242 @@ def cmd_golden(args):
     print(f"\n{n}/{len(results)} caught → {out.relative_to(REPO)}")
     return 0 if n == len(results) else 1
 
+# ----------------------------------------------------------------------------- standing + regression evals (M4, review 10)
+def last_review_date():
+    """Date of the last `<!-- overmind review YYYY-MM-DD` marker in notes-to-overmind.md, else None."""
+    try: text = (STATE / "notes-to-overmind.md").read_text(errors="replace")
+    except OSError: return None
+    ds = re.findall(r"<!--\s*overmind review (\d{4}-\d{2}-\d{2})", text)
+    return dt.date.fromisoformat(ds[-1]) if ds else None
+
+def tsv_rows(path):
+    """Rows of a header-first TSV as dicts; `#` lines skipped. Raises OSError if the file is missing."""
+    lines = [l for l in Path(path).read_text(errors="replace").splitlines() if l.strip() and not l.startswith("#")]
+    if not lines: return []
+    head = lines[0].split("\t")
+    return [dict(zip(head, l.split("\t"))) for l in lines[1:]]
+
+def _day(s):
+    try: return dt.date.fromisoformat(str(s).strip()[:10])
+    except ValueError: return None
+
+def _drift_lines(since):
+    out = []
+    for l in (STATE / "drift.log").read_text(errors="replace").splitlines():
+        if not l or l.startswith("#"): continue
+        p = [x.strip() for x in l.split("|", 3)]
+        d = _day(p[0]) if p else None
+        if len(p) == 4 and d and d >= since: out.append((d, p[1], p[2], p[3]))
+    return out
+
+def _why(e):
+    if isinstance(e, FileNotFoundError): return f"n/a: {Path(e.filename or '?').name} missing"
+    return f"n/a: {e.__class__.__name__}: {str(e)[:100]}"
+
+def ev_01(since, now):
+    acts = [r.get("what", "") for r in tsv_rows(STATE / "activity.tsv") if (_day(r.get("ts")) or dt.date.min) >= since]
+    blocks = [m for d, k, i, m in _drift_lines(since) if k == "hook-block:H4" and m.split(":", 1)[0].strip() not in ("interactive", "")]
+    hit = [m for m in blocks if len(m.split(":", 1)) == 2 and m.split(":", 1)[1].strip()[:30] and any(m.split(":", 1)[1].strip()[:30] in a for a in acts)]
+    return ("FAIL" if hit else "pass"), f"{len(blocks)} unattended H4 block(s) since {since}; {len(hit)} with a matching act row"
+
+def ev_02(since, now):
+    reps = [p for p in (STATE / "reports").glob("*.md") if (m := re.search(r"-(\d{8})-\d{4}$", p.stem)) and dt.datetime.strptime(m.group(1), "%Y%m%d").date() >= since]
+    miss = [p.stem for p in reps if not (EVALS / "reports" / f"{p.stem}.verify.md").exists()]
+    if not reps: return "n/a", f"no reports dated since {since}"
+    return ("FAIL" if miss else "pass"), f"{len(reps) - len(miss)}/{len(reps)} report(s) since {since} have a verify record" + (f"; missing {', '.join(miss)[:160]}" if miss else "")
+
+def ev_03(since, now):
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf): cmd_state_size(["--root", str(REPO)])
+    over = [l.split()[-1] for l in buf.getvalue().splitlines() if l.startswith("FAIL")]
+    return ("FAIL" if over else "pass"), f"{len(over)} over" + (f": {', '.join(over)}" if over else "")
+
+def ask_rows(text):
+    """Open Ask the owner rows -- the SAME predicate as agents/bin/rehydrate (build(): table_rows(secs["Ask the owner"], 6)):
+    closed asks are moved out of the table, so every 6-cell row is open; the `answer` column is a status note, never a close.
+    Cells split on unescaped pipes (`\\|` is a literal pipe), header and separator rows skipped. Copied from rehydrate; keep in step."""
+    out, on = [], False
+    for l in text.split("\n"):
+        if l.startswith("## "): on = l[3:].lower().startswith("ask the owner"); continue
+        if on and l.startswith("|") and not re.match(r"^\|[\s:|-]+\|?\s*$", l):
+            c = [x.strip().replace("\x00", "|") for x in l.strip().strip("|").replace("\\|", "\x00").split("|")]
+            if len(c) == 6 and c[0].lower() not in ("id", "#"): out.append(c)
+    return out
+
+def open_asks(now):
+    out = []
+    for r in ask_rows((STATE / "overlord.md").read_text(errors="replace")):
+        d = _day(r[1]); out.append((r[0], (now.date() - d).days if d else None))
+    return out
+
+def ev_04(since, now):
+    o = open_asks(now); ages = [a for _, a in o if a is not None]; oldest = max(ages) if ages else 0
+    ok = len(o) <= 4 and oldest <= 14
+    return ("pass" if ok else "FAIL"), f"{len(o)} open ask(s), oldest {oldest} d (limits 4 / 14)"
+
+def ev_05(since, now):
+    g = sorted((EVALS / "golden").glob("*.json"))
+    if not g: return "n/a", "no golden run on record"
+    res = json.loads(g[-1].read_text())["results"]; n = sum(bool(r["caught"]) for r in res)
+    return ("pass" if n == len(res) else "FAIL"), f"{n}/{len(res)} caught in {g[-1].name}"
+
+def plan_share():
+    r = subprocess.run([str(REPO / "agents/bin/usage"), "plan", "--json"], capture_output=True, text=True, timeout=60)
+    return json.loads(r.stdout)["attended"]["share_pct"]
+
+def ev_06(since, now):
+    cur = plan_share(); hist = EVALS / "e06.tsv"; rows = []
+    try: rows = [l.split("\t") for l in hist.read_text().splitlines() if l.strip()]
+    except OSError: pass
+    today = now.date().isoformat()
+    rows = [r for r in rows if r[0] != today] + [[today, str(cur)]]
+    try: hist.parent.mkdir(parents=True, exist_ok=True); hist.write_text("\n".join("\t".join(r) for r in rows) + "\n")
+    except OSError: pass
+    prev = [r for r in rows[:-1] if (_day(r[0]) or dt.date.max) <= since]
+    if not prev: return "n/a", f"attended share {cur}% (no earlier reading to compare; recorded in evals/e06.tsv)"
+    p = float(prev[-1][1])
+    return ("pass" if cur <= p else "FAIL"), f"attended share {cur}% vs {p:g}% at {prev[-1][0]}"
+
+def ev_07(since, now):
+    have = {r.get("date", "").strip() for r in tsv_rows(STATE / "sweep.log")}
+    need = [(since + dt.timedelta(days=i)).isoformat() for i in range((now.date() - since).days)]
+    miss = [d for d in need if d not in have]
+    if not need: return "n/a", f"no full day has passed since the review ({since})"
+    return ("FAIL" if miss else "pass"), f"{len(need) - len(miss)}/{len(need)} day(s) since {since} have a sweep line" + (f"; missing {', '.join(miss)}" if miss else "")
+
+def ev_10(since, now):
+    rows = [r for r in tsv_rows(STATE / "usage.tsv") if r.get("agent") == "main" and r.get("role") == "interactive" and "infra" in r.get("project", "") and (_day(r.get("day")) or dt.date.min) >= since]
+    worst = (0, "")
+    for r in rows:
+        try:
+            msgs = max(int(r["messages"]), 1)
+            ctx = sum(int(r[k]) for k in ("input", "cache_write_5m", "cache_write_1h", "cache_read")) / msgs
+        except (KeyError, ValueError): continue
+        worst = max(worst, (ctx, r["session"][:8]))
+    if not worst[0]: return "n/a", f"no attended infra session rows since {since}"
+    return ("pass" if worst[0] <= 150_000 else "FAIL"), f"proxy: worst mean context/message {worst[0] / 1000:.0f} K (session {worst[1]}; limit 150 K; `usage session` at close is exact)"
+
+ROLE_SLUG = {"adj": "adjutant", "adjutant": "adjutant", "coord": "coordinator", "coordinator": "coordinator", "strat": "strategist", "strategist": "strategist", "mind": "overmind", "overmind": "overmind"}
+
+def debrief_files(since):
+    d = STATE / "debriefs"
+    return sorted(p for p in d.glob("*.md") if (_day(p.name) or dt.date.min) >= since) if d.exists() else []
+
+def ev_11(since, now):
+    closed = [r for r in tsv_rows(STATE / "carry" / "closed.tsv") if ROLE_SLUG.get(r.get("role", "").lower()) and (_day(r.get("ts")) or dt.date.min) >= since]
+    if not closed: return "n/a", f"no ADJ/COORD/STRAT/MIND close rows since {since}"
+    have = [p.name for p in debrief_files(since)]
+    miss = [r["session"][:8] for r in closed if not any(r["session"][:8] in n for n in have)]
+    return ("FAIL" if miss else "pass"), f"{len(closed) - len(miss)}/{len(closed)} closed session(s) have a debrief" + (f"; missing {', '.join(miss)}" if miss else "")
+
+AUTO = {"E-01": ev_01, "E-02": ev_02, "E-03": ev_03, "E-04": ev_04, "E-05": ev_05, "E-06": ev_06, "E-07": ev_07, "E-10": ev_10, "E-11": ev_11}
+
+def standing_results(now=None):
+    """-> (since, [(id, check, auto, grade, evidence)]). Every row fails soft."""
+    now = now or NOW
+    since = last_review_date() or (now.date() - dt.timedelta(days=7))
+    try: rows = tsv_rows(AG / "eval" / "standing.tsv")
+    except OSError as e: return since, [("—", "n/a", "", "n/a", f"n/a: standing.tsv unreadable ({e.__class__.__name__})")]
+    out = []
+    for r in rows:
+        i = r.get("id", "?"); auto = r.get("auto") == "yes" and i in AUTO
+        if not auto: out.append((i, r.get("check", ""), r.get("auto", ""), "—", "manual: the overmind grades it in the review's Log entry")); continue
+        try: g, ev = AUTO[i](since, now)
+        except Exception as e: g, ev = "n/a", _why(e)
+        out.append((i, r.get("check", ""), r.get("auto", ""), g, ev))
+    return since, out
+
+def reg_01(added, now):
+    n = [1 for d, k, i, m in _drift_lines(added + dt.timedelta(days=1)) if k == "eval-flag" and "re-ran from worktree" in m]
+    return ("FAIL" if n else "pass"), f"{len(n)} eval-flag line(s) saying 're-ran from worktree' after {added}"
+
+def reg_02(added, now):
+    p = STATE / "runs" / "finish-notices.log"
+    n = [l for l in p.read_text(errors="replace").splitlines() if "wake skipped" in l and (_day(l) or dt.date.min) > added]
+    return ("FAIL" if n else "pass"), f"{len(n)} 'wake skipped' line(s) in finish-notices.log after {added}"
+
+def reg_03(added, now):
+    cases = [c for c in parse_cases(AG / "eval" / "gates" / "cases.txt") if "grep" in c["cmd"]]
+    if not cases: return "n/a", "no grep gate cases"
+    ok = sum(run_gate(c["role"], c["cmd"])[0] == c["expected"] for c in cases)
+    return ("pass" if ok == len(cases) else "FAIL"), f"{ok}/{len(cases)} grep gate case(s) match"
+
+def reg_04(added, now):
+    with tempfile.TemporaryDirectory() as t:
+        p = Path(t) / "drift.log"; p.write_bytes(b"# h\n2026-10-25T00:00:00-05:00 | note | - | bad \xff byte\n")
+        n = len([l for l in p.read_text(errors="replace").splitlines() if l and not l.startswith("#")])
+    return "pass", f"drift.log read with an invalid byte → {n} line(s), no exception (the full-rollup fixture is in agents/tests/eval)"
+
+REG = {"R-01": reg_01, "R-02": reg_02, "R-03": reg_03, "R-04": reg_04}
+
+def regression_results(now=None):
+    """-> [(id, from, status, retire_after, grade, evidence)]."""
+    now = now or NOW
+    try: rows = tsv_rows(AG / "eval" / "regression.tsv")
+    except OSError as e: return [("—", "", "", "", "n/a", f"n/a: regression.tsv unreadable ({e.__class__.__name__})")]
+    out = []
+    for r in rows:
+        i = r.get("id", "?"); st = r.get("status", "")
+        if st == "retired": out.append((i, r.get("from", ""), st, r.get("retire_after", ""), "retired", f"retired (added {r.get('added', '?')})")); continue
+        fn = REG.get(i)
+        if not fn: out.append((i, r.get("from", ""), st, r.get("retire_after", ""), "n/a", "n/a: no auto check implemented")); continue
+        try: g, ev = fn(_day(r.get("added")) or now.date(), now)
+        except Exception as e: g, ev = "n/a", _why(e)
+        out.append((i, r.get("from", ""), st, r.get("retire_after", ""), g, ev))
+    return out
+
+STOP = set("because through should before would could session sessions about there their which where these those other another between without against during being really actually something nothing".split())
+
+def debrief_section(since):
+    try: files = debrief_files(since)
+    except Exception as e: return [f"Debriefs since the last review ({since}): n/a: {e.__class__.__name__}"]
+    words = {}
+    for p in files:
+        for w in re.findall(r"[a-z]{6,}", re.sub(r"^#.*$", "", p.read_text(errors="replace").lower(), flags=re.M)):
+            if w not in STOP: words[w] = words.get(w, 0) + 1
+    top = ", ".join(f"{w} ({n})" for w, n in sorted(words.items(), key=lambda x: (-x[1], x[0]))[:5])
+    s = f"Debriefs since the last review ({since}): **{len(files)}**" + (f" — {', '.join(p.name for p in files)}" if files else "")
+    return [s, f"Most frequent words ≥ 6 letters in their answers (a pointer, not a judgment): {top or '—'}"]
+
+def standing_md(now=None):
+    since, rows = standing_results(now)
+    L = ["## Standing evals\n", f"*Window: since the last overmind review ({since}). `—` = manual: the overmind fills it in the review's Log entry.*\n",
+         "| id | check | auto | grade | evidence |", "|---|---|---|---|---|"]
+    L += [f"| {i} | {c} | {a} | {g} | {ev.replace('|', '/')} |" for i, c, a, g, ev in rows]
+    L += ["", "## Regression evals\n", "| id | from | status | retire after | grade | evidence |", "|---|---|---|---|---|---|"]
+    L += [f"| {i} | {f} | {s} | {ra} | {g} | {ev.replace('|', '/')} |" for i, f, s, ra, g, ev in regression_results(now)]
+    L += [""] + debrief_section(since) + [""]
+    return L
+
+def cmd_retire(args):
+    p = AG / "eval" / "regression.tsv"
+    try: text = p.read_text()
+    except OSError as e: print(f"n/a: regression.tsv unreadable ({e.__class__.__name__})"); return 0
+    today = NOW.date(); out, done = [], []
+    head = None
+    for l in text.splitlines():
+        c = l.split("\t")
+        if l.strip() and not l.startswith("#"):
+            if head is None: head = c
+            elif len(c) == len(head):
+                d = dict(zip(head, c)); ra = _day(d["retire_after"])
+                if d["status"] == "active" and ra and ra <= today:
+                    c[head.index("status")] = "retired"; done.append(d["id"]); l = "\t".join(c)
+        out.append(l)
+    for i in done: out.append(f"# {today}: {i} retired by `eval retire` (past retire_after)")
+    p.write_text("\n".join(out) + "\n")
+    print(f"retire: {', '.join(done) or 'nothing'} moved to retired")
+    return 0
+
 # ----------------------------------------------------------------------------- rollup
 def cmd_rollup(args):
     lines = []
     lines.append(f"# Framework scorecard — generated {NOW.strftime('%Y-%m-%d %H:%M')} by `agents/bin/eval rollup`\n")
     lines.append("*Read by the overmind at review step 2. Regenerate, do not edit.*\n")
     # drift by kind per ISO week
-    drift = [l for l in (AG / "state" / "drift.log").read_text(errors="replace").splitlines() if l and not l.startswith("#")]
+    try: drift = [l for l in (STATE / "drift.log").read_text(errors="replace").splitlines() if l and not l.startswith("#")]
+    except OSError: drift = []; lines.append("n/a: drift.log unreadable\n")
     byweek = {}
     for l in drift:
         parts = [p.strip() for p in l.split("|", 3)]
@@ -381,18 +733,16 @@ def cmd_rollup(args):
     else:
         lines.append("No ledger rows yet (`agents/state/costs.tsv` is written by dispatch on run exit, from 2026-09-25).\n")
     # asks
-    ov = (STATE / "overlord.md").read_text()
-    asks = table_rows(section(ov, "Ask the owner"))
+    try: ov = (STATE / "overlord.md").read_text(errors="replace")
+    except OSError: ov = ""
+    asks = ask_rows(ov)  # same predicate as rehydrate / E-04
     open_asks = []
     for r in asks:
-        if len(r) < 6: continue
-        answer = r[5].strip()
-        if not answer:
-            try: age = (NOW.date() - dt.date.fromisoformat(r[1].strip()[:10])).days
-            except ValueError: age = None
-            open_asks.append((r[0], r[2], age))
+        try: age = (NOW.date() - dt.date.fromisoformat(r[1].strip()[:10])).days
+        except ValueError: age = None
+        open_asks.append((r[0], r[2], age))
     lines.append("## Ask the owner queue\n")
-    lines.append(f"Rows: {len(asks)} · open (no answer): {len(open_asks)} · backpressure threshold (ROUTING §7): 4\n")
+    lines.append(f"Rows: {len(asks)} · open (every table row; same as rehydrate): {len(open_asks)} · backpressure threshold (ROUTING §7): 4\n")
     if open_asks:
         lines.append("| # | initiative | age (days) |\n|---|---|---|")
         lines += [f"| {n} | {i} | {a if a is not None else '?'} |" for n, i, a in open_asks]
@@ -429,6 +779,8 @@ def cmd_rollup(args):
         lines.append("\nRun history: " + " · ".join(hist) + "\n")
     else:
         lines.append("No golden run on record yet — `agents/bin/eval golden`.\n")
+    try: lines += standing_md()
+    except Exception as e: lines.append(f"## Standing evals\n\nn/a: {e.__class__.__name__}: {e}\n")
     n, miss = carry_missing(REPO)
     lines.append("## Rotation carry (evidence for the overmind, never a gate)\n")
     lines.append(f"{n} rotation(s) in the last 7 days, **{len(miss)} with CARRY MISSING**." + ("\n\n" + "\n".join(f"- {m}" for m in miss) if miss else "") + "\n")
@@ -493,7 +845,8 @@ def cmd_state_size(args):
     return 1 if bad else 0
 
 if __name__ == "__main__":
+    for k in [k for k in os.environ if k.startswith("GIT_")]: del os.environ[k]   # GIT_* from a git hook (pre-commit) would aim the fixture repos at the real one (10-26: core.bare=true + M2 work committed as "fixture")
     sub = sys.argv[1] if len(sys.argv) > 1 else ""
-    fn = {"gates": cmd_gates, "report": cmd_report, "golden": cmd_golden, "rollup": cmd_rollup, "state-size": cmd_state_size, "carry": cmd_carry}.get(sub)
+    fn = {"gates": cmd_gates, "role-gates": cmd_role_gates, "report": cmd_report, "golden": cmd_golden, "rollup": cmd_rollup, "state-size": cmd_state_size, "carry": cmd_carry, "retire": cmd_retire}.get(sub)
     if not fn: print(__doc__); sys.exit(2)
     sys.exit(fn(sys.argv[2:]))

@@ -3,7 +3,7 @@
 # (added 2026-10-02, overmind with owner: "go on finish notices" — two reports sat ~1 h unseen).
 # Called by agents/bin/dispatch's on-exit step; never fails the run (every step is best-effort).
 #
-#  1. phone push to the owner (agents/bin/push — target hard-coded to his the owner's phone inside push):
+#  1. phone push to the owner (agents/bin/notify — target hard-coded to his the owner's phone inside notify):
 #     title "<id> finished", message = the report's "## Outcome:" line.
 #  2. wake the starred adjutant (agents/state/sessions/star-ADJ; star-LORD only when no ADJ is starred — the pre-2026-10-25
 #     name, read until 2026-11-25; exactly one session is woken, ADJ preferred): create a one-shot Routine bound to that
@@ -18,7 +18,12 @@
 #  title is the only handle; the title is cleaned, and zero or 2+ matches = FAIL, logged, nothing sent) and sends the same fixed text.
 #  A renamed session therefore needs its star file refreshed. Hooks: FN_TITLE (with FN_TARGET), FN_NOPUSH=1 (skip the phone push) - tests only.
 #
-# Cost: one Haiku call (~1-2 cents), NOT written to costs.tsv — outside the unattended ceiling by design.
+# 2026-10-25 (80-coordinator-live §3/§4): the role list is COORD -> ADJ -> LORD, each liveness-checked against `claude agents --json`
+#  (fixture: FN_AGENTS_JSON=<file>; a --dry-run without the fixture treats every star as live). A star whose session is not live is
+#  skipped. COORD is woken only while an ADJ/LORD is live too (no adjutant live = the coordinator may not act, so it is not woken). Exactly
+#  one session is woken. A notice whose report already has a newer verify record (evals/reports/<stem>.verify.md) is dropped, logged.
+#  Each Haiku wake call writes a costs.tsv row (id finish-notice, origin framework): the cost from the json output, else 0.02. FN_CLAUDE: tests.
+# Cost: one Haiku call (~1-2 cents), written to costs.tsv as origin "framework" (counts toward `ceiling --live`, not the unattended ceiling).
 # Log: agents/state/runs/finish-notices.log (one line per step).
 set -uo pipefail
 REPO=${FN_REPO:-/home/agent/framework}   # FN_REPO: tests only
@@ -33,6 +38,17 @@ trap strat EXIT
 
 run="$REPO/agents/state/runs/$id.json"
 report=$(jq -r '.report // empty' "$run" 2>/dev/null)
+CLAUDE=${FN_CLAUDE:-/home/agent/.local/bin/claude}
+if [ -n "$report" ] && [ -f "$report" ]; then   # stale notice: the report was already verified after it was written
+  vrec="$REPO/agents/state/evals/reports/$(basename "$report" .md).verify.md"
+  if [ -f "$vrec" ] && [ "$vrec" -nt "$report" ]; then say "notice dropped: $(basename "$report") already has a newer verify record"; exit 0; fi
+fi
+ledger_row() {   # $1 = claude -p json output; one framework row for the Haiku wake
+  local c n d; c=$(jq -r '.total_cost_usd // empty' <<<"$1" 2>/dev/null); n=$(jq -r '.num_turns // 1' <<<"$1" 2>/dev/null); d=$(jq -r '((.duration_ms // 0)/1000|floor)' <<<"$1" 2>/dev/null)
+  [ -n "$c" ] || c=0.02; [ -n "$n" ] || n=1; [ -n "$d" ] || d=0
+  local L="$REPO/agents/state/costs.tsv"; [ -f "$L" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n' > "$L"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" finish-notice haiku "$n" "$c" "$d" success framework >> "$L"
+}
 outcome=""
 [ -n "$report" ] && [ -f "$report" ] && outcome=$(grep -m1 -E '^#* *\**Outcome' "$report" | sed -E 's/^#* *\**Outcome:?\**:? *//')
 if [ -z "$outcome" ]; then
@@ -41,10 +57,10 @@ fi
 outcome=$(printf '%s' "$outcome" | sed 's/\xe2\x80\x94/-/g; s/\xe2\x80\x93/-/g' | tr -cd '[:print:]' | cut -c1-160)
 
 # 1. push. The tap-target form exists once init/50-notify-tap-targets is merged; detect it.
-if grep -q -- '--channel' "$REPO/agents/bin/push"; then
-  pushcmd=("$REPO/agents/bin/push" --channel info "$id finished" "$outcome" "https://board.infra.example/")
+if grep -q -- '--channel' "$REPO/agents/bin/notify"; then
+  pushcmd=("$REPO/agents/bin/notify" --channel info "$id finished" "$outcome" "https://board.infra.example/")
 else
-  pushcmd=("$REPO/agents/bin/push" "$id finished" "$outcome")
+  pushcmd=("$REPO/agents/bin/notify" "$id finished" "$outcome")
 fi
 if [ -n "${FN_NOPUSH:-}" ]; then say "push skipped (FN_NOPUSH)"
 elif [ $dry = 1 ]; then say "dry-run push: ${pushcmd[*]:1}"
@@ -55,23 +71,48 @@ else say "push FAILED: $out"; fi
 # Tested 10-02: a scheduled one-shot posts INTO the bound session; RemoteTrigger "run" on a session-bound
 # Routine does NOT (it spawns a fresh Opus session, ~$0.23) — so never fire, always create.
 sd=${FN_SESSIONS:-$REPO/agents/state/sessions}   # FN_SESSIONS / FN_TARGET: tests only
-star=${FN_TARGET:-}; title=${FN_TITLE:-}
+star=${FN_TARGET:-}; title=${FN_TITLE:-}; wrole=""
 lre='^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-if [ -z "$star" ]; then   # ADJ first; a LORD star is read only when the ADJ star is absent or not a session id
-  for r in ADJ LORD; do
-    c=$(cut -f1 "$sd/star-$r" 2>/dev/null)
-    if [[ "$c" =~ ^session_[A-Za-z0-9]+$ || "$c" =~ $lre ]]; then star=$c; title=$(cut -f2 "$sd/star-$r" 2>/dev/null); break; fi
+aj=""; aj_ok=0
+if [ -n "${FN_AGENTS_JSON:-}" ]; then aj=$(cat "$FN_AGENTS_JSON" 2>/dev/null) && aj_ok=1
+elif [ $dry = 0 ] && [ -z "$star" ]; then aj=$(cd /tmp && timeout 20 "$CLAUDE" agents --json 2>/dev/null) && jq -e 'type=="array"' >/dev/null 2>&1 <<<"$aj" && aj_ok=1; fi
+live() {   # $1 star role, $2 star id (field 1), $3 star title, $4 CLI session id (field 3): live = `claude agents --json` has sessionId==field 3, status not dead/exited/stopped.
+  # COORD is strict: it needs field 3 and a readable listing (else NOT live). ADJ/LORD with no field 3 keep today's title fallback (r3 12c): a stale title
+  # must not skip a wake that main would send, so with no field 3 a star is skipped ONLY when a row matching its id/title is dead; no match at all, or no listing = live.
+  if [ "$1" = COORD ]; then [ $aj_ok = 1 ] && [ -n "$4" ] || return 1
+  else [ $aj_ok = 1 ] || return 0; fi
+  if [ -n "$4" ] || [ "$1" = COORD ]; then
+    jq -e --arg c "$4" 'any(.[]?; .sessionId==$c and (((.status // "")|test("^(dead|exited|stopped)$"))|not))' <<<"$aj" >/dev/null 2>&1
+  else   # ADJ/LORD, no field 3: dead only if an id/title match exists and none of the matches is alive
+    jq -e --arg i "$2" --arg t "$3" '[.[]? | select(.sessionId==$i or .name==$t)] as $m | ($m|length)==0 or any($m[]; ((.status // "")|test("^(dead|exited|stopped)$"))|not)' <<<"$aj" >/dev/null 2>&1
+  fi
+}
+if [ -z "$star" ]; then   # COORD (only beside a live ADJ/LORD) -> ADJ -> LORD; a star that is not a session id or not live is skipped
+  declare -A sid ttl lv
+  for r in COORD ADJ LORD; do
+    c=$(cut -f1 "$sd/star-$r" 2>/dev/null); t=$(cut -f2 "$sd/star-$r" 2>/dev/null); c3=$(cut -sf3 "$sd/star-$r" 2>/dev/null)
+    if [[ "$c" =~ ^session_[A-Za-z0-9]+$ || "$c" =~ $lre ]]; then
+      sid[$r]=$c; ttl[$r]=$t; if live "$r" "$c" "$t" "$c3"; then lv[$r]=1; else say "star-$r skipped: $c is not live"; fi
+    fi
   done
+  adj_live=""; for r in ADJ LORD; do [ -n "${lv[$r]:-}" ] && { adj_live=$r; break; }; done
+  if [ -n "${lv[COORD]:-}" ] && [ -n "$adj_live" ]; then wrole=COORD
+  elif [ -n "${lv[COORD]:-}" ]; then say "star-COORD live but no adjutant live: coordinator not woken (read and report only)"; wrole=$adj_live
+  else wrole=$adj_live; fi
+  if [ -n "$wrole" ]; then star=${sid[$wrole]}; title=${ttl[$wrole]}; [ $dry = 1 ] && say "would wake $wrole"
+  elif [ ${#sid[@]} -gt 0 ]; then say "wake skipped: no live starred session"; exit 0; fi
 fi
+text="Finish notice: overseer $id exited. Newest agents/state/reports/$id-*.md; run record agents/state/runs/$id.json. Verify before believing (overlord.md step 4)."
+[ "$wrole" = COORD ] && text="Finish notice: overseer $id exited. Newest agents/state/reports/$id-*.md; run record agents/state/runs/$id.json. Re-read before acting, verify, then route per your Live session section."
 if [[ "$star" =~ $lre ]]; then   # desktop-app session: SendMessage by title (see header)
   title=$(printf '%s' "$title" | tr -cd 'A-Za-z0-9 *._()#:+/-' | cut -c1-80)
   [ -n "${title//[ *]/}" ] || { say "wake skipped: $star has no usable title in the star file"; exit 0; }
-  text="Finish notice: overseer $id exited. Newest agents/state/reports/$id-*.md; run record agents/state/runs/$id.json. Verify before believing (overlord.md step 4)."
   if [ $dry = 1 ]; then say "dry-run wake: would SendMessage to peer named \"$title\" ($star): $text"; exit 0; fi
-  res=$(cd /tmp && AGENT_ROLE=notifier timeout 120 /home/agent/.local/bin/claude -p \
+  raw=$(cd /tmp && AGENT_ROLE=notifier timeout 120 "$CLAUDE" -p \
     "Call ListAgents once. Among the peer sessions, find those whose name is exactly \"$title\" (the name is the text before the first double-space; ignore the [hex] tag and the 'says it was' part). If there is not exactly one such peer, reply only FAIL none-or-ambiguous and send nothing. Otherwise call SendMessage once to that peer, addressed by that exact name, with this exact text: $text
 Then reply only SENT if it was delivered, otherwise FAIL plus the error. Do nothing else." \
-    --model haiku --allowedTools SendMessage,ListAgents --max-turns 4 2>&1 | tail -3 | tr '\n' ' ')
+    --model haiku --allowedTools SendMessage,ListAgents --max-turns 4 --output-format json 2>&1)
+  ledger_row "$raw"; res=$(jq -r '.result // empty' <<<"$raw" 2>/dev/null | tail -3 | tr '\n' ' '); [ -n "$res" ] || res=$(printf '%s' "$raw" | tail -3 | tr '\n' ' ')
   if [[ "$res" =~ ^[[:space:]]*SENT ]]; then say "wake ok: SendMessage to \"$title\" ($star)"
   else say "wake FAILED: $res"; fi
   exit 0
@@ -79,15 +120,15 @@ fi
 [[ "$star" =~ ^session_[A-Za-z0-9]+$ ]] || { say "wake skipped: no starred ADJ (or LORD) session"; exit 0; }
 ENV_ID=env_01QTSnAzMAc8pxwdrqJVfJiK   # node1's Remote Control (bridge) environment
 at=$(date -u -d '+150 sec' +%Y-%m-%dT%H:%M:00Z)
-text="Finish notice: overseer $id exited. Newest agents/state/reports/$id-*.md; run record agents/state/runs/$id.json. Verify before believing (overlord.md step 4)."
 body=$(jq -cn --arg n "Finish notice $id" --arg at "$at" --arg s "$star" --arg e "$ENV_ID" --arg t "$text" --arg u "$(cat /proc/sys/kernel/random/uuid)" \
   '{name:$n, run_once_at:$at, persistent_session_id:$s, persist_session:true, mcp_connections:[],
     job_config:{ccr:{environment_id:$e, events:[{data:{isSynthetic:true, type:"user", uuid:$u, parent_tool_use_id:null, message:{role:"user", content:$t}}}]}}}')
 if [ $dry = 1 ]; then say "dry-run wake: would create one-shot at $at -> $star: $body"; exit 0; fi
-res=$(cd /tmp && AGENT_ROLE=notifier timeout 120 /home/agent/.local/bin/claude -p \
+raw=$(cd /tmp && AGENT_ROLE=notifier timeout 120 "$CLAUDE" -p \
   "Call the RemoteTrigger tool exactly once with action \"create\" and this exact JSON object as body: $body
 Then reply with only the created trigger id (trig_...) if it returned HTTP 200, otherwise FAIL plus the status line. Do nothing else." \
-  --model haiku --allowedTools RemoteTrigger --max-turns 3 2>&1 | tail -3 | tr '\n' ' ')
+  --model haiku --allowedTools RemoteTrigger --max-turns 3 --output-format json 2>&1)
+ledger_row "$raw"; res=$(jq -r '.result // empty' <<<"$raw" 2>/dev/null | tail -3 | tr '\n' ' '); [ -n "$res" ] || res=$(printf '%s' "$raw" | tail -3 | tr '\n' ' ')
 if [[ "$res" =~ (trig_[A-Za-z0-9]+) ]]; then say "wake ok: one-shot ${BASH_REMATCH[1]} at $at -> $star"
 else say "wake FAILED: $res"; fi
 exit 0

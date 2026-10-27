@@ -3,8 +3,9 @@
 # off-box dead-man (home-assistant/monitoring/strategist_deadman.yaml) can tell when the daily run stops succeeding. The alarm must not
 # live on the box it watches (rule 7). Called by `strategist run` after a SUCCESSFUL run, only once this file is installed as
 # agents/bin/strategist-heartbeat (executable). It writes ONE state, never calls a service, never notifies anyone.
-# HA token: k8s Secret monitoring/example-secret, read in-process, never printed (same source as agents/bin/push).
+# HA token: k8s Secret monitoring/example-secret, read in-process, never printed (same source as agents/bin/notify).
 set -euo pipefail
+case "${1:-}" in "") ;; -h|--help) echo "usage: strategist-heartbeat   (no arguments; posts the strategist's last_ok to HA)"; exit 0;; *) echo "strategist-heartbeat: takes no arguments ('$1')" >&2; exit 2;; esac   # 2026-10-26 sweep
 export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
 f=${STRATEGIST_JSON:-/home/agent/framework/agents/state/strategist.json}
 ok=$(jq -r '.last_ok // empty' "$f") || exit 0

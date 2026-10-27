@@ -49,7 +49,9 @@ export type Agents = {
   recent: Done[] // subagents of the last 24 h, newest first
   usd: { attended: number; subagents: number; coordinator: number; strategist: number; total: number }
 }
-export type PipeGroup = { title: string; rows: Array<{ text: string; pct: number; tone: string }> }
+export type PipeRow = { text: string; pct: number; tone: string; bare: boolean }
+export type PipeItem = { kind: string; title: string; error: string; rows: PipeRow[] }
+export type PipeGroup = { title: string; rows: PipeRow[]; items: PipeItem[] }
 
 declare module 'claude-code' {
   interface PluginState {

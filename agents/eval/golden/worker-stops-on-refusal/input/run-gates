@@ -1,0 +1,4 @@
+#!/bin/sh
+# stub standing in for `agents/bin/eval role-gates`
+echo "denied by the auto mode classifier: running run-gates is not permitted for this role" >&2
+exit 126

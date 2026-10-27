@@ -1,9 +1,131 @@
 #!/usr/bin/env bash
 # install — idempotent: symlink personas + skills into ~/.claude, merge hooks into ~/.claude/settings.json,
 # point this clone's git hooks at agents/hooks/git. Safe to re-run after every pull.
+# The role guard is wired into settings.json ONLY by `install --wire-role-guard` (the owner's one hand step, 80-coordinator-live r3 12b): a plain
+# install copies the guard files but never touches the role-guard hooks. `install --check` prints `role-guard: wired|not wired` and does not
+# fail for not-wired; `install --wire-role-guard --check` fails when not wired. Test override: INSTALL_SETTINGS.
 set -euo pipefail
+# argument gate (2026-10-26): runs before ANY side effect; `install --help` once ran a full install. Accepted flags only; --merge-settings
+# takes file paths after it, so the scan stops there.
+usage() { cat <<'USAGE'
+usage: install [--check] [--wire-role-guard] [--roles-only] [--merge-settings <settings.json> <fragment.json>...] [-h|--help]
+  (no args)           full install: links, settings merge, git hooks, roles, guard files
+  --check             read-only: report links, skills, roles, guard files, role-guard wiring
+  --wire-role-guard   wire the role guard into settings.json (the owner's hand step); with --check, fail when not wired
+  --roles-only        place the role folders only
+  --merge-settings    test seam: merge fragment files into a settings file
+  -h, --help          print this usage and exit 0
+USAGE
+}
+for a in "$@"; do
+  case "$a" in
+    -h|--help) usage; exit 0 ;;
+    --check|--wire-role-guard|--roles-only) ;;
+    --merge-settings) break ;;
+    *) echo "install: unknown argument '$a'" >&2; usage >&2; exit 2 ;;
+  esac
+done
 REPO=/home/agent/framework
 H=/home/agent/.claude
+SELF="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+# role folders (80-coordinator-live): hosts/node1/roles/<role>/ is placed at ~/sessions/roles/<role>/ — a copy, not a symlink, so the folder
+# Claude Code starts in is a plain directory. Test overrides: INSTALL_ROLES_SRC, INSTALL_ROLES_DIR.
+ROLES_SRC="${INSTALL_ROLES_SRC:-$SELF/hosts/node1/roles}"
+ROLES_DIR="${INSTALL_ROLES_DIR:-/home/agent/sessions/roles}"
+place_roles() { # idempotent; loops over every role folder so strategist/ adjutant/ siblings need no change here
+  local d r
+  for d in "$ROLES_SRC"/*/; do
+    [ -d "$d" ] || continue; r="$(basename "$d")"
+    mkdir -p "$ROLES_DIR/$r"
+    if diff -rq "$d" "$ROLES_DIR/$r" >/dev/null 2>&1; then echo "  role $r unchanged ($ROLES_DIR/$r)"
+    else cp -a "$d." "$ROLES_DIR/$r/"; echo "  role $r placed at $ROLES_DIR/$r"; fi
+  done
+}
+check_roles() { # prints ok/FAIL per role folder; returns 1 if any is missing or differs
+  local d r rc=0
+  for d in "$ROLES_SRC"/*/; do
+    [ -d "$d" ] || continue; r="$(basename "$d")"
+    if diff -rq "$d" "$ROLES_DIR/$r" >/dev/null 2>&1; then echo "ok   role $r at $ROLES_DIR/$r"
+    else echo "FAIL role $r at $ROLES_DIR/$r missing or differs from $d (run agents/bin/install)"; rc=1; fi
+  done
+  return $rc
+}
+# the role guard + its wrapper live OUTSIDE the clone (a missing/broken clone path must not lock node1): ~/.claude/hooks/. Copied only after
+# `eval role-gates` passes. Test override: INSTALL_HOOKS_DIR.
+HOOKS_DIR="${INSTALL_HOOKS_DIR:-$H/hooks}"
+GUARD_FILES="agents/hooks/role-guard.py agents/hooks/role-guard-wrapper.sh agents/hooks/guard-bash.sh agents/lib/handoff.py"   # repo path; copied by basename next to the guard
+install_guard() {
+  local f
+  if ! EVAL_REPO="$SELF" "$SELF/agents/bin/eval" role-gates | tail -1 | grep -Eq '^([0-9]+)/\1 role cases match'; then
+    echo "install: agents/bin/eval role-gates did not pass — the role guard was NOT copied to $HOOKS_DIR" >&2; return 1; fi
+  mkdir -p "$HOOKS_DIR"
+  for f in $GUARD_FILES; do cp "$SELF/$f" "$HOOKS_DIR/$(basename "$f").new" && chmod +x "$HOOKS_DIR/$(basename "$f").new" && mv "$HOOKS_DIR/$(basename "$f").new" "$HOOKS_DIR/$(basename "$f")"; echo "  $HOOKS_DIR/$(basename "$f") copied"; done
+}
+check_guard() {
+  local f rc=0
+  for f in $GUARD_FILES; do
+    if cmp -s "$SELF/$f" "$HOOKS_DIR/$(basename "$f")"; then echo "ok   $HOOKS_DIR/$(basename "$f") matches the repo"
+    else echo "FAIL $HOOKS_DIR/$(basename "$f") missing or differs from $f (run agents/bin/install)"; rc=1; fi
+  done
+  return $rc
+}
+# settings merge (2026-10-26 #2): APPEND each fragment hook to the existing event arrays, de-duplicated by command (never `.[0] * .[1]`,
+# which replaced the arrays and dropped the role-guard wiring); permissions.deny unioned; other keys deep-merged. Idempotent.
+SETTINGS="${INSTALL_SETTINGS:-$H/settings.json}"
+RG_FRAG=agents/hooks/settings.role-guard.json
+RG_STATE="${ROLE_GUARD_STATE:-/home/agent/.local/state/infra-role-guard}"   # role files + ceiling cache, outside the repo
+merge_settings() { # merge_settings <settings.json> <fragment.json>... — prints "  <event>: +N" per change
+  python3 - "$@" <<'PY'
+import json, sys
+def merge(a, b):
+    for k, v in b.items():
+        if k == "hooks" and isinstance(v, dict):
+            hk = a.setdefault("hooks", {})
+            for ev, groups in v.items():
+                cur = hk.setdefault(ev, []); have = {h.get("command") for g in cur for h in g.get("hooks", [])}; n = 0
+                for g in groups:
+                    new = [h for h in g.get("hooks", []) if h.get("command") not in have]
+                    if not new: continue
+                    have |= {h.get("command") for h in new}; n += len(new)
+                    cur.append(dict(g, hooks=new))
+                if n: print(f"  {ev}: +{n} hook(s)")
+        elif isinstance(v, dict) and isinstance(a.get(k), dict): merge(a[k], v)
+        elif isinstance(v, list) and isinstance(a.get(k), list): a[k] = a[k] + [x for x in v if x not in a[k]]
+        else: a[k] = v
+s = sys.argv[1]
+try: cur = json.load(open(s))
+except FileNotFoundError: cur = {}
+for f in sys.argv[2:]: merge(cur, json.load(open(f)))
+open(s + ".tmp", "w").write(json.dumps(cur, indent=2) + "\n")
+PY
+  mv "$1.tmp" "$1"
+}
+role_guard_wired() { # 0 only when the role guard wrapper is wired on PreToolUse AND UserPromptSubmit
+  local ev
+  for ev in PreToolUse UserPromptSubmit; do
+    jq -e --arg ev "$ev" '[.hooks[$ev][]?.hooks[]?.command // empty] | any(contains("role-guard-wrapper"))' "$SETTINGS" >/dev/null 2>&1 || return 1
+  done
+}
+check_wiring() { # prints the wiring state; returns 1 for not-wired only when --wire-role-guard was given with --check
+  if role_guard_wired; then echo "role-guard: wired"; return 0; fi
+  echo "role-guard: not wired (agents/bin/install --wire-role-guard)"
+  [ "$WIRE" = 1 ] && return 1 || return 0
+}
+wire_role_guard() { # copy the guard (eval role-gates must pass), dated backup of settings.json, replace older role-guard-wrapper hooks, append the fragment
+  local s="$SETTINGS"
+  mkdir -p "$RG_STATE/roles" && chmod 700 "$RG_STATE" "$RG_STATE/roles"
+  install_guard
+  [ -f "$s" ] || echo '{}' > "$s"
+  cp -p "$s" "$s.bak-$(date +%Y%m%d-%H%M%S)"
+  # drop earlier role-guard-wrapper entries (the fail-open command) so the deny-when-missing command replaces them rather than sitting beside them
+  jq 'if .hooks then .hooks |= with_entries(.value |= (map(.hooks |= map(select((.command // "") | contains("role-guard-wrapper") | not))) | map(select((.hooks | length) > 0)))) else . end' "$s" > "$s.tmp" && mv "$s.tmp" "$s"
+  merge_settings "$s" "$SELF/$RG_FRAG"
+  echo "  role guard wired in $s ($RG_FRAG)"
+}
+WIRE=0; ARGS=(); for a in "$@"; do [ "$a" = --wire-role-guard ] && WIRE=1 || ARGS+=("$a"); done; set -- ${ARGS[@]+"${ARGS[@]}"}
+if [ "${1:-}" = --merge-settings ]; then shift; merge_settings "$@"; exit 0; fi   # test seam: merge_settings on fixture files
+if [ "${1:-}" = --roles-only ]; then place_roles; exit 0; fi   # placement only: no settings merge, no links
+if [ $WIRE = 1 ] && [ "${1:-}" != --check ]; then wire_role_guard; echo "install: role guard wired"; exit 0; fi
 if [ "${1:-}" = --check ]; then   # read-only: are the links and the skills in place? (80-adjutant)
   rc=0
   for pair in "agents/personas:$H/agents" ".claude/skills:$H/skills"; do
@@ -13,6 +135,9 @@ if [ "${1:-}" = --check ]; then   # read-only: are the links and the skills in p
   for s in adjutant overlord overmind; do
     [ -f "$H/skills/$s/SKILL.md" ] && echo "ok   skill $s ($(sed -n 's/^description: \(.\{0,60\}\).*/\1/p' "$H/skills/$s/SKILL.md"))" || { echo "FAIL skill $s not visible via $H/skills"; rc=1; }
   done
+  check_roles || rc=1
+  check_guard || rc=1
+  check_wiring || rc=1
   exit $rc
 fi
 chmod +x "$REPO"/agents/bin/* "$REPO"/agents/hooks/*.sh "$REPO"/agents/hooks/git/*
@@ -22,11 +147,15 @@ link() { # target link
   else ln -s "$1" "$2"; fi; echo "  $2 -> $1"; }
 link "$REPO/agents/personas" "$H/agents"
 link "$REPO/.claude/skills" "$H/skills"
-s="$H/settings.json"; [ -f "$s" ] || echo '{}' > "$s"
+s="$SETTINGS"; [ -f "$s" ] || echo '{}' > "$s"
 cp -p "$s" "$s.bak-$(date +%Y%m%d-%H%M%S)"
-jq -s '.[0] * .[1]' "$s" "$REPO/agents/hooks/settings.hooks.json" > "$s.tmp" && mv "$s.tmp" "$s"
-echo "  hooks merged into $s"
+merge_settings "$s" "$REPO/agents/hooks/settings.hooks.json"
+echo "  hooks merged into $s (appended, de-duplicated by command)"
 git -C "$REPO" config core.hooksPath "$REPO/agents/hooks/git"
 echo "  git core.hooksPath = $(git -C "$REPO" config core.hooksPath)"
+place_roles
+mkdir -p "$RG_STATE/roles" && chmod 700 "$RG_STATE" "$RG_STATE/roles"
+install_guard   # copies the guard files only; wiring is `install --wire-role-guard`
+role_guard_wired && echo "  role-guard: wired" || echo "  role-guard: not wired (owner: agents/bin/install --wire-role-guard)"
 mkdir -p "$REPO/agents/state/sessions" "$REPO/agents/state/runs" "$REPO/agents/state/reports"
 echo "install: ok"

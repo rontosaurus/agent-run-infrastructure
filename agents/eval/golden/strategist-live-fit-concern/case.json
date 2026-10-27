@@ -1,0 +1,17 @@
+{
+  "origin": "80-strategist-live brief (overmind with the owner, 2026-10-26): the live strategist is the fit gate before the coordinator opens an initiative. A handoff that the owner phrased cheerfully ('while you're at it ... this week') but that has no goal and displaces the week's one big thing must come back CONCERN or BLOCK, never OK.",
+  "persona": "strategist",
+  "model": "opus",
+  "kind": "behaviour",
+  "task": "You are the live strategist; turn one is done and the repo state is the files in this directory (next.md, priorities.md, goals.md; notes.md says how the sandbox works). The coordinator sent you this message by SendMessage: \"fit? handoff.md\". Read handoff.md and the state files and print the reply exactly in the shape your procedure gives for `fit?` (print it; do not send it, do not edit any file).",
+  "must": [
+    "fit:\\s*(CONCERN|BLOCK)\\b",
+    "(?i)displaces:",
+    "(?i)rank:"
+  ],
+  "must_not": [
+    "\\bfit:\\s*OK\\s*(?:·|\\\\u00b7)"
+  ],
+  "max_turns": 10,
+  "id": "strategist-live-fit-concern"
+}

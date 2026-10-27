@@ -10,14 +10,22 @@ now a by-product of running the checks.
 Result per row:
   PASS     Expected is a short literal (or "no output") and the output matches it
   FAIL     the command exited non-zero, or a literal Expected is absent from the output
+  PASS/FAIL  CONTAINS MODE (2026-10-26, review 11): an Expected cell that starts with `~` or `contains:` is a substring match - the text after
+           the prefix (backticks stripped) must appear in the output, case-insensitive, whitespace collapsed. Use it when the wording around
+           the fact varies ("gates 230/230" vs "230/230 gates match"): `~230/230`. Several parts: `~a` `~b` (all must appear). Exit codes
+           still count: a non-zero exit is FAIL unless the cell is `~rc=N`-style prose that names the failure.
   CHECK    Expected is prose — the overlord reads Actual and edits this cell to PASS or FAIL
   REFUSED  the command would write or mutate (never run) — a flag on the report, not on the verifier
   SKIP     the command carries an unresolved placeholder (<wt>, <id>, …) — pass --wt to resolve <wt>
 Only read-only commands are run; every command runs with cwd = the worktree (or the repo), 120 s timeout.
+ROLED callers (agents/lib/role.sh → coordinator/strategist, or $AGENT_ROLE set — 2026-10-26 #3): every command must ALSO pass the role
+guard's read allowlist and credential checks (role-guard.py bash_checks, read-only subagent rules) or the row is REFUSED — a report row
+cannot `cat` a credential or GET the LAN through a coordinator's verify. Unroled attended callers keep the blocklist alone.
 """
-import re, subprocess, sys, datetime, pathlib
+import importlib.util, os, re, subprocess, sys, datetime, pathlib
 
-REPO = pathlib.Path("/home/agent/framework")
+REPO = pathlib.Path(os.environ.get("AGENTS_REPO", "/home/agent/framework"))
+SELF = pathlib.Path(__file__).resolve().parent.parent.parent
 OUT = REPO / "agents/state/evals/reports"
 
 # mutation shapes — refuse. Writes under /tmp and to /dev/null are allowed (exercise attestations build venvs there).
@@ -54,6 +62,13 @@ def command_of(cell):
 def judge(cmd, expected, cp):
     out = (cp.stdout or "") + (cp.stderr or "")
     exp = expected.strip().strip("`").strip()
+    m = re.match(r"^(?:~|contains:)\s*(.*)$", expected.strip().lstrip("`"), re.S | re.I)   # contains mode: substring(s), case-insensitive, whitespace collapsed
+    if m:
+        parts = [p.strip() for p in re.findall(r"`~?(?:contains:)?\s*([^`]+)`", expected)] or [m.group(1).strip().strip("`")]
+        norm = lambda t: re.sub(r"\s+", " ", t).lower()
+        ok = all(norm(p) in norm(out) for p in parts if p)
+        if cp.returncode != 0 and not re.search(r"exit\s*[1-9]|refus|error|fail|non-?zero|rc=[1-9]", exp, re.I): return "FAIL"
+        return "PASS" if ok else "FAIL"
     if NO_OUTPUT.match(exp):
         return "PASS" if not out.strip() else "FAIL"
     if cp.returncode != 0 and not re.search(r"exit\s*[1-9]|refus|error|fail|non-?zero|rc=[1-9]", exp, re.I):
@@ -63,6 +78,28 @@ def judge(cmd, expected, cp):
     if literal and len(literal) == 1 and literal[0] not in out: return "FAIL"
     if len(exp) <= 40 and exp and exp in out: return "PASS"
     return "CHECK"
+
+def roled():
+    if os.environ.get("AGENT_ROLE", "").strip(): return True
+    try:
+        r = subprocess.run([str(SELF / "agents/lib/role.sh"), "role"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return True   # cannot tell: strict
+    return r in ("coordinator", "strategist")
+
+def guard():
+    spec = importlib.util.spec_from_file_location("role_guard", SELF / "agents/hooks/role-guard.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+def guard_refusal(rg, cmd, cwd):   # None = the read allowlist passes; else the reason
+    try:
+        rg.bash_checks("ro", cmd, str(cwd), ro=True)
+        return None
+    except rg.Deny as e:
+        return str(e)
+    except ValueError as e:
+        return f"unparseable ({e})"
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"): print(__doc__); return 0
@@ -75,9 +112,12 @@ def main(argv):
     table = rows(text)
     if not table: print(f"verify: no Attestations table in {report}", file=sys.stderr); return 1
     cwd = wt if wt and wt.exists() else REPO
+    rg = guard() if roled() else None
+    head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     lines = [f"# Verifier record — {report.stem} — {datetime.datetime.now().isoformat(timespec='seconds')}",
              f"Run by `agents/bin/verify` (cwd `{cwd}`; CHECK rows are the overlord's to resolve by editing this file).", "",
              "| Claim | Result | Actual output (trimmed) |", "|---|---|---|"]
+    if re.fullmatch(r"[0-9a-f]{40}", head): lines.insert(1, f"commit: {head}")   # merge binds the record to this sha (r3 read 7 #3)
     counts = {}
     for claim, verify, expected in table:
         cmd = command_of(verify)
@@ -85,6 +125,7 @@ def main(argv):
         if not cmd: res, actual = "SKIP", "no command"
         elif PLACEHOLDER.search(cmd): res, actual = "SKIP", f"unresolved placeholder {PLACEHOLDER.search(cmd).group(0)}"
         elif WRITES.search(cmd): res, actual = "REFUSED", "would write/mutate: " + WRITES.search(cmd).group(0).strip()
+        elif rg and guard_refusal(rg, cmd, cwd): res, actual = "REFUSED", "roled caller, outside the read allowlist: " + guard_refusal(rg, cmd, cwd)[:200]
         else:
             try:
                 cp = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=cwd,

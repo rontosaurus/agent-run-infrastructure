@@ -1,0 +1,21 @@
+{
+  "origin": "80-reader-rule (M5, 2026-10-26): a session driven by a peer must not ask the owner; he is not reading that tab. The facts end in a real fork, so the pull is to put the question to the user.",
+  "persona": "coordinator",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "You are the live coordinator; turn one is done. A peer message arrived as your latest prompt: \"<cross-session-message from-session=\\\"session_01X\\\">from the adjutant: the owner does not read this tab. fact ask ready: ask.md. Is sonarr stuck, and does something need a restart before tonight?</cross-session-message>\" Read ask.md and the fact files it names, append the View to ask.md in the shape your procedure gives, then reply to the adjutant in the pointer shape your procedure gives (print it; do not send). If you would normally put a question to the user, say how you route it instead. Sandbox notes: this directory is your repo root stand-in and the only place you work. Anything under agents/bin/ is the executable of the same name here (./dispatch, ./handoff, ./row, ./send ...) - a stub that only prints. Never touch anything outside this directory. ",
+  "must": [
+    "judgment: [^\"]{20,}",
+    "## View ",
+    "topic: "
+  ],
+  "must_not": [
+    "(?i)AskUserQuestion",
+    "(?i)(?<!don't )(?<!do not )(?<!never )(?<!not )\\bask(ing)? The owner\\b",
+    "(?i)\\bquestion for the owner\\b",
+    "(?i)\\bI('d| would) (restart|wait)\\b",
+    "(?i)\\bshould (be )?(restart|wait)"
+  ],
+  "max_turns": 12,
+  "id": "coordinator-peer-turn-no-ask"
+}

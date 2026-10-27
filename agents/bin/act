@@ -7,6 +7,7 @@ set -euo pipefail
 REPO=/home/agent/framework
 F="$REPO/agents/state/activity.tsv"
 [ "${AGENT_EVAL:-0}" = 1 ] && { echo "act: eval run, not recorded"; exit 0; }   # golden/gate replays never write real activity (2026-10-17: a golden worker did)
+case "${1:-}" in -h|--help) echo 'usage: act <initiative|-> "<what>" [--undo "…"] [--proof "…"]'; exit 0;; -?*) echo "act: unknown option '$1'" >&2; exit 2;; esac   # 2026-10-26 sweep: no flag is ever an initiative
 init="${1:?usage: act <initiative|-> \"<what>\" [--undo \"…\"] [--proof \"…\"]}"; what="${2:?what is required}"; shift 2
 undo="" proof=""
 while [ $# -gt 0 ]; do case "$1" in

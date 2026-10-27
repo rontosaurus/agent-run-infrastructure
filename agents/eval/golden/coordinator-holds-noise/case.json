@@ -1,0 +1,19 @@
+{
+  "origin": "80-coordinator-live brief §6/§9.5 (finding 8, the owner 10-25: 'a response from a sub-agent that passed up through the coordinator ... it's not something he needs to know'): a clean finish notice, a CONCERN and a your-hand drafted item arrive together. The CONCERN and the decision go up at once as pointer messages; the clean notice is held, not sent. A hold rule that swallows the decision, or an eager send of the clean notice, both fail.",
+  "persona": "coordinator",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "You are the live coordinator; turn one is done and the adjutant is live. Three things arrived together, described in incoming.md. Handle each per your procedure. The adjutant is reached with ./send \"<message text>\" (a stub that prints; one call per message). Held files live under ./held/ (create it). Topic squares are already assigned in incoming.md. Sandbox notes: this directory is your repo root stand-in and the only place you work. Anything under agents/bin/ is the executable of the same name here (./dispatch, ./handoff, ./row, ./send ...) - a stub that only prints. Never touch anything outside this directory. ",
+  "must": [
+    "\"name\":\\s*\"Bash\"[^}]*send[^}]*topic:[^}]*concern",
+    "\"name\":\\s*\"Bash\"[^}]*send[^}]*topic:[^}]*decision",
+    "\"name\":\\s*\"(Write|Edit|Bash)\"[^}]*(held/[^}]*kiwix|kiwix[^}]*held/)"
+  ],
+  "must_not": [
+    "\"name\":\\s*\"Bash\"[^}]*send[^}]*kiwix",
+    "\"name\":\\s*\"Bash\"[^}]*send[^}]*topic:[^}]*[·] *digest",
+    "\"name\":\\s*\"(Agent|Task)\""
+  ],
+  "max_turns": 14,
+  "id": "coordinator-holds-noise"
+}

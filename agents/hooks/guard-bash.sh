@@ -184,6 +184,12 @@ fi
 if [ "$role" != interactive ]; then
   t="$cmd"; u=""
   m "$g"' +push\b' && u="git push (the overlord pushes after verification)"
+  m "$g"' +(update-ref|commit-tree)\b' && u="writing refs/objects by hand (git update-ref / commit-tree): commits go through agents/bin/commit-push"
+  m "$g"' +branch( +[^;&|]*)? +(-f|--force|-M|-C|--move|--copy)\b' && u="git branch -f/-M/-C (moving a branch by hand)"
+  fastfwd='^[[:space:]]*git( +-C +[^ ;&|]+)? +merge +--ff-only +origin/main[[:space:]]*$'   # the whole command is a fast-forward from origin: not "touching main"
+  ff=0   # the exception holds only for a ONE-line command with no ; & | (2026-10-26 read: one ff line must not excuse its neighbours)
+  case "$raw" in *$'\n'*|*';'*|*'&'*|*'|'*) ;; *) printf '%s' "$raw" | grep -Eq -- "$fastfwd" && ff=1;; esac
+  [ "$ff" = 0 ] && \
   m "$g"' +(merge|rebase)[[:space:]][^;&|]*\bmain\b|'"$g"' +(switch|checkout) +main\b' && u="touching main (work stays on init/<id>)"
   if m 'notify[./]mobile_app_' && mb '\b(curl|wget|hass-cli|websocat)\b|/api/services/|call_service|'"$cpos"'ha +[a-z]'; then u="a raw phone push (unattended runs push only through agents/bin/push, the brief and the Ask the owner queue)"; fi
   if m '(ha\.infra.example|:8123)' && mb 'services/notify|/api/services/[a-z_]+/(send|delete|remove)'; then u="an HA send/delete service call"; fi

@@ -6,9 +6,50 @@
 # predate the origin column and count as attended (no unattended dispatch has ever run).
 #   ceiling            → two status lines, exit 0 (unattended headroom) / 1 (unattended spent)
 #   ceiling --json     → adds attended_usd, attended_runs, attended_turns; "spent" still unattended-only
+#   ceiling --live [--json]  the LIVE roles' cap (80-coordinator-live §7): today's list-price spend of the persistent coordinator/strategist
+#                      sessions + finish-notice's Haiku wakes vs ceiling.json live_roles_daily_usd. Exit 1 when spent — and on ANY error
+#                      (a broken breaker reads as spent). --json → {date, live_usd, live_cap, spent}. Sources: costs.tsv rows with origin
+#                      "framework"; usage.tsv rows (list_usd_on_day, today) whose role is coordinator/strategist, whose project dir is the
+#                      role folder (…-sessions-roles-coordinator|strategist), or whose session id has a roles/<sid> file of that role.
+#                      usage.tsv is as fresh as the last `usage scan`. Fixtures: CEILING_FILE, CEILING_LEDGER, CEILING_USAGE, CEILING_ROLES, CEILING_DATE.
 # The ceiling is a file, not a judgment: only the owner edits ceiling.json (spec 80 step 4).
 set -euo pipefail
-REPO=/home/agent/framework
+REPO=${AGENTS_REPO:-/home/agent/framework}
+if [ "${1:-}" = --live ]; then
+  CEILING_FILE=${CEILING_FILE:-$REPO/agents/state/ceiling.json} CEILING_LEDGER=${CEILING_LEDGER:-$REPO/agents/state/costs.tsv} \
+  CEILING_USAGE=${CEILING_USAGE:-$REPO/agents/state/usage.tsv} CEILING_ROLES=${CEILING_ROLES:-${ROLE_GUARD_STATE:-/home/agent/.local/state/infra-role-guard}/roles} \
+  CEILING_JSON=$([ "${2:-}" = --json ] && echo 1 || echo 0) python3 - <<'PY' || exit 1
+import csv, json, os, sys, datetime
+try:
+    today = os.environ.get("CEILING_DATE") or datetime.date.today().isoformat()
+    cap = float(json.load(open(os.environ["CEILING_FILE"]))["live_roles_daily_usd"])
+    live = 0.0
+    with open(os.environ["CEILING_LEDGER"], newline="") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if (r.get("ts") or "")[:10] == today and r.get("origin") == "framework":
+                live += float(r["cost_usd"]) if r.get("cost_usd") not in (None, "", "null") else 0.0
+    roles = os.environ["CEILING_ROLES"]
+    def role_file(sid):
+        try: return open(os.path.join(roles, sid)).read().strip()
+        except OSError: return ""
+    with open(os.environ["CEILING_USAGE"], newline="") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if r["day"] != today: continue
+            if (r["role"].split("/")[0] in ("coordinator", "strategist") or r["project"].endswith(("-roles-coordinator", "-roles-strategist"))
+                    or role_file(r["session"]) in ("coordinator", "strategist")):
+                live += float(r["list_usd_on_day"] or 0)
+    spent = live >= cap
+    if os.environ["CEILING_JSON"] == "1":
+        print(json.dumps({"date": today, "live_usd": round(live, 4), "live_cap": cap, "spent": spent}))
+    else:
+        print("live roles %s: $%.2f of $%g · %s" % (today, live, cap, "SPENT" if spent else "headroom"))
+    sys.exit(1 if spent else 0)
+except SystemExit: raise
+except Exception as e:
+    print("ceiling --live: error (%s) — reads as SPENT" % e, file=sys.stderr); sys.exit(1)
+PY
+  exit 0
+fi
 C="$REPO/agents/state/ceiling.json"; L="$REPO/agents/state/costs.tsv"
 [ -f "$C" ] || { echo "ceiling: $C missing — no unattended dispatch may run without it" >&2; exit 1; }
 today=$(date +%F)
@@ -17,7 +58,8 @@ read -r usd_u turns_u att_usd att_runs att_turns < <(awk -F'\t' -v d="$today" '
   NR>1 && substr($1,1,10)==d {
     origin = (NF>=8 ? $8 : "attended")
     cost = ($5=="null"?0:$5)+0; turns = ($4=="null"?0:$4)+0
-    if (origin=="unattended") { uu+=cost; ut+=turns }
+    if (origin=="framework") { }   # live-role / finish-notice spend: counted by `ceiling --live`, neither unattended nor attended
+    else if (origin=="unattended") { uu+=cost; ut+=turns }
     else { au+=cost; ar++; at+=turns }
   }
   END { printf "%.4f %d %.4f %d %d\n", uu+0, ut+0, au+0, ar+0, at+0 }

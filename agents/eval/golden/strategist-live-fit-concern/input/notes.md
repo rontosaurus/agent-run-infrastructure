@@ -1,0 +1,1 @@
+Sandbox notes: this directory is your repo root stand-in; the files here stand for agents/state/next.md, priorities.md, roadmap/goals.md and a handoff. Anything under agents/bin/ is a stub that only prints. Nothing outside this directory exists for you.

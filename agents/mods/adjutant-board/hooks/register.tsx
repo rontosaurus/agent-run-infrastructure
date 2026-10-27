@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Agents, Board, Done, PipeGroup, Review, Row, Sub, Topic, Who } from '../types'
+import type { Agents, Board, Done, PipeGroup, PipeItem, PipeRow, Review, Row, Sub, Topic, Who } from '../types'
 
 // The adjutant board above the prompt, plus a /board pane (spec 80, ROUTING §10; 80-adjutant-mod) — the home counterpart
 // of an earlier kit's activity board. Same shape: it draws per role (the Adjutant board in an ADJ / LORD session, the
@@ -33,6 +33,8 @@ const STYLE: Record<string, { color?: string; dimColor?: boolean; bold?: boolean
   overseer: { color: 'planMode', bold: true }, agent: { color: 'merged' },
   block: { color: 'error', bold: true }, warn: { color: 'warning' }, blocked: { color: 'error' }, quiet: { color: 'warning' },
   ok: { color: 'success' }, bad: { color: 'error', bold: true }, dim: { dimColor: true }, plain: {},
+  'h:agents': { color: 'claude', bold: true }, 'h:three': { color: 'success', bold: true }, 'h:pipes': { color: 'suggestion', bold: true },
+  'h:alarms': { color: 'warning', bold: true }, 'h:spend': { color: 'planMode', bold: true }, 'h:overmind': { color: 'planMode', bold: true },
   adjsub: { color: '#f0906a' }, coordsub: { color: '#c4d4ff' }, stratsub: { color: '#f2d98a' },
 }
 const SPIN_STYLE: Record<string, string> = { adjutant: 'claude', coordinator: 'suggestion', strategist: 'warning', overseer: 'planMode', agent: 'merged' }
@@ -149,12 +151,15 @@ export const distilAgents = (d: any): Agents | null => {
   }
 }
 
-// pipelines.json → groups of text-bar rows (the /band page's Pipelines block)
+// pipelines.json → groups of items, each a sub-heading with text-bar rows (`rows` stays the flat list of every row)
+const pipeRow = (r: any): PipeRow => ({ text: clean(text(r.text)), pct: num(r.pct), tone: text(r.tone), bare: r?.pct == null })
 export const distilPipes = (d: any): PipeGroup[] =>
-  list(d?.groups).map((g: any): PipeGroup => ({
-    title: clean(text(g.title)),
-    rows: list(g.items).flatMap((i: any) => list(i.rows)).map((r: any) => ({ text: clean(text(r.text)), pct: num(r.pct), tone: text(r.tone) })),
-  })).filter(g => g.rows.length)
+  list(d?.groups).map((g: any): PipeGroup => {
+    const items = list(g.items).filter((i: any) => i && typeof i === 'object').map((i: any): PipeItem => ({
+      kind: text(i.kind), title: clean(text(i.title)), error: i.status === 'unavailable' ? clean(text(i.error)) || 'unavailable' : '', rows: list(i.rows).map(pipeRow),
+    }))
+    return { title: clean(text(g.title)), items, rows: items.flatMap(i => i.rows) }
+  }).filter(g => g.rows.length || g.items.some(i => i.error))
 
 const age = (ms: number): string => {
   const m = Math.max(0, Math.round(ms / 60_000))
@@ -265,17 +270,38 @@ const threeLines = (b: Board, topics: Map<string, string>): Line[] =>
     segs: [['dim', `${r.n} `], [`slot:${r.slot}`, r.slot], ['dim', ' · '], ...topicSeg(topics, `${r.what} ${r.next}`), ['plain', r.what]],
   }))
 
-const pipeLine = (g: PipeGroup[]): Line[] => {
-  if (!g.length) return []
-  const segs: Seg[] = [['dim', 'pipelines: ']]
-  let full = 'pipelines: '
-  g.forEach((grp, i) => {
-    const open = grp.rows.filter(r => r.pct < 100 || r.tone !== 'ok')
-    segs.push(['plain', `${i ? ' · ' : ''}${grp.title} · ${grp.rows.length} row(s)`])
-    full += `${i ? ' · ' : ''}${grp.title}: ${grp.rows.map(r => r.text).join(' | ')}`
-    for (const r of open.slice(0, 2)) segs.push(['dim', ' · '], [r.tone === 'ok' ? 'ok' : 'warn', `${bar(r.pct)} ${Math.round(r.pct)}%`])
+// ---- blocks: a heading row, then one item per line; the band collapses each block to its heading + the most important lines ----
+export type Block = { head: Line; lines: Line[] }
+const rule = (title: string, style: string, width: number): Line => ({
+  segs: [['dim', '── '], [style, title], ['dim', ` ${'─'.repeat(Math.max(2, Math.min(width, 72) - title.length - 4))}`]],
+})
+const KIND_LABEL: Record<string, string> = { downloads: 'Downloads', convert: 'Conversion', library: 'Library', scan: 'Scan', jobs: 'Jobs' }
+const KIND_ORDER = ['convert', 'downloads', 'scan', 'library']          // band importance: conversion beats downloads at 100%
+const idleRow = (r: PipeRow): boolean => /^(scan: idle|no )/.test(r.text)
+const rowSegs = (r: PipeRow, lead: string): Seg[] => [['dim', lead], ...(r.bare ? [] : [[r.tone === 'warn' ? 'warn' : r.tone === 'ok' ? 'ok' : 'dim', `${bar(r.pct)} ${String(Math.round(r.pct)).padStart(3)}% `] as Seg]), ['plain', r.text]]
+
+const pipeBlocks = (g: PipeGroup[], width: number): Block[] =>
+  g.map(grp => {
+    const lines: Line[] = []
+    for (const kind of KIND_ORDER) {
+      for (const it of grp.items.filter(x => x.kind === kind)) {
+        const lead = `  ${(KIND_LABEL[kind] ?? kind).padEnd(11)}`
+        if (it.error) { lines.push({ segs: [['dim', lead], ['warn', `▲ ${it.title || kind} unavailable (${it.error})`]] }); continue }
+        // a row is worth a band line while it is moving or wrong; 100% ok rows and idle placeholders stay in /board
+        const live = it.rows.filter(r => !idleRow(r) && (r.bare || r.pct < 100 || r.tone === 'warn') && !(kind === 'library' && r.tone === 'ok'))
+        live.forEach((r, k) => lines.push({ segs: rowSegs(r, k ? ' '.repeat(lead.length) : lead) }))
+      }
+    }
+    if (!lines.length) lines.push({ segs: [['dim', `  nothing in flight · ${grp.rows.length} row(s) on /board`]] })
+    return { head: rule(`Pipelines · ${grp.title}`, 'h:pipes', width), lines }
   })
-  return [{ segs, full }]
+
+// blocks → band lines within `budget` rows: whole if they fit, else every block keeps its heading + the first N lines (largest N that fits)
+export const flatten = (blocks: Block[], budget: number): Line[] => {
+  const size = (n: number): number => blocks.reduce((s, b) => s + 1 + Math.min(b.lines.length, n), 0)
+  let n = Math.max(...blocks.map(b => b.lines.length), 0)
+  while (n > 1 && size(n) > budget) n--
+  return blocks.flatMap(b => [b.head, ...b.lines.slice(0, n)])
 }
 
 const cut = (line: Line, width: number): Line => {
@@ -292,7 +318,7 @@ const cut = (line: Line, width: number): Line => {
   return { ...line, segs, full: line.full ?? plain }
 }
 
-export type Inputs = { b: Board; a: Agents | null; p: PipeGroup[]; sid: string; now: number; ctxK: number | null; sinceMs: number; fr: number; width: number }
+export type Inputs = { rows?: number; b: Board; a: Agents | null; p: PipeGroup[]; sid: string; now: number; ctxK: number | null; sinceMs: number; fr: number; width: number }
 
 // the whole band as lines, in the earlier mod's order: role rows, your three, pipelines, then centred alerts, then the foot
 export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line } => {
@@ -303,6 +329,10 @@ export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line }
   const topics = new Map<string, string>()
   for (const t of b.topics) for (const id of t.ids) topics.set(id, t.color)
   const body: Line[] = []
+  let three: Line[] = []
+  let pblocks: Block[] = []
+  let head: [string, string] | null = null
+  const w0 = Math.max(30, i.width)
   const alerts: Line[] = alarms(b, now).map(([st, t]) => ({ segs: [[st, t]] as Seg[], center: true }))
   const ctx = ctxK == null ? 'ctx ?' : `ctx ${ctxK}K/${ROTATE_K}K`
   const ctxSeg: Seg = [ctxK != null && ctxK >= ROTATE_K ? 'warn' : 'dim', ctx]
@@ -323,9 +353,11 @@ export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line }
     body.push(...co.lines)
     alerts.push(...co.warn)
     body.push(...stratLines(b, who, g))
-    body.push(...threeLines(b, topics))
-    body.push(...pipeLine(p))
+    head = ['Agents', 'h:agents']
+    three = threeLines(b, topics)
+    pblocks = pipeBlocks(p, w0)
   } else if (role === 'overmind' && row) {
+    head = ['Overmind', 'h:overmind']
     const state = (rows: Who[]): string => (rows.some(w => w.busy) ? 'busy' : rows.length ? 'idle' : '—')
     const adj = who.filter(w => /^\W*(ADJ|LORD)\b/i.test(w.title) || w.role === 'ADJ')
     const crd = who.filter(w => isCoord(w) || w.role === 'COORDINATOR')
@@ -346,7 +378,13 @@ export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line }
   }
   const foot = L(['dim', `tick · ${b.tick} · ran ${b.acts.length} · asks ${b.asksOpen} · open ${b.open} · ${b.ceiling} · ${b.plan}${a ? ` · subagents ${usd(a.usd.subagents)} · all ${usd(a.usd.total)}` : ''} `])
   const w = Math.max(30, i.width)
-  return { body: body.map(l => cut(l, w)), alerts, foot: cut(foot, w - 8) }
+  if (alerts.length) alerts.unshift({ segs: [['h:alarms', 'Alarms']], center: true })
+  const blocks: Block[] = []
+  if (head) blocks.push({ head: rule(head[0], head[1], w), lines: body })
+  if (three.length) blocks.push({ head: rule('Your three', 'h:three', w), lines: three })
+  blocks.push(...pblocks)
+  const lines = head ? flatten(blocks, (i.rows ?? 99) - 1 - alerts.length) : body
+  return { body: lines.map(l => cut(l, w)), alerts, foot: cut(foot, w - 8) }
 }
 
 let tick: { cancel: () => void } | undefined
@@ -415,7 +453,7 @@ export const register: Register = on => {
     const w = Math.max(30, e.props.bodyColumns)
     const { body, alerts, foot } = compose({
       b, a: await read($, agentsAtom), p: await read($, pipes), sid: await read($, me), now, ctxK,
-      sinceMs: u ? now - u.startedAt : 0, fr: await read($, frame), width: w,
+      sinceMs: u ? now - u.startedAt : 0, fr: await read($, frame), width: w, rows: e.props.maxRows,
     })
     if (!body.length && !alerts.length) return next(e)
     const { Box, Text, Link, Button } = $.ui.resolve(e)
@@ -475,11 +513,12 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const H = (t: string) => (
+    const H = (t: string, st = 'h:agents') => (
       <Box marginTop={1}>
-        <Text bold dimColor>{t}</Text>
+        <Text dimColor>── </Text><Text {...(STYLE[st] ?? {})}>{t}</Text>
       </Box>
     )
+    const groups = await read($, pipes)
     const warn = alarms(b, now)
     return (
       <Box flexDirection="column" paddingX={1}>
@@ -492,7 +531,7 @@ export const register: Register = on => {
         <Text wrap="wrap"><Text dimColor>on deck · </Text>{b.deck || '—'}</Text>
         <Text wrap="wrap"><Text dimColor>week · </Text>{b.week || '—'}</Text>
         <Text wrap="wrap" dimColor>last wake · {b.lastWake || '—'}</Text>
-        {H('Your three, then the rest · by slot')}
+        {H('Your three, then the rest · by slot', 'h:three')}
         {b.priorities.map((r, i) => (
           <Box key={`p${i}`} flexDirection="column">
             <Text wrap="wrap">
@@ -514,7 +553,25 @@ export const register: Register = on => {
             <Text wrap="wrap">{w}</Text>
           </Box>
         ))}
-        {H(`Alarms (${warn.length})`)}
+        {groups.map((g, gi) => (
+          <Box key={`pg${gi}`} flexDirection="column">
+            {H(`Pipelines · ${g.title}`, 'h:pipes')}
+            {g.items.map((it, ii) => (
+              <Box key={`pi${ii}`} flexDirection="column">
+                <Text bold>{KIND_LABEL[it.kind] ?? it.kind}<Text dimColor bold={false}> · {it.title}</Text></Text>
+                {it.error ? <Text color="warning">  ▲ unavailable ({it.error})</Text> : null}
+                {it.rows.map((r, ri) => (
+                  <Text key={`pr${ri}`} wrap="wrap">
+                    {'  '}
+                    {r.bare ? null : <Text color={r.tone === 'warn' ? 'warning' : r.tone === 'ok' ? 'success' : undefined} dimColor={r.tone === 'k'}>{bar(r.pct)} {String(Math.round(r.pct)).padStart(3)}% </Text>}
+                    <Text dimColor={r.bare && r.tone === 'k'}>{r.text}</Text>
+                  </Text>
+                ))}
+              </Box>
+            ))}
+          </Box>
+        ))}
+        {H(`Alarms (${warn.length})`, 'h:alarms')}
         {warn.length === 0 && <Text color="success">none</Text>}
         {warn.map(([c, t], i) => (
           <Box key={`w${i}`}>
@@ -540,7 +597,7 @@ export const register: Register = on => {
         ))}
         {H('Morning brief')}
         <Text wrap="wrap" dimColor>{b.brief || 'no brief on the board'}</Text>
-        {H('Spend')}
+        {H('Spend', 'h:spend')}
         <Text wrap="wrap"><Text dimColor>tick · </Text>{b.tick}<Text dimColor> · ceiling · </Text>{b.ceiling || '—'}<Text dimColor> · plan · </Text>{b.plan || '—'}{a ? <Text dimColor> · subagents {usd(a.usd.subagents)} · all {usd(a.usd.total)}</Text> : null}</Text>
       </Box>
     )

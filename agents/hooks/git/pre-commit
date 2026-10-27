@@ -19,4 +19,13 @@ if printf '%s\n' "$files" | grep -Eq '^agents/(hooks/|eval/gates/)'; then
     echo "pre-commit: gate regression suite FAILED (agents/bin/eval gates):" >&2; tail -20 /tmp/eval-gates.$$ >&2; fail=1
   fi; rm -f /tmp/eval-gates.$$
 fi
+# role-guard gate cases (80-coordinator-live §4) must pass whenever the hooks or the role cases change; runs the committing tree's own eval
+if printf '%s\n' "$files" | grep -Eq '^agents/(hooks/|eval/roles/)'; then
+  top="$(git rev-parse --show-toplevel 2>/dev/null)"; ev="$top/agents/bin/eval"; [ -x "$ev" ] || ev=/home/agent/framework/agents/bin/eval
+  if [ -f "$top/agents/eval/roles/cases.jsonl" ] || [ "$ev" = "$top/agents/bin/eval" ]; then
+    if ! "$ev" role-gates >/tmp/eval-role-gates.$$ 2>&1; then
+      echo "pre-commit: role-guard gate cases FAILED (agents/bin/eval role-gates):" >&2; tail -20 /tmp/eval-role-gates.$$ >&2; fail=1
+    fi; rm -f /tmp/eval-role-gates.$$
+  fi
+fi
 exit $fail

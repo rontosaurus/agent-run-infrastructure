@@ -23,8 +23,22 @@ if [ -z "${CP_INSIDE:-}" ]; then   # re-enter once under the lock
 fi
 export GIT_LITERAL_PATHSPECS=1   # `:/`, `:(top)`, globs and `?` in a named path are literal file names, never pathspec magic
 g() { git -C "$repo" "$@"; }
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-stash0=$(g stash list | wc -l)
+tmp=$(mktemp -d)
+stash0=$(g stash list | wc -l); stash_top0=$(g rev-parse -q --verify refs/stash 2>/dev/null || true)
+# 2026-10-26 (review 11, drift 10:08): `rebase.autoStash` made "Created autostash" entries that a concurrent commit left unpopped. Never end with
+# one behind: on EVERY exit, if the stash stack grew, say so loudly (ref + how to restore) and turn a 0 exit into 1. The rebase below only
+# stashes when tracked files outside the named paths are dirty.  (No second pop here: a pop that already conflicted once would only scatter conflict markers.)
+finish() {
+  local rc=$? now top
+  rm -rf "$tmp"
+  now=$(g stash list 2>/dev/null | wc -l); top=$(g rev-parse -q --verify refs/stash 2>/dev/null || true)
+  if [ "$now" -gt "$stash0" ] && [ "$top" != "$stash_top0" ]; then
+    echo "commit-push: LEFTOVER AUTOSTASH $top (stash@{0}) - uncommitted work of an unrelated path (maybe another session's) is parked there and was NOT restored. Restore: git -C $repo stash pop   (inspect: git stash show -p $top)" >&2
+    [ "$rc" = 0 ] && rc=1
+  fi
+  exit $rc
+}
+trap finish EXIT
 read -r -a remotes <<<"${CP_REMOTES:-origin forgejo}"
 br=$(g branch --show-current); [ -n "$br" ] || { echo "commit-push: detached HEAD — refusing" >&2; exit 1; }
 subject=${msg%%$'\n'*}
@@ -47,7 +61,6 @@ recent=$(g log -n 50 --format=%s)
 if [ $made = 1 ] && ! grep -qxF -- "$subject" <<<"$recent"; then
   echo "commit-push: LOST COMMIT — '$subject' is not in the last 50 commits after the rebase; reflog has it (git reflog). Nothing pushed." >&2; exit 1
 fi
-if [ "$(g stash list | wc -l)" -gt "$stash0" ]; then echo "commit-push: WARNING — the rebase's auto-stash left an entry in the shared stash stack (git stash list); another session's edits may need re-applying" >&2; fi
 ahead=$(g log --format='%h %s' "${remotes[0]}/$br..HEAD" 2>/dev/null)
 n_ahead=$(printf '%s\n' "$ahead" | grep -c .)
 if [ "$n_ahead" -gt "$made" ]; then echo "commit-push: also pushing $((n_ahead - made)) commit(s) that were already local (another session's?):"; printf '%s\n' "$ahead" | sed 's/^/  /'; fi

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# star <ADJ|LORD|MIND|COORD|STRAT> "<session id>" "<title>" — write agents/state/sessions/star-<ROLE> = <id>\t<title>\t<caller CLI sid>.
+# The third field is this caller's CLI session id (agents/lib/role.sh sid); refuses if it cannot be resolved (80-coordinator-live N5).
+# star --clear <ROLE> — remove star-<ROLE> only when its field 3 equals this caller's sid (else exit 1, nothing removed).
+set -euo pipefail
+if [ "${1:-}" = "--clear" ]; then
+  case "${2:-}" in ADJ|LORD|MIND|COORD|STRAT) ;; *) echo 'usage: star --clear <ADJ|LORD|MIND|COORD|STRAT>' >&2; exit 2;; esac
+  f="${AGENTS_REPO:-/home/agent/framework}/agents/state/sessions/star-$2"
+  [ -e "$f" ] || { echo "star-$2 not present"; exit 0; }
+  # only the starred session itself clears its star: a predecessor's close-out must not un-star a live successor
+  sid="$("$(dirname "$(readlink -f "$0")")/../lib/role.sh" sid)"
+  [ -n "$sid" ] || { echo "star: cannot resolve this session's CLI id - refusing to clear star-$2" >&2; exit 1; }
+  [ "$(cut -f3 "$f")" = "$sid" ] || { echo "star: star-$2 belongs to another session (field 3 != this session) - not cleared" >&2; exit 1; }
+  rm -f "$f"; echo "star-$2 cleared"; exit 0
+fi
+case "${1:-}" in ADJ|LORD|MIND|COORD|STRAT) ;; *) echo 'usage: star <ADJ|LORD|MIND|COORD|STRAT> "<id>" "<title>"' >&2; exit 2;; esac
+[ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo 'usage: star <ADJ|LORD|MIND|COORD|STRAT> "<id>" "<title>"' >&2; exit 2; }
+repo="${AGENTS_REPO:-/home/agent/framework}"
+sid="$("$(dirname "$(readlink -f "$0")")/../lib/role.sh" sid)"
+[ -n "$sid" ] || { echo "star: cannot resolve this session's CLI id (no registration in the process tree) — refusing" >&2; exit 1; }
+case "$2$3" in *$'\t'*|*$'\n'*) echo "star: tabs/newlines not allowed" >&2; exit 2;; esac
+mkdir -p "$repo/agents/state/sessions"
+printf '%s\t%s\t%s\n' "$2" "$3" "$sid" > "$repo/agents/state/sessions/star-$1"
+echo "star-$1 written"

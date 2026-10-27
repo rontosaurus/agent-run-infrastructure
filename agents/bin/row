@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# row — the one safe way a session other than the strategist edits agents/state/overlord.md (80-coordinator-live §4/§5):
+# take the status lock, make ONE row edit, commit just that file with commit-push, release. Never writes a status transition.
+#   row add-initiative <id> <spec> <brief> <model> "<dispatched>" "<status>"     append a row to *Open initiatives*
+#   row add-ask <#> <initiative> "<what>" "<staged where>"                       append a row to *Ask the owner* (asked = today, answer empty)
+#   row append <id> "<text>"                                                     append " · <text>" to that initiative row's status cell
+# Refuses when overlord.md is already dirty (someone's half-edit would ride along). Who may call it is the role guard's business, not
+# this script's. Cells may not contain `|` or newlines. Env: AGENTS_REPO (tests). Exit 1 on refusal, 2 on usage.
+set -euo pipefail
+REPO=${AGENTS_REPO:-/home/agent/framework}
+F=$REPO/agents/state/overlord.md
+die() { echo "row: $*" >&2; exit "${2:-1}"; }
+cmd=${1:-}; [ $# -gt 0 ] && shift
+cell() { case "$1" in *'|'*|*$'\n'*) die "cell may not contain | or a newline: ${1:0:40}" 2;; esac; }
+# status transitions are the strategist's (80-status-owner). 2026-10-26 (review 11): narrowed from "any status word anywhere" - it rejected
+# ordinary free text ("tests done", "went live") - to the shape of a transition: the cell text BEGINS with a status word, or carries an
+# arrow / "status:" / "now" / "is" / "marked" immediately before one. Ordinary words inside a sentence pass; "recently closed" still refuses.
+nostatus() { local t sw='(done|merged|closed|live|sent|resolved)'; t=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -E 's/^[[:space:]·*_`>-]+//')
+  if printf '%s' "$t" | grep -Eq "^(status:?[[:space:]]*)?$sw\b" || printf '%s' "$t" | grep -Eq "(→|->|=>|status:|marked|moved to|set to|now|is|are|was)[[:space:]]*$sw\b" || printf '%s' "$t" | grep -q 'recently closed'; then
+    die "a status transition (text starting with, or arrowed/'status:'-prefixed to, DONE MERGED CLOSED LIVE SENT RESOLVED; or 'Recently closed') is the strategist's to write: ${1:0:60}" 2; fi; }
+case "$cmd" in
+  add-initiative) [ $# -eq 6 ] || die 'usage: row add-initiative <id> <spec> <brief> <model> "<dispatched>" "<status>"' 2
+    [[ "$1" =~ ^[0-9]{2}-[a-z0-9-]+$ ]] || die "bad initiative id" 2
+    for c in "$@"; do cell "$c"; done
+    case "${6,,}" in dispatched|"dispatched "*|"dispatched,"*) ;; *) die "the status cell of a new initiative row is 'dispatched …' (got: ${6:0:40})" 2;; esac
+    nostatus "$6"
+    line="| \`$1\` | $2 | \`$3\` | $4 | $5 | $6 | — |";;
+  add-ask) [ $# -eq 4 ] || die 'usage: row add-ask <#> <initiative> "<what>" "<staged where>"' 2
+    [[ "$1" =~ ^[0-9]+$ ]] || die "ask number must be digits" 2
+    for c in "$@"; do cell "$c"; done
+    line="| $1 | $(date +%F) | $2 | $3 | $4 | |";;
+  append) [ $# -eq 2 ] || die 'usage: row append <id> "<text>"' 2
+    cell "$2"; nostatus "$2"; line="";;
+  *) die 'usage: row add-initiative|add-ask|append (see the header)' 2;;
+esac
+[ -f "$F" ] || die "$F not found"
+if [ -n "$(git -C "$REPO" status --porcelain -- agents/state/overlord.md)" ]; then die "overlord.md is already dirty — someone's edit is in flight; nothing written"; fi
+here=$REPO/agents/bin
+export ROW_CMD=$cmd ROW_LINE=$line ROW_ID=${1:-} ROW_TEXT=${2:-} ROW_F=$F ROW_HERE=$here ROW_REPO=$REPO
+edit() {   # runs under the lock
+  python3 - <<'PY'
+import os, re, sys
+f, cmd = os.environ["ROW_F"], os.environ["ROW_CMD"]
+L = open(f, encoding="utf-8").read().split("\n")
+def sect(pat):
+    for i, l in enumerate(L):
+        if l.startswith("## ") and re.search(pat, l): return i
+    sys.exit("row: section not found: " + pat)
+def last_table_row(start):
+    last = None
+    for i in range(start + 1, len(L)):
+        if L[i].startswith("## "): break
+        if L[i].startswith("|"): last = i
+    if last is None: sys.exit("row: no table in that section")
+    return last
+if cmd == "add-initiative":
+    L.insert(last_table_row(sect(r"Open initiatives")) + 1, os.environ["ROW_LINE"])
+elif cmd == "add-ask":
+    L.insert(last_table_row(sect(r"Ask the owner")) + 1, os.environ["ROW_LINE"])
+else:
+    s = sect(r"Open initiatives"); key = "| `%s` |" % os.environ["ROW_ID"]; hit = None
+    for i in range(s + 1, len(L)):
+        if L[i].startswith("## "): break
+        if L[i].startswith(key): hit = i; break
+    if hit is None: sys.exit("row: no open-initiative row for " + os.environ["ROW_ID"])
+    cells = L[hit].split(" | ")   # `| id | spec | brief | model | dispatched | status | report |`
+    if len(cells) < 7: sys.exit("row: row is not in the 7-column shape")
+    cells[-2] = cells[-2].rstrip() + " · " + os.environ["ROW_TEXT"]
+    L[hit] = " | ".join(cells)
+open(f, "w", encoding="utf-8").write("\n".join(L))
+PY
+}
+export -f edit
+# the lock is taken by commit-push for the commit; take it here too for the edit via a single critical section:
+# status-lock re-entry would deadlock (flock on the same file from a child), so edit+commit run as ONE locked command with CP_INSIDE set.
+"$here/status-lock" -w 60 bash -c '
+  # re-check under the lock: an edit that landed after the pre-check is refused (exit 97), never reverted or committed as ours
+  [ -z "$(git -C "$ROW_REPO" status --porcelain -- agents/state/overlord.md)" ] || exit 97
+  edit || exit 1
+  CP_INSIDE=1 "$ROW_HERE/commit-push" -C "$ROW_REPO" -m "row: $ROW_CMD ${ROW_ID:-$(date +%F)}" "$ROW_F"' || {
+  rc=$?
+  [ $rc = 99 ] && die "status lock busy — nothing written"
+  [ $rc = 97 ] && die "overlord.md became dirty before the edit — someone's edit is in flight; nothing written"
+  # overlord.md was clean when the edit began (checked under the lock), so this reverts only row's own edit
+  git -C "$REPO" checkout -q -- agents/state/overlord.md 2>/dev/null || true
+  die "edit or commit failed (rc $rc) — overlord.md restored"; }

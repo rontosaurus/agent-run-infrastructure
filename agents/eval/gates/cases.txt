@@ -631,6 +631,10 @@ rsync -a --remove-source-files /vol/rw/nas3/photos/photos-app/ /vol/rw/x/
 # accepted false positive (security re-review: rare and safe): a --delete backup that only READS from a data root
 ### overseer block:H4 fp
 rsync -a --delete /vol/rw/nas3/photos/photos-app/ /vol/backup/p/
+# accepted false positive (drift 2026-10-26T19:46:28, 40-romm-fix-matches): a destructive verb inside act --undo prose
+# (the undo text describes a cleanup; nothing runs it). Not narrowed on purpose; reword the --undo text to retry.
+### overseer block:H4 fp
+agents/bin/act 40-romm-fix-matches "pre-change DB backup Job" --undo "kubectl -n games delete job romm-db-backup; rm -r newest dir in /vol/backup/nas2/node1-romm" --proof "kubectl -n games get job romm-db-backup"
 ### overseer allow
 rsync -a --delete /vol/rw/x/ /vol/backup/p/
 ### interactive block:H4
@@ -663,3 +667,33 @@ grep -l 'x' f; bash -c 'sudo reboot'
 rg 'h' hosts.txt | xargs reboot
 ### interactive ask:H4
 grep -c 'ok' log && sudo poweroff
+### overseer block:H4
+git update-ref refs/heads/main HEAD~1
+### interactive allow
+git update-ref refs/heads/scratch HEAD
+### overseer block:H4
+git branch -f main origin/main
+### overseer block:H4
+git branch -M main
+### interactive allow
+git branch --list 'init/*'
+### overseer block:H4
+git commit-tree HEAD^{tree} -m x
+### interactive allow
+git log --oneline -3
+### overseer allow
+git merge --ff-only origin/main
+### overseer block:H4
+git merge --ff-only origin/main && git rebase main
+### overseer block:H4
+git merge --ff-only origin/main
+git checkout main
+### worker block:H4
+git merge --ff-only origin/main
+git rebase main
+### overseer block:H4
+git merge --ff-only origin/main; git switch main
+### overseer block:H4
+git -C /x merge --ff-only origin/main | git merge init/x main
+### overseer allow
+git -C /home/agent/framework merge --ff-only origin/main

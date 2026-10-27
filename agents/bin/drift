@@ -3,5 +3,6 @@
 # kinds: routing-bypass | waived-F | attestation-fail | hook-block:<gate> | gate-skipped | classifier-deny | eval-flag | other
 set -u
 f=/home/agent/framework/agents/state/drift.log
+case "${1:-}" in -h|--help) echo "usage: drift <kind> <initiative|-> <message>"; exit 0;; -?*) echo "drift: unknown option '$1'" >&2; exit 2;; esac   # 2026-10-26 sweep
 [ $# -ge 3 ] || { echo "usage: drift <kind> <initiative|-> <message>" >&2; exit 1; }
 printf '%s | %s | %s | %s\n' "$(date -Is)" "$1" "$2" "$3" >> "$f" && tail -1 "$f"

@@ -17,7 +17,8 @@ mod like the adjutant mod") and supersedes the kit-derived `underway-board` (rem
   for this mod (counts and dates only, H3-scanned; `gates` stays null until something writes `agents/state/evals/gates.last`) and may later carry `topics` (`80-work-alignment` M3: coloured ■ before rows). If `agents.json`
   is unreachable the role is unknowable and the Adjutant board is drawn without its own row. `/board` opens a pane with every priority, the threads waiting on the owner, every Ask the owner card, an **Agents (24 h)** list, the
   autonomous actions of the last 24 h, the brief and spend. Zero model tokens; reads the board, writes nothing. `ADJUTANT_BOARD_URL` in the environment overrides the board.json URL (the two siblings are derived from it).
-  Tests: `hooks/register.test.tsx` (16, pass 2026-10-25 under Claude Code 2.1.306 with `claude plugin test`).
+  r2 (2026-10-26): every area is a headed block (`── Agents`, `Your three`, `Pipelines · RomM`, `Alarms`); the band collapses blocks to heading + first lines when short; the pane draws Pipelines with a sub-heading per item.
+  Tests: `hooks/register.test.tsx` (21, pass 2026-10-26 under Claude Code 2.1.306 with `claude plugin test`).
 - `idle-cache-guard/` — warns at 45 min idle and at 50 min submits a close-out prompt (or a keep-alive while a
   background task will wake the session), before the 1-hour prompt cache lapses. Adapted from the kit: the macOS
   `osascript` line is dropped (no replacement), and the close-out text says: commit, update the spec Status/Log, name

@@ -24,6 +24,7 @@ record it and move on. Never send anything to anyone; never touch the cluster.
    | Condition | Action |
    |---|---|
    | `session_status` is archived | skip — `list_sessions` returns archived sessions too (10-05, review 7: three days of "86/95/96 archived" were re-archives of archived sessions while live idle ones stayed open); an archived row counts for nothing |
+   | title starts `* COORD - `, `COORD - `, `* STRAT - ` or `STRAT - `, idle > 12 h, nothing running (`status_bucket` not working) | carry first (add a *Watching* line `archived unfinished <date>: "<title>" (<id>) — check nothing was owed`), then `archive_session` |
    | `status_bucket` is working, title is `SWEEP - daily`, or title is `DESK` / starts `? DESK` | skip — never archive a running session, yourself, or the desk (step 7 owns it) |
    | title starts `✓ ` and idle > 12 h | `archive_session` |
    | idle > 3 days, title contains `ADJ - `, `LORD - `, `MIND - ` or `JOB - ` but not `✓ ` | add a *Watching* line `archived unfinished <date>: "<title>" (<id>) — check nothing was owed`, then `archive_session` |
@@ -32,7 +33,8 @@ record it and move on. Never send anything to anyone; never touch the cluster.
 
    If an archive call fails, note it in the summary and carry on.
 4. If an archived session's id appears in `agents/state/sessions/star-ADJ`, `star-LORD` or `star-MIND`, delete
-   that file.
+   that file. A stale `star-COORD` or `star-STRAT` (its session archived, missing, or idle > 12 h with nothing running) is deleted too, with a
+   *Watching* line `cleared stale star-<ROLE> <date>: <id>`.
 5. *Watching* lines go under `## Watching` in `agents/state/overlord.md`, using the Edit tool.
 6. Append one line to `agents/state/sweep.log`:
    `<date>\t<archived>\t<unfinished>\t<stale_jobs>\t<failed>` (tab-separated, matching the header). `archived` = the

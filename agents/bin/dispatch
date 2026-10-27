@@ -1,18 +1,42 @@
 #!/usr/bin/env bash
-# dispatch <id> <brief-file> [--model sonnet|opus] [--turns N] [--budget USD]
+# dispatch <id> <brief-file> [--model sonnet|opus] [--turns N] [--budget USD] [--handoff <path>]
 # Launch one initiative overseer: headless claude -p in its own git worktree on branch init/<id>.
+# --handoff: the open, committed handoff that authorises the work (80-coordinator-live §4). REQUIRED when the caller's role (agents/lib/role.sh)
+# is coordinator: no open handoff → exit 4, nothing launched (checked before the worktree). Recorded in runs/<id>.json with dispatcher_sid.
+# The handoff's id: must equal <id> (2026-10-26 #4: a handoff authorises its own work only) — exit 4 otherwise, for a coordinator.
+# Test seams: AGENTS_REPO, DISPATCH_WT_ROOT, DISPATCH_ROLE, DISPATCH_HANDOFF_CHECK (command run as `<cmd> <path>`), DISPATCH_HANDOFF_FIELD (`<cmd> <path> id`), DISPATCH_DRY=1 (print the run json, launch nothing).
 # The overlord calls this; it returns immediately. Report lands in agents/state/reports/<id>-<ts>.md.
 set -euo pipefail
-REPO=/home/agent/framework
-WT_ROOT=/home/agent/framework-wt
-model=sonnet; turns=60; budget=5
+REPO=${AGENTS_REPO:-/home/agent/framework}
+WT_ROOT=${DISPATCH_WT_ROOT:-/home/agent/framework-wt}
+model=sonnet; turns=60; budget=5; handoff=""
 id="${1:?usage: dispatch <id> <brief-file> [--model m] [--turns N] [--budget USD]}"; shift
 brief="${1:?brief file required}"; shift
 while [ $# -gt 0 ]; do case "$1" in
-  --model) model=$2; shift 2;; --turns) turns=$2; shift 2;; --budget) budget=$2; shift 2;;
+  --model) model=$2; shift 2;; --turns) turns=$2; shift 2;; --budget) budget=$2; shift 2;; --handoff) handoff=${2:?--handoff needs a path}; shift 2;;
   *) echo "unknown arg $1" >&2; exit 1;; esac; done
 [[ "$id" =~ ^[0-9]{2}-[a-z0-9-]+$ ]] || { echo "id must look like 40-bazarr-repoint" >&2; exit 1; }
 [ -f "$brief" ] || { echo "brief not found: $brief" >&2; exit 1; }
+# role of the caller (role.sh: the tree's coordinator/strategist beats $AGENT_ROLE; else $AGENT_ROLE; else the role file); a coordinator needs an open, committed handoff — BEFORE any worktree
+role=${DISPATCH_ROLE:-}
+[ -n "$role" ] || role=$("$REPO/agents/lib/role.sh" role 2>/dev/null) || role=interactive
+dsid=$("$REPO/agents/lib/role.sh" sid 2>/dev/null) || dsid=""
+if [ "$role" = coordinator ] && [ -z "$handoff" ]; then echo "dispatch: role coordinator needs --handoff <open handoff> — nothing launched" >&2; exit 4; fi
+if [ -n "$handoff" ]; then
+  if [ -n "${DISPATCH_HANDOFF_CHECK:-}" ]; then hc=("$DISPATCH_HANDOFF_CHECK" "$handoff"); else hc=(python3 "$REPO/agents/lib/handoff.py" check "$handoff"); fi
+  if ! "${hc[@]}" >/dev/null 2>"${TMPDIR:-/tmp}/dispatch-hc.$$"; then
+    echo "dispatch: handoff $handoff is not open: $(tr '\n' ' ' <"${TMPDIR:-/tmp}/dispatch-hc.$$" | cut -c1-200)" >&2; rm -f "${TMPDIR:-/tmp}/dispatch-hc.$$"
+    [ "$role" = coordinator ] && exit 4; echo "dispatch: (continuing: only a coordinator is blocked by this)" >&2; handoff=""
+  fi
+  rm -f "${TMPDIR:-/tmp}/dispatch-hc.$$"
+  if [ -n "$handoff" ]; then
+    if [ -n "${DISPATCH_HANDOFF_FIELD:-}" ]; then hid=$("$DISPATCH_HANDOFF_FIELD" "$handoff" id 2>/dev/null || true); else hid=$(python3 "$REPO/agents/lib/handoff.py" field "$handoff" id 2>/dev/null || true); fi
+    if [ "$hid" != "$id" ]; then
+      echo "dispatch: handoff $handoff has id: '$hid', not $id — a handoff authorises its own work only" >&2
+      [ "$role" = coordinator ] && exit 4; echo "dispatch: (continuing: only a coordinator is blocked by this)" >&2; handoff=""
+    fi
+  fi
+fi
 ts=$(date +%Y%m%d-%H%M)
 report="$REPO/agents/state/reports/$id-$ts.md"
 log="$REPO/agents/state/runs/$id-$ts.log"          # readable: the overseer's text, one block per line
@@ -20,6 +44,7 @@ stream="$REPO/agents/state/runs/$id-$ts.jsonl"     # raw stream-json (tool calls
 ledger="$REPO/agents/state/costs.tsv"              # committed: ts, id, model, turns, cost_usd, duration_s, subtype, origin
 # origin: captured here, BEFORE the inner AGENT_ROLE=overseer assignment below, so it reflects the caller
 origin="attended"; [ "${AGENT_ROLE:-interactive}" != interactive ] && origin="unattended"
+case "$role" in coordinator|strategist) origin="unattended";; esac   # a live framework role is the autonomous path: the daily ceiling binds it
 # circuit breaker (ROUTING §7): binds unattended callers only; attended callers are never blocked or warned,
 # but always see both cost lines (unattended ceiling + attended-today total) before launch
 ceiling_out="$("$REPO/agents/bin/ceiling" 2>&1 || true)"
@@ -32,6 +57,10 @@ else
 fi
 [ "$model" = opus ] && [ "$budget" = 5 ] && echo "warning: --model opus with the default --budget 5 — both 09-17 Opus design briefs outran it (spec 80 Q2); consider --budget 15" >&2
 wt="$WT_ROOT/$id"
+if [ -n "${DISPATCH_DRY:-}" ]; then
+  jq -n --arg id "$id" --arg model "$model" --arg report "$report" --arg wt "$wt" --arg role "$role" --arg origin "$origin" --arg h "$handoff" --arg sid "$dsid" \
+    '{id:$id, model:$model, report:$report, worktree:$wt, role:$role, origin:$origin, handoff:$h, dispatcher_sid:$sid}'; exit 0
+fi
 mkdir -p "$WT_ROOT" "$REPO/agents/state/runs" "$REPO/agents/state/reports"
 # one live overseer per initiative
 if [ -f "$REPO/agents/state/runs/$id.pid" ] && kill -0 "$(cat "$REPO/agents/state/runs/$id.pid")" 2>/dev/null; then
@@ -67,8 +96,8 @@ AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
   ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" "$origin" >/dev/null 2>&1 &
 pid=$!
 echo "$pid" > "$REPO/agents/state/runs/$id.pid"
-jq -n --arg id "$id" --arg model "$model" --arg t "$(date -Is)" --arg pid "$pid" --arg report "$report" --arg log "$log" --arg stream "$stream" --arg wt "$wt" --arg turns "$turns" --arg budget "$budget" \
-  '{id:$id, model:$model, started:$t, pid:($pid|tonumber), report:$report, log:$log, stream:$stream, worktree:$wt, max_turns:($turns|tonumber), max_budget_usd:($budget|tonumber)}' > "$REPO/agents/state/runs/$id.json"
+jq -n --arg id "$id" --arg model "$model" --arg t "$(date -Is)" --arg pid "$pid" --arg report "$report" --arg log "$log" --arg stream "$stream" --arg wt "$wt" --arg turns "$turns" --arg budget "$budget" --arg handoff "$handoff" --arg dsid "$dsid" \
+  '{id:$id, model:$model, started:$t, pid:($pid|tonumber), report:$report, log:$log, stream:$stream, worktree:$wt, max_turns:($turns|tonumber), max_budget_usd:($budget|tonumber), handoff:$handoff, dispatcher_sid:$dsid}' > "$REPO/agents/state/runs/$id.json"
 echo "dispatched $id  model=$model turns=$turns pid=$pid"
 echo "  log:    $log   (stream: $stream; cost → $ledger on exit)"
 echo "  report: $report"

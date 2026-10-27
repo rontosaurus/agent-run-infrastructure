@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# role-ticket issue <ccr_session_id> <coordinator|strategist>   (the adjutant, after create_session returns the child's session_… id)
+# role-ticket claim <ccr_session_id>                            (the child, first step; its ccr id comes from get_session)
+# A one-time ticket lets a session started WITHOUT a cwd (create_session has none) become coordinator/strategist, and only if the
+# adjutant launched it as such. Ticket: ~/.local/state/infra-role-guard/tickets/<ccr id> (600) = role\tissued-epoch\tissuer-sid.
+# issue: only from an attended adjutant/overmind/interactive tab (agents/lib/role.sh role) - never a scoped role, worker or overseer.
+#   ("interactive" is allowed because an attended ADJ tab resolves to it unless its first prompt claimed `adjutant`; scoped roles and
+#   AGENT_ROLE sessions resolve to something else, and subagents are denied the tool by the role guard.)
+# claim: waits up to 90 s for the ticket (the child can start before the adjutant has issued it); ticket < 30 min old; the caller's CLI
+#   sid resolves (role.sh sid) and is unambiguous (not >1 registry session on the CLI pid); the session has no role file yet
+#   -> writes roles/<sid> (read by the role guard and role.sh) and deletes the ticket.
+# Threat model: honest mistakes, no adversary. Overrides (ROLE_GUARD_STATE ROLE_TICKET_TTL ROLE_TICKET_WAIT) are honoured ONLY with AGENTS_TEST=1.
+set -euo pipefail
+st=/home/agent/.local/state/infra-role-guard; ttl=1800; wait=90
+if [ "${AGENTS_TEST:-}" = 1 ]; then st="${ROLE_GUARD_STATE:-$st}"; ttl="${ROLE_TICKET_TTL:-$ttl}"; wait="${ROLE_TICKET_WAIT:-$wait}"; fi
+td="$st/tickets"
+lib="$(dirname "$(readlink -f "$0")")/../lib/role.sh"
+die() { echo "role-ticket: $*" >&2; exit "${2:-1}"; }
+ok_id() { [[ "${1:-}" =~ ^[A-Za-z0-9_.-]+$ ]]; }
+case "${1:-}" in
+  issue)
+    ok_id "${2:-}" || die 'usage: role-ticket issue <ccr_session_id> <coordinator|strategist>' 2
+    case "${3:-}" in coordinator|strategist) ;; *) die 'usage: role-ticket issue <ccr_session_id> <coordinator|strategist>' 2 ;; esac
+    me="$("$lib" role)"
+    case "$me" in adjutant|overmind|interactive) ;; *) die "refused: this session's role is '$me' - only the adjutant or overmind issues tickets" ;; esac
+    umask 077; mkdir -p "$td"; chmod 700 "$td"
+    [ ! -e "$td/$2" ] || die "a ticket for $2 already exists - not overwritten"
+    printf '%s\t%s\t%s\n' "$3" "$(date +%s)" "$("$lib" sid)" > "$td/$2"
+    echo "ticket issued: $2 -> $3 (valid $((ttl/60)) min, one claim)" ;;
+  claim)
+    ok_id "${2:-}" || die 'usage: role-ticket claim <ccr_session_id>' 2
+    f="$td/$2"; end=$(( $(date +%s) + wait ))
+    while [ ! -f "$f" ] && [ "$(date +%s)" -lt "$end" ]; do sleep 1.5; done
+    [ -f "$f" ] || die "no ticket for $2 (never issued, already claimed, or wrong id; waited ${wait}s) - stop; do not work as a scoped role"
+    IFS=$'\t' read -r role t _ < "$f" || true
+    case "$role" in coordinator|strategist) ;; *) die "ticket for $2 is malformed - refusing" ;; esac
+    [[ "${t:-}" =~ ^[0-9]+$ ]] || die "ticket for $2 is malformed - refusing"
+    age=$(( $(date +%s) - t ))
+    if [ "$age" -ge "$ttl" ]; then rm -f "$f"; die "ticket for $2 expired (${age}s old, limit ${ttl}s) - ask the adjutant to issue a new one"; fi
+    sid="$("$lib" sid)"
+    [ -n "$sid" ] || die "cannot resolve this session's CLI id (agents/lib/role.sh sid) - ticket left in place"
+    [[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || die "unusable CLI session id - ticket left in place"
+    # ambiguity: more than one registered session on this CLI process (stale entry after /clear) -> refuse rather than guess
+    pids=" "; p=$$
+    while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do pids="$pids$p "; p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null || true); done
+    n=0
+    for rf in "${AGENTS_REPO:-/home/agent/framework}"/agents/state/sessions/*.json; do
+      [ -e "$rf" ] || continue
+      rp=$(jq -r '.pid // 0' "$rf" 2>/dev/null) || continue
+      case "$pids" in *" $rp "*) n=$((n+1)) ;; esac
+    done
+    [ "$n" -le 1 ] || die "ambiguous: $n registry sessions share this CLI process - ticket left in place; ask the adjutant"
+    [ ! -s "$st/roles/$sid" ] || die "this session already has a role ($(head -c 20 "$st/roles/$sid" | tr -d '[:space:]')) - ticket left in place"
+    mkdir -p "$st/roles"; printf '%s\n' "$role" > "$st/roles/$sid"
+    rm -f "$f"; echo "[role-ticket] role=$role claimed for session $sid" ;;
+  *) die 'usage: role-ticket issue <ccr_session_id> <coordinator|strategist> | claim <ccr_session_id>' 2 ;;
+esac

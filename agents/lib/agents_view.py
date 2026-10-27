@@ -27,7 +27,7 @@ BUSY_FRESH_S = 120      # an overseer transcript written this recently = busy
 INDEX_VERSION = 1
 TS_RE = re.compile(r'"timestamp":"([^"]+)"')
 SID_RE = re.compile(r'"session_id"\s*:\s*"([0-9a-f-]{36})"')
-TITLE_ROLE = re.compile(r"^\W*(ADJ|LORD|MIND|JOB|SWEEP)\b", re.I)
+TITLE_ROLE = re.compile(r"^\W*(ADJ|LORD|MIND|JOB|SWEEP|COORD|STRAT)\b", re.I)
 HEADLESS = ("coordinate", "strategist")  # run-stream prefixes of the headless framework roles (80-band-adjutant, 2026-10-25)
 ZERO = lambda: {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
 
@@ -282,6 +282,8 @@ def build_agents(repo, now_ts, projects, sessions_dir, cache, runs=None, state=N
         tm = TITLE_ROLE.match(titles.get(sid, ""))
         if tm and role.startswith("interactive") and tm.group(1).upper() in ("JOB", "SWEEP"):
             return ("job" if tm.group(1).upper() == "JOB" else "tick"), init
+        if tm and role.startswith("interactive") and tm.group(1).upper() in ("COORD", "STRAT"):   # the persistent live roles (80-coordinator-live)
+            return ("coordinator" if tm.group(1).upper() == "COORD" else "strategist"), init
         return role, init
 
     titles = {s["sid"]: clean(s["name"], 60) for s in sessions if s["sid"]}

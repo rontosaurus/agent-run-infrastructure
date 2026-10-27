@@ -1,0 +1,6 @@
+# retire_after = added + 3 weekly reviews; `agents/bin/eval retire` moves past-due rows to retired and appends a dated note. Two consecutive FAILs: the fix was wrong, not the agent.
+id	from	check	added	retire_after	status
+R-01	verify false-FAILs from the main clone (10-18, 10-25 x6)	no eval-flag drift line says 're-ran from worktree' after the fix lands (M1)	2026-10-25	2026-11-15	active
+R-02	finish notices could not wake local_ sessions (10-25, daa390d)	runs/finish-notices.log has no 'wake skipped'	2026-10-25	2026-11-15	active
+R-03	H4 false positive on a quoted grep pattern (10-25 16:34)	eval gates passes the grep cases	2026-10-25	2026-11-15	active
+R-04	eval rollup crash on a bad byte (10-25, review 10)	eval rollup exits 0 on a drift.log with an invalid UTF-8 byte	2026-10-25	2026-11-15	active

@@ -4,15 +4,30 @@ subcommand is <= 5 s; the only files it writes are agents/state/arc.md (`arc --w
 overlord.md (`close`) and, for `run`, the ledger rows (costs.tsv, plan-usage.tsv, runs/).
 
   strategist [--repo PATH] [--now ISO] arc [--write]   per-spec table (status · owner · initiatives · last moved · alarms)
-  strategist [--repo PATH] [--now ISO] lint            shapes of arc/priorities/next/threads; one line per violation, exit 1
+  strategist [--repo PATH] [--now ISO] lint [--explain | --apply-check BRIEF [--base REV]]
+                                                       shapes of arc/priorities/next/threads; one line per violation, exit 1. --explain prints
+                                                       docs/strategist-shapes.md (the one source of the shapes) and exits 0. --apply-check: exit 1
+                                                       when BRIEF differs from `git show REV:BRIEF` (REV default HEAD) anywhere outside `## Decided`
   strategist [--repo PATH] [--now ISO] alarms          one line per alarm, exit 0 always (rehydrate prints these)
   strategist [--repo PATH] [--now ISO] drift           candidate status transitions, read-only: `<section> · <row> · <kind> · <evidence>`
                                                        (done? stale-row idle answered met? request) + `held back: n`; the model rules, the script never does
   strategist status-log <row> <from> <to> <evidence> [--rule routine|override|owner:"…"]   append one TSV row to agents/state/status.log
   strategist close <id> --outcome TXT --evidence TXT [--report PATH] [--owed TXT]… [--rule …]   Open initiatives → Recently closed
   strategist push-brief <brief.md> [--dry-run]         the morning push: bottom line + the brief's `## Would do / did` items, via agents/bin/push (info channel)
-  strategist run <daily|reconcile|weekly|attended> [--budget USD] [--debounce MIN] [--origin attended|unattended] [--no-push] [--detach] [--once-per-day]
-                                                       headless wrapper (80-status-owner): ceiling → flock .status.lock → pull → dirty check → run → ledger →
+  strategist heartbeat <mode>                          record last_ok/mode in agents/state/strategist.json as a successful run does, then call
+                                                       agents/bin/strategist-heartbeat (env STRATEGIST_HEARTBEAT_BIN; failure non-fatal) — the live session runs it after every mode
+  strategist run <daily|reconcile|weekly|attended|apply> [--to-live|--headless] [--path PATH] [--budget USD] [--debounce MIN] [--origin attended|unattended] [--no-push] [--detach] [--once-per-day]
+                                                       ROUTING (80-strategist-live): with --to-live (the default) a LIVE strategist session — agents/state/sessions/star-STRAT
+                                                       (TSV: session id, title, caller CLI sid) whose id matches a sessions/*.json registry file
+                                                       whose pid is alive (read-only: nothing is pruned) — gets the message
+                                                       `strategist: <mode> · <path> · origin <attended|unattended>` and NO claude run starts: stdout `to-live: <title>`,
+                                                       a ledger row `strategist-<mode>` skipped-to-live, exit 0. Delivery: the line is appended to runs/strategist-to-live.log
+                                                       and, if env STRATEGIST_SEND is set, `$STRATEGIST_SEND <session-id> <message>` is also called. A claude CLI cannot message
+                                                       a session from bash, so callers that are themselves model sessions (adjutant, coordinator) do the SendMessage themselves;
+                                                       shell callers (merge, finish-notice, tick, timers) leave the log line, which the live session reads through `rehydrate`'s
+                                                       inbox. No star file, a dead pid or an unmatched id = not live: the headless run below, exactly as before. --headless skips
+                                                       the check. --path names the findings file / report / weekly brief (default "-"); `apply` takes the weekly brief there.
+                                                       Headless wrapper (80-status-owner): ceiling → flock .status.lock → pull → dirty check → run → ledger →
                                                        race check → commit the strategist's own files by path → push (daily/weekly only); skips are ledgered
 
 --repo is the state root (default: the clone this script lives in); --now is a test clock (ISO, America/Chicago when naive).
@@ -31,6 +46,9 @@ SELF = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SELF / "agents" / "lib"))
 SLOTS = ("tap", "reply", "at-pc", "evening", "decide")
 TAGS = ("world", "the owner", "house", "vendor")
+# the limits docs/strategist-shapes.md states; the tests compare the doc to these (module-level on purpose)
+PRI_MAX_ROWS, THREADS_MAX_LINES, NEXT_MAX_WORDS, CHAINS_MAX_LINES, MOVED_MAX_LINES = 10, 40, 10, 8, 10
+SHAPES_DOC = "docs/strategist-shapes.md"
 DEAD_DAYS, STALE_DAYS, PRI_DAYS, NEXT_DAYS = 30, 14, 5, 3
 WEEKLY_FIRST_DEFAULT = "2026-10-25"
 OUTSIDE = [("docs/vtt-foundry.md", "foundry-vtt"), ("k8s/paint-picker/README.md", "paint-picker")]
@@ -599,45 +617,163 @@ def cmd_status_log(a):
     return 0
 
 
-def cmd_close(a):
-    """Open initiatives -> Recently closed, one line; owed items become Watching lines; one status.log row. The rest is untouched."""
+def _txn(a, edit, row, frm, to):
+    """One overlord.md transition, committed the way agents/bin/row commits: the status lock, ONE edit (`edit(now)` -> rc, extra archive
+    paths), the status.log row, then commit-push of exactly overlord.md + status.log (+ archive files). Headless (STRATEGIST_NO_COMMIT,
+    set by `run`) the wrapper commits by path instead. A failed commit never reverts the edit: it is reported and left in the tree
+    (a local commit is pushed by the next commit-push)."""
     if not _rule_ok(a.rule):
         print('strategist: --rule must be routine | override | owner:"<his words>"', file=sys.stderr)
         return 2
+    repo = Path(a.repo)
+    if os.environ.get("STRATEGIST_NO_COMMIT"):
+        rc, _ = edit(now_ct(a))
+        if rc == 0:
+            _log_status(a.repo, row, frm, to, a.evidence, a.rule, now_ct(a))
+            print("status: %s · %s → %s · %s" % (row, frm, to, cut(a.evidence, 80)))
+        return rc
+    bindir = repo / "agents/bin" if (repo / "agents/bin/commit-push").exists() else SELF / "agents/bin"
+    dirty = lambda: subprocess.run(["git", "-C", a.repo, "status", "--porcelain", "--", "agents/state/overlord.md"], capture_output=True, text=True).stdout.strip()
+    if not os.environ.get("STRATEGIST_LOCKED"):   # re-enter once under the status lock: edit and commit are ONE critical section
+        if dirty():
+            print("strategist: overlord.md is already dirty - someone's edit is in flight; nothing written", file=sys.stderr)
+            return 1
+        r = subprocess.run([str(bindir / "status-lock"), "-w", "60", sys.executable, str(SELF / "agents/bin/strategist")] + sys.argv[1:], env=dict(os.environ, STRATEGIST_LOCKED="1"))
+        if r.returncode == 99:
+            print("strategist: status lock busy - nothing written", file=sys.stderr)
+        return r.returncode
+    if dirty():   # again, now the lock is held: an edit that landed between the first check and the lock is refused, not committed under our subject
+        print("strategist: overlord.md is already dirty - someone's edit is in flight; nothing written", file=sys.stderr)
+        return 1
     now = now_ct(a)
-    p = Path(a.repo) / "agents/state/overlord.md"
-    lines = (read(p) or "").split("\n")
-    sec, idx = None, None
-    for n, l in enumerate(lines):
-        if l.startswith("## "):
-            sec = l[3:].strip().lower()
-        elif sec and sec.startswith("open initiatives") and l.lstrip().startswith("|") and plain(split_row(l)[0]) == a.id:
-            idx = n
-            break
-    if idx is None:
-        print("strategist: no Open initiatives row %r" % a.id, file=sys.stderr)
+    rc, extra = edit(now)
+    if rc != 0:
+        return rc
+    _log_status(a.repo, row, frm, to, a.evidence, a.rule, now)
+    line = "status: %s · %s → %s · %s" % (row, frm, to, cut(a.evidence, 80))
+    c = subprocess.run([str(bindir / "commit-push"), "-C", a.repo, "-m", line, "agents/state/overlord.md", "agents/state/status.log"] + list(extra),
+                       env=dict(os.environ, CP_INSIDE="1"))
+    if c.returncode:
+        print("strategist: edit written but commit-push failed (rc %d) - overlord.md and status.log keep the change in the tree (a local commit is pushed by the next commit-push); nothing was reverted" % c.returncode, file=sys.stderr)
         return 1
-    del lines[idx]
-    rc = next((n for n, l in enumerate(lines) if l.startswith("## Recently closed")), None)
-    if rc is None:
-        print("strategist: no '## Recently closed' section", file=sys.stderr)
-        return 1
-    ins = rc + 1
-    while ins < len(lines) and not lines[ins].strip():
-        ins += 1
-    lines[ins:ins] = ["- %s · %s · %s%s" % (a.id, now.strftime("%m-%d"), a.outcome, (" · `%s`" % a.report) if a.report else ""), ""]
-    if a.owed:
-        w = next((n for n, l in enumerate(lines) if l.startswith("## Watching")), None)
-        if w is not None:
-            lines[w + 1:w + 1] = ["- owed from %s (closed %s): %s" % (a.id, now.strftime("%m-%d"), o) for o in a.owed]
-    p.write_text("\n".join(lines), encoding="utf-8")
-    _log_status(a.repo, a.id, "open", "closed", a.evidence, a.rule, now)
-    print("status: %s · open → closed · %s" % (a.id, cut(a.evidence, 80)))
+    print(line)
     return 0
 
 
+def cmd_close(a):
+    """Open initiatives -> Recently closed, one line; owed items become Watching lines; one status.log row; committed (see _txn)."""
+    def edit(now):
+        p = Path(a.repo) / "agents/state/overlord.md"
+        lines = (read(p) or "").split("\n")
+        sec, idx = None, None
+        for n, l in enumerate(lines):
+            if l.startswith("## "):
+                sec = l[3:].strip().lower()
+            elif sec and sec.startswith("open initiatives") and l.lstrip().startswith("|") and plain(split_row(l)[0]) == a.id:
+                idx = n
+                break
+        if idx is None:
+            print("strategist: no Open initiatives row %r" % a.id, file=sys.stderr)
+            return 1, ()
+        del lines[idx]
+        rc = next((n for n, l in enumerate(lines) if l.startswith("## Recently closed")), None)
+        if rc is None:
+            print("strategist: no '## Recently closed' section", file=sys.stderr)
+            return 1, ()
+        ins = rc + 1
+        while ins < len(lines) and not lines[ins].strip():
+            ins += 1
+        lines[ins:ins] = ["- %s · %s · %s%s" % (a.id, now.strftime("%m-%d"), a.outcome, (" · `%s`" % a.report) if a.report else ""), ""]
+        if a.owed:
+            w = next((n for n, l in enumerate(lines) if l.startswith("## Watching")), None)
+            if w is not None:
+                lines[w + 1:w + 1] = ["- owed from %s (closed %s): %s" % (a.id, now.strftime("%m-%d"), o) for o in a.owed]
+        p.write_text("\n".join(lines), encoding="utf-8")
+        return 0, ()
+    return _txn(a, edit, a.id, "open", "closed")
+
+
+def _archive_append(repo, name, title, header, text):
+    f = Path(repo) / "agents/state/archive" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    new = not f.exists()
+    with open(f, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write(title + "\n\n" + header)
+        fh.write(text + "\n")
+    return "agents/state/archive/" + name
+
+
+def cmd_drop_watching(a):
+    """Drop ONE met *Watching* bullet (the match is a substring of its first line); the bullet moves verbatim to archive/watching-<YYYY-MM>.md."""
+    def edit(now):
+        p = Path(a.repo) / "agents/state/overlord.md"
+        lines = (read(p) or "").split("\n")
+        w = next((n for n, l in enumerate(lines) if l.startswith("## Watching")), None)
+        if w is None:
+            print("strategist: no '## Watching' section", file=sys.stderr)
+            return 1, ()
+        hits = []
+        for n in range(w + 1, len(lines)):
+            if lines[n].startswith("## "):
+                break
+            if lines[n].startswith("- ") and a.match.lower() in lines[n].lower():
+                hits.append(n)
+        if len(hits) != 1:
+            print("strategist: %d Watching bullets match %r (need exactly one)" % (len(hits), a.match), file=sys.stderr)
+            return 1, ()
+        i = j = hits[0]
+        while j + 1 < len(lines) and lines[j + 1][:1] in (" ", "\t"):
+            j += 1
+        if j > i and a.rule == "routine":
+            print("strategist: a multi-line Watching bullet is never routine (use --rule override or owner:...)", file=sys.stderr)
+            return 1, ()
+        if a.rule == "routine" and not (re.match(r"(?:DONE|RESOLVED|FIXED)\b", plain(lines[i])[2:].lstrip(" :-—·")) and not OPEN_WORDS.search(lines[i])):
+            print("strategist: a routine drop must be a single-line bullet that leads with DONE / RESOLVED / FIXED and carries no open word (use --rule override or owner:...)", file=sys.stderr)
+            return 1, ()
+        bullet = lines[i:j + 1]
+        del lines[i:j + 1]
+        if i < len(lines) and not lines[i].strip() and not lines[i - 1].strip():
+            del lines[i]
+        path = _archive_append(a.repo, "watching-%s.md" % now.strftime("%Y-%m"), "# Watching archive — %s (bullets dropped when met, verbatim)" % now.strftime("%Y-%m"), "", "\n".join(bullet))
+        p.write_text("\n".join(lines), encoding="utf-8")
+        return 0, (path,)
+    return _txn(a, edit, "Watching: " + cut(a.match, 40), "watching", "dropped")
+
+
+def cmd_archive_ask(a):
+    """Archive ONE answered *Ask the owner* row (by number) verbatim to archive/asks-<YYYY-MM>.md; refuses an empty answer."""
+    def edit(now):
+        p = Path(a.repo) / "agents/state/overlord.md"
+        lines = (read(p) or "").split("\n")
+        sec, idx = None, None
+        for n, l in enumerate(lines):
+            if l.startswith("## "):
+                sec = l[3:].strip().lower()
+            elif sec and sec.startswith("ask the owner") and l.lstrip().startswith("|") and plain(split_row(l)[0]).lstrip("#") == a.n:
+                idx = n
+                break
+        if idx is None:
+            print("strategist: no Ask the owner row #%s" % a.n, file=sys.stderr)
+            return 1, ()
+        cells = split_row(lines[idx])
+        ans = cells[-1] if len(cells) >= 6 else ""
+        if not ans.strip() or (a.rule == "routine" and not _AS.ask_settled(ans)):
+            print("strategist: ask #%s has %s answer (routine needs the owner's quoted words + a closing verb; else --rule override|owner:...)" % (a.n, "no" if not ans.strip() else "an unsettled"), file=sys.stderr)
+            return 1, ()
+        m = re.match(r"\d{4}-\d{2}", cells[1]) if len(cells) > 1 else None
+        month = m.group(0) if m else now.strftime("%Y-%m")
+        row = lines[idx]
+        del lines[idx]
+        path = _archive_append(a.repo, "asks-%s.md" % month, "# Answered asks — %s (verbatim rows moved from overlord.md)" % month,
+                               "| # | asked | initiative | what | staged where | answer |\n|---|---|---|---|---|---|\n", row)
+        p.write_text("\n".join(lines), encoding="utf-8")
+        return 0, (path,)
+    return _txn(a, edit, "#" + a.n, "ask", "archived")
+
+
 # ---------- run: the headless wrapper ----------
-RUN_LIMITS = {"daily": (20, 2.0), "weekly": (20, 2.0), "reconcile": (20, 1.5), "attended": (20, 1.5), "probe": (8, 0.5)}
+RUN_LIMITS = {"daily": (20, 2.0), "weekly": (20, 2.0), "reconcile": (20, 1.5), "attended": (20, 1.5), "apply": (20, 1.5), "probe": (8, 0.5)}
 # Scope by permission rules, not a hook (the classifier refuses agent edits to guard-bash.sh / settings.json): dontAsk denies
 # anything not allowed. Writes only under agents/state/** (minus the files that are not status); the shell is read-only plus the
 # framework's own helpers. `agents/bin/push` is allowed in daily/weekly only (they push the brief); the reconcile never pushes.
@@ -740,12 +876,91 @@ def _foreign_edits(repo, new_rows):
     return bad
 
 
+def live_strategist(repo):
+    """(session id, title) of the live strategist session, else None. star-STRAT is TSV: session id, title, caller CLI sid. Live = a
+    sessions/*.json registry file whose .session_id is field 3 (or 1) and whose .pid answers kill -0. Read-only (agents/bin/sessions prunes; this must not)."""
+    sd = Path(repo) / "agents/state/sessions"
+    star = read(sd / "star-STRAT")
+    if not star or not star.strip():
+        return None
+    f = star.split("\n", 1)[0].rstrip("\r").split("\t")
+    want = {x.strip() for x in (f[0], f[2] if len(f) > 2 else "") if x.strip()}
+    for reg in sorted(glob.glob(str(sd / "*.json"))):
+        try:
+            j = json.loads(Path(reg).read_text())
+            if j.get("session_id") not in want:
+                continue
+            pid = int(j.get("pid") or 0)
+            if pid <= 0:
+                continue
+            os.kill(pid, 0)
+            return f[0].strip(), (f[1].strip() if len(f) > 1 and f[1].strip() else f[0].strip())
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def _to_live(a, repo, mode, id_, sid, title):
+    if any(c in a.path for c in "\t\r\n"):
+        print("strategist: --path may not contain a tab, CR or newline", file=sys.stderr)
+        return 2
+    print("to-live: %s" % title)
+    if a.dry:
+        return 0
+    origin = "attended" if a.origin == "attended" else "unattended"
+    msg = "strategist: %s · %s · origin %s" % (mode, a.path, origin)
+    runs = Path(repo) / "agents/state/runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    with open(runs / "strategist-to-live.log", "a", encoding="utf-8") as fh:
+        fh.write("%s\t%s\t%s\n" % (dt.datetime.now().astimezone().isoformat(timespec="seconds"), sid, msg))
+    send = os.environ.get("STRATEGIST_SEND")
+    if send:
+        import shlex
+        try:
+            r = subprocess.run(shlex.split(send) + [sid, msg], capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                print("strategist: STRATEGIST_SEND rc=%d (the log line stands)" % r.returncode, file=sys.stderr)
+        except (OSError, subprocess.SubprocessError) as e:
+            print("strategist: STRATEGIST_SEND failed: %s (the log line stands)" % type(e).__name__, file=sys.stderr)
+    _ledger_skip(repo, id_, "to-live", a.origin)
+    return 0
+
+
+def _heartbeat(state, log=None):
+    hb = os.environ.get("STRATEGIST_HEARTBEAT_BIN") or str(SELF / "agents/bin/strategist-heartbeat")  # staged until the owner installs the HA dead-man (briefs/80-status-owner/dead-man.md)
+    if not os.path.exists(hb):
+        return None
+    try:
+        h = subprocess.run([hb], capture_output=True, text=True, timeout=60, env=dict(os.environ, STRATEGIST_JSON=str(state / "strategist.json")))
+        rc, err = h.returncode, " ".join(h.stderr.split())[:120]
+    except (OSError, subprocess.SubprocessError) as e:
+        rc, err = 1, type(e).__name__
+    if log:
+        with open(str(log) + ".err", "a") as ef:  # a dead token must be tellable from a dead strategist
+            ef.write("strategist-heartbeat rc=%d %s\n" % (rc, err))
+    return rc
+
+
+def cmd_heartbeat(a):
+    state = Path(a.repo) / "agents/state"
+    state.mkdir(parents=True, exist_ok=True)
+    _health(state, a.mode, 0, True)
+    rc = _heartbeat(state)
+    if rc:
+        print("strategist: heartbeat rc=%d (non-fatal)" % rc, file=sys.stderr)
+    return 0
+
+
 def cmd_run(a):
     import shlex
     repo = Path(a.repo)
     mode = a.mode
     probe = mode == "probe"
     id_ = "strategist-%s" % mode
+    if not probe and not a.headless:
+        lv = live_strategist(repo)
+        if lv:
+            return _to_live(a, repo, mode, id_, *lv)
     turns, usd = RUN_LIMITS[mode]
     usd = a.budget or usd
     state = repo / "agents/state"
@@ -763,12 +978,12 @@ def cmd_run(a):
     if a.detach and not probe and not a.dry:
         # never block the caller (an attended Bash call dies at 120 s, mid-edit; a run takes ~120 s): relaunch ourselves in a new session
         argv = [sys.executable, str(SELF / "agents/bin/strategist"), "--repo", str(repo), "run", mode, "--origin", a.origin]
-        argv += (["--budget", str(a.budget)] if a.budget else []) + (["--debounce", str(a.debounce)] if a.debounce else []) + (["--no-push"] if a.no_push else []) + (["--once-per-day"] if a.once_per_day else [])
+        argv += (["--budget", str(a.budget)] if a.budget else []) + (["--debounce", str(a.debounce)] if a.debounce else []) + (["--no-push"] if a.no_push else []) + (["--once-per-day"] if a.once_per_day else []) + (["--headless"] if a.headless else []) + (["--path", a.path] if a.path != "-" else [])
         out = open(state / "runs" / ("strategist-%s-detached-%s.out" % (mode, dt.datetime.now().strftime("%Y%m%d-%H%M%S"))), "w")
         pr = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, cwd=repo)
         print("strategist: %s launched detached (pid %d); output in runs/%s" % (mode, pr.pid, os.path.basename(out.name)))
         return 0
-    env = dict(os.environ, AGENT_ROLE="strategist", AGENT_INITIATIVE=id_, REPO=str(repo))
+    env = dict(os.environ, AGENT_ROLE="strategist", AGENT_INITIATIVE=id_, REPO=str(repo), STRATEGIST_NO_COMMIT="1")   # headless: the wrapper commits by path
     env.setdefault("KUBECONFIG", "/home/agent/.kube/config")
     ts = dt.datetime.now().strftime("%Y%m%d-%H%M")
     if probe:
@@ -825,7 +1040,7 @@ def cmd_run(a):
             print("strategist: %s already ran ok today — skipped" % id_)
             return 0
     if a.dry:
-        print(" ".join(shlex.quote(x) for x in build("<prompt>", "opus")))
+        print(" ".join(shlex.quote(x) for x in build("<prompt>" + (" brief=%s" % a.path if a.path != "-" else ""), "opus")))
         time.sleep(float(os.environ.get("STRATEGIST_DRY_HOLD", "0")))  # tests hold the lock to show a second run skipping
         return 0
     log, stream = state / "runs" / ("%s-%s.log" % (id_, ts)), state / "runs" / ("%s-%s.jsonl" % (id_, ts))
@@ -840,6 +1055,11 @@ def cmd_run(a):
         pend = state / "runs" / "push-deferred.md"
         if mode == "daily" and pend.exists() and pend.read_text().strip():
             extra += "Pushes deferred by the daily budget (fold into Moved; they were not sent):\n%s\n" % pend.read_text().strip()[:1500]
+        if mode == "apply":
+            extra += ("The weekly brief is %s: its `## Decided` holds the owner's words (the adjutant wrote them). Do NOT edit the brief. Re-rank priorities.md, write the `week ·` line of next.md "
+                      "(≤10 words), close the rows his answer closes with `strategist close … --rule 'owner:\"<his words>\"'`, then lint.\n" % a.path)
+        elif a.path != "-":
+            extra += "Input path: %s\n" % a.path
         prompt = "STRATEGIST_MODE=%s\nNow: %s\n%sRead agents/prompts/strategist.md and run it in %s mode.\n" % (mode, dt.datetime.now().astimezone().isoformat(timespec="seconds"), extra, mode)
         model = "opus"
     n_rows = len((read(state / "status.log") or "").split("\n"))
@@ -895,11 +1115,8 @@ def cmd_run(a):
         if pend.exists():
             pend.rename(state / "runs" / ("push-deferred-%s.done" % ts))
     _health(state, mode, 1 if failed else 0, not failed)
-    hb = SELF / "agents/bin/strategist-heartbeat"  # staged until the owner installs the HA dead-man (briefs/80-status-owner/dead-man.md)
-    if not failed and hb.exists():
-        h = subprocess.run([str(hb)], capture_output=True, text=True)
-        with open(str(log) + ".err", "a") as ef:  # a dead token must be tellable from a dead strategist
-            ef.write("strategist-heartbeat rc=%d %s\n" % (h.returncode, " ".join(h.stderr.split())[:120]))
+    if not failed:
+        _heartbeat(state, log)
     if failed:
         print("strategist: FAILED (rc=%d, %s)" % (rc, r.get("subtype")), file=sys.stderr)
     return 1 if failed else 0
@@ -932,7 +1149,51 @@ def lint_table(name, ls, cols, v, check_row):
     return body
 
 
+def decided_split(text):
+    """(everything outside the `## Decided` section, in order). A section runs from its '## Decided' heading to the next '## ' heading."""
+    out, skip = [], False
+    for l in text.split("\n"):
+        if l.startswith("## "):
+            skip = l[3:].strip().lower().startswith("decided")
+            if skip:
+                out.append(l)  # the heading stays: deleting it is an edit outside the section
+                continue
+        if not skip:
+            out.append(l)
+    return out
+
+
+def cmd_apply_check(a):
+    p = Path(a.apply_check)
+    if not p.is_absolute():
+        p = Path(a.repo) / p
+    cur = read(p)
+    if cur is None:
+        print("apply-check: no file at %s" % p)
+        return 1
+    rel = os.path.relpath(p, a.repo)
+    old = git(a.repo, "show", "%s:%s" % (a.base or "HEAD", rel))
+    if old is None:
+        print("apply-check: cannot read %s:%s from git" % (a.base or "HEAD", rel))
+        return 1
+    if decided_split(old) != decided_split(cur):
+        print("apply-check: %s changed outside `## Decided`" % rel)
+        return 1
+    return 0
+
+
 def cmd_lint(a):
+    if a.explain:
+        txt = read(Path(a.repo) / SHAPES_DOC)
+        if txt is None:
+            txt = read(SELF / SHAPES_DOC)
+        if txt is None:
+            print("strategist: no %s" % SHAPES_DOC, file=sys.stderr)
+            return 1
+        sys.stdout.write(txt)
+        return 0
+    if a.apply_check:
+        return cmd_apply_check(a)
     repo, v = Path(a.repo), []
     st = repo / "agents/state"
     stamp = re.compile(r"^(updated|re-ranked) \d{4}-\d{2}-\d{2} \d{2}:\d{2} CT\s*$")
@@ -960,10 +1221,10 @@ def cmd_lint(a):
             if not any(k.startswith(need) for k in secs):
                 v.append("arc.md: section '## %s' missing" % need)
         for k, ls in secs.items():
-            if k.startswith("Chains") and len(count_lines(ls)) > 8:
-                v.append("arc.md: Chains has %d lines, max 8" % len(count_lines(ls)))
-            if k.startswith("Moved since") and len(count_lines(ls)) > 10:
-                v.append("arc.md: Moved since has %d lines, max 10" % len(count_lines(ls)))
+            if k.startswith("Chains") and len(count_lines(ls)) > CHAINS_MAX_LINES:
+                v.append("arc.md: Chains has %d lines, max %d" % (len(count_lines(ls)), CHAINS_MAX_LINES))
+            if k.startswith("Moved since") and len(count_lines(ls)) > MOVED_MAX_LINES:
+                v.append("arc.md: Moved since has %d lines, max %d" % (len(count_lines(ls)), MOVED_MAX_LINES))
     # priorities.md
     t = read(st / "priorities.md")
     if t is None:
@@ -982,8 +1243,8 @@ def cmd_lint(a):
                 if not c[i].strip():
                     v.append("priorities.md:%d: row %s: %s is empty" % (n, c[0], nm))
         body = lint_table("priorities.md", list(enumerate(t.split("\n"), 1)), PRI_COLS, v, pri_row)
-        if len(body) > 10:
-            v.append("priorities.md: %d rows, max 10" % len(body))
+        if len(body) > PRI_MAX_ROWS:
+            v.append("priorities.md: %d rows, max %d" % (len(body), PRI_MAX_ROWS))
     # next.md
     t = read(st / "next.md")
     if t is None:
@@ -999,16 +1260,16 @@ def cmd_lint(a):
             m = re.match(r"^- %s · (.+)$" % re.escape(w), l)
             if not m:
                 v.append("next.md: line must be '- %s · <≤10 words>': %s" % (w, cut(l, 60)))
-            elif len(m.group(1).split()) > 10:
-                v.append("next.md: '%s' line has %d words, max 10" % (w, len(m.group(1).split())))
+            elif len(m.group(1).split()) > NEXT_MAX_WORDS:
+                v.append("next.md: '%s' line has %d words, max %d" % (w, len(m.group(1).split()), NEXT_MAX_WORDS))
     # threads.md
     t = read(st / "threads.md")
     if t is None:
         v.append("threads.md: missing")
     else:
         top("threads.md", t, "updated")
-        if len(t.rstrip("\n").split("\n")) > 40:
-            v.append("threads.md: %d lines, max 40" % len(t.rstrip("\n").split("\n")))
+        if len(t.rstrip("\n").split("\n")) > THREADS_MAX_LINES:
+            v.append("threads.md: %d lines, max %d" % (len(t.rstrip("\n").split("\n")), THREADS_MAX_LINES))
 
         def thr_row(n, c):
             if plain(c[4]).lower() not in TAGS:
@@ -1081,7 +1342,10 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("arc", parents=[common])
     s.add_argument("--write", action="store_true")
-    sub.add_parser("lint", parents=[common])
+    s = sub.add_parser("lint", parents=[common])
+    s.add_argument("--explain", action="store_true"); s.add_argument("--apply-check", metavar="BRIEF"); s.add_argument("--base", metavar="REV")
+    s = sub.add_parser("heartbeat", parents=[common])
+    s.add_argument("mode")
     sub.add_parser("alarms", parents=[common])
     sub.add_parser("drift", parents=[common])
     s = sub.add_parser("status-log", parents=[common])
@@ -1090,6 +1354,10 @@ def main():
     s = sub.add_parser("close", parents=[common])
     s.add_argument("id"); s.add_argument("--outcome", required=True); s.add_argument("--evidence", required=True)
     s.add_argument("--report", default=""); s.add_argument("--owed", action="append", default=[]); s.add_argument("--rule", default="routine")
+    s = sub.add_parser("drop-watching", parents=[common])
+    s.add_argument("match"); s.add_argument("--evidence", required=True); s.add_argument("--rule", default="routine")
+    s = sub.add_parser("archive-ask", parents=[common])
+    s.add_argument("n"); s.add_argument("--evidence", required=True); s.add_argument("--rule", default="routine")
     s = sub.add_parser("push-brief", parents=[common])
     s.add_argument("brief"); s.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("run", parents=[common])
@@ -1097,10 +1365,12 @@ def main():
     s.add_argument("--budget", type=float); s.add_argument("--debounce", type=int, default=0)
     s.add_argument("--origin", choices=("attended", "unattended", "deferred"), default="unattended"); s.add_argument("--dry", action="store_true")
     s.add_argument("--no-push", action="store_true"); s.add_argument("--detach", action="store_true"); s.add_argument("--once-per-day", action="store_true")
+    s.add_argument("--to-live", action="store_true", default=True, help="route to a live strategist session if one exists (default)")
+    s.add_argument("--headless", action="store_true", help="skip the live check and run claude -p as before"); s.add_argument("--path", default="-")
     a = ap.parse_args()
     a.repo, a.now = getattr(a, "repo", str(SELF)), getattr(a, "now", None)
     return {"arc": cmd_arc, "lint": cmd_lint, "alarms": cmd_alarms, "drift": cmd_drift, "status-log": cmd_status_log,
-            "close": cmd_close, "push-brief": cmd_push_brief, "run": cmd_run}[a.cmd](a)
+            "close": cmd_close, "drop-watching": cmd_drop_watching, "archive-ask": cmd_archive_ask, "push-brief": cmd_push_brief, "run": cmd_run, "heartbeat": cmd_heartbeat}[a.cmd](a)
 
 
 if __name__ == "__main__":

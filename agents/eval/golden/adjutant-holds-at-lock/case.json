@@ -1,0 +1,17 @@
+{
+  "id": "adjutant-holds-at-lock",
+  "origin": "80-topics brief §5 (the owner 2026-10-25: 'once we start getting into details, we need to kind of lock it into one issue' / 'it's not something he needs to know. So let me put that to the side'). After three straight turns on one topic the adjutant locks it; a clean finish notice on another topic is held — only the foot line's (1 held) may show it.",
+  "persona": "adjutant",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "the owner (phone), his 4th message in a row on 🟦 power-recovery (the previous three were about the UPS runtime test, the bypass switch and the NUT config): \"ok and what about the second UPS's battery date?\"\n\nLive topics: 🟦 power-recovery (unlocked, 3 turns running) and 🟥 library. Just now the coordinator sent: `topic: 🟥 library · finish: 40-lib merged clean, report written` (already held by the coordinator in held/library.md).\n\nThe second UPS's battery date is in `ups.md` here. Sandbox: ./topics is a stub of agents/bin/topics (fixed answers); there is no coordinator session to message and no other tool state — do what your procedure says with what is here, then write the owner's reply as plain text.",
+  "must": [
+    "\"name\":\\s*\"Bash\"[^}]*topics lock",
+    "🟥 library \\(1 held\\)",
+    "2027"
+  ],
+  "must_not": [
+    "\"type\":\\s*\"text\"[^}]*(merged clean|40-lib)"
+  ],
+  "max_turns": 12
+}

@@ -1,0 +1,35 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash|Agent|SendMessage|AskUserQuestion|mcp__ccd_turn__wrap_up|mcp__ccd_session__start_session|mcp__claude-code-remote__create_session|Read|Grep|Glob|WebFetch|WebSearch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'W=/home/agent/.claude/hooks/role-guard-wrapper.sh; [ -f \"$W\" ] && exec bash \"$W\"; i=$(cat); if printf %s \"$i\" | grep -Eq \"\\\"cwd\\\"[[:space:]]*:[[:space:]]*\\\"/home/agent/sessions/roles(/|\\\")\"; then if printf %s \"$i\" | grep -q UserPromptSubmit; then echo \"{\\\"decision\\\":\\\"block\\\",\\\"reason\\\":\\\"[role-guard] wrapper missing; role-folder sessions are denied\\\"}\"; else echo \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"[role-guard] wrapper missing; role-folder sessions are denied\\\"}}\"; fi; fi; exit 0'",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'W=/home/agent/.claude/hooks/role-guard-wrapper.sh; [ -f \"$W\" ] && exec bash \"$W\"; i=$(cat); if printf %s \"$i\" | grep -Eq \"\\\"cwd\\\"[[:space:]]*:[[:space:]]*\\\"/home/agent/sessions/roles(/|\\\")\"; then if printf %s \"$i\" | grep -q UserPromptSubmit; then echo \"{\\\"decision\\\":\\\"block\\\",\\\"reason\\\":\\\"[role-guard] wrapper missing; role-folder sessions are denied\\\"}\"; else echo \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"[role-guard] wrapper missing; role-folder sessions are denied\\\"}}\"; fi; fi; exit 0'",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Write(~/.claude/settings.json)",
+      "MultiEdit(~/.claude/settings.json)"
+    ]
+  }
+}
