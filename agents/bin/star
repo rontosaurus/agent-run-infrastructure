@@ -1,24 +1,54 @@
 #!/usr/bin/env bash
-# star <ADJ|LORD|MIND|COORD|STRAT> "<session id>" "<title>" — write agents/state/sessions/star-<ROLE> = <id>\t<title>\t<caller CLI sid>.
-# The third field is this caller's CLI session id (agents/lib/role.sh sid); refuses if it cannot be resolved (80-coordinator-live N5).
-# star --clear <ROLE> — remove star-<ROLE> only when its field 3 equals this caller's sid (else exit 1, nothing removed).
+# star <ADJ|LORD|MIND|COORD|STRAT> "<session id>" "<title>" [--expect <id>#<gen> | --expect <id> | --expect -]
+#   write agents/state/sessions/star-<ROLE> = <id>\t<title>\t<caller CLI sid>\t<gen>. The third field is this caller's CLI session id
+#   (agents/lib/role.sh sid); refuses if it cannot be resolved (80-coordinator-live N5). <gen> (field 4) = the previous gen + 1 (absent = 0).
+#   --expect (F2, 80-fv-protocol-fixes 2026-10-29): compare-and-swap — write only if the star is still what the caller read: field 1 is <id>
+#   and, with #<gen>, field 4 is <gen> (field 1 alone has an ABA: a holder rewriting its own star keeps field 1; agents/fv mut-Stars-casidonly);
+#   `-` = only if there is no star. Mismatch → exit 3, nothing written, stdout `mismatch <current token>`.
+# star --token <ROLE>         print the star's token `<field 1>#<field 4>` (`-` when there is none) — what --expect takes
+# star --clear <ROLE>         remove star-<ROLE> only when its field 3 equals this caller's sid (else exit 1, nothing removed)
+# star --clear-if <ROLE> <id> remove star-<ROLE> only when its field 1 is <id> (F3/F4: the sweep's and an ADJ/MIND close's delete);
+#                             exit 3 if it names someone else (nothing removed), 0 when removed or absent
+# Every read-compare-write/delete runs under `flock agents/state/sessions/.star-<ROLE>.lock` (agents/bin/rotate takes the same lock).
 set -euo pipefail
-if [ "${1:-}" = "--clear" ]; then
-  case "${2:-}" in ADJ|LORD|MIND|COORD|STRAT) ;; *) echo 'usage: star --clear <ADJ|LORD|MIND|COORD|STRAT>' >&2; exit 2;; esac
-  f="${AGENTS_REPO:-/home/agent/framework}/agents/state/sessions/star-$2"
-  [ -e "$f" ] || { echo "star-$2 not present"; exit 0; }
-  # only the starred session itself clears its star: a predecessor's close-out must not un-star a live successor
-  sid="$("$(dirname "$(readlink -f "$0")")/../lib/role.sh" sid)"
-  [ -n "$sid" ] || { echo "star: cannot resolve this session's CLI id - refusing to clear star-$2" >&2; exit 1; }
-  [ "$(cut -f3 "$f")" = "$sid" ] || { echo "star: star-$2 belongs to another session (field 3 != this session) - not cleared" >&2; exit 1; }
-  rm -f "$f"; echo "star-$2 cleared"; exit 0
-fi
-case "${1:-}" in ADJ|LORD|MIND|COORD|STRAT) ;; *) echo 'usage: star <ADJ|LORD|MIND|COORD|STRAT> "<id>" "<title>"' >&2; exit 2;; esac
-[ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo 'usage: star <ADJ|LORD|MIND|COORD|STRAT> "<id>" "<title>"' >&2; exit 2; }
-repo="${AGENTS_REPO:-/home/agent/framework}"
-sid="$("$(dirname "$(readlink -f "$0")")/../lib/role.sh" sid)"
+repo="${AGENTS_REPO:-/home/agent/framework}"; sd="$repo/agents/state/sessions"
+roles='ADJ|LORD|MIND|COORD|STRAT'
+isrole() { case "${1:-}" in ADJ|LORD|MIND|COORD|STRAT) return 0;; *) return 1;; esac; }
+lock() { mkdir -p "$sd"; exec 7>>"$sd/.star-$1.lock"; flock -w 10 7 || { echo "star: star-$1 lock busy for 10 s - nothing done" >&2; exit 1; }; }
+token() { local f="$sd/star-$1"; if [ -s "$f" ]; then printf '%s#%s\n' "$(head -n1 "$f" | cut -f1)" "$(head -n1 "$f" | cut -sf4 | grep -E '^[0-9]+$' || echo 0)"; else echo -; fi; }
+mysid() { "$(dirname "$(readlink -f "$0")")/../lib/role.sh" sid; }
+case "${1:-}" in
+  --token) isrole "${2:-}" || { echo "usage: star --token <$roles>" >&2; exit 2; }; token "$2"; exit 0;;
+  --clear)
+    isrole "${2:-}" || { echo "usage: star --clear <$roles>" >&2; exit 2; }
+    f="$sd/star-$2"; [ -e "$f" ] || { echo "star-$2 not present"; exit 0; }
+    # only the starred session itself clears its star: a predecessor's close-out must not un-star a live successor
+    sid="$(mysid)"
+    [ -n "$sid" ] || { echo "star: cannot resolve this session's CLI id - refusing to clear star-$2" >&2; exit 1; }
+    lock "$2"; [ -e "$f" ] || { echo "star-$2 not present"; exit 0; }
+    [ "$(cut -f3 "$f")" = "$sid" ] || { echo "star: star-$2 belongs to another session (field 3 != this session) - not cleared" >&2; exit 1; }
+    rm -f "$f"; echo "star-$2 cleared"; exit 0;;
+  --clear-if)
+    isrole "${2:-}" && [ -n "${3:-}" ] || { echo "usage: star --clear-if <$roles> <session id>" >&2; exit 2; }
+    f="$sd/star-$2"; lock "$2"
+    [ -e "$f" ] || { echo "star-$2 not present"; exit 0; }
+    cur=$(head -n1 "$f" | cut -f1)
+    [ "$cur" = "$3" ] || { echo "star: star-$2 now names $cur, not $3 - not cleared"; exit 3; }
+    rm -f "$f"; echo "star-$2 cleared (was $3)"; exit 0;;
+esac
+isrole "${1:-}" || { echo "usage: star <$roles> \"<id>\" \"<title>\" [--expect <id>#<gen>|<id>|-]" >&2; exit 2; }
+[ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "usage: star <$roles> \"<id>\" \"<title>\" [--expect <id>#<gen>|<id>|-]" >&2; exit 2; }
+expect=""; if [ $# -gt 3 ]; then [ "$4" = --expect ] && [ $# -eq 5 ] && [ -n "$5" ] || { echo "star: the only option after <title> is --expect <token>" >&2; exit 2; }; expect=$5; fi
+sid="$(mysid)"
 [ -n "$sid" ] || { echo "star: cannot resolve this session's CLI id (no registration in the process tree) — refusing" >&2; exit 1; }
 case "$2$3" in *$'\t'*|*$'\n'*) echo "star: tabs/newlines not allowed" >&2; exit 2;; esac
-mkdir -p "$repo/agents/state/sessions"
-printf '%s\t%s\t%s\n' "$2" "$3" "$sid" > "$repo/agents/state/sessions/star-$1"
-echo "star-$1 written"
+lock "$1"
+cur=$(token "$1")
+if [ -n "$expect" ]; then
+  case "$expect" in -|*'#'*) want=$expect;; *) want="$expect#${cur#*#}"; [ "$cur" = - ] && want="$expect#";; esac   # bare <id>: field 1 only
+  [ "$cur" = "$want" ] || { echo "mismatch $cur"; echo "star: star-$1 is $cur, not $expect - nothing written (re-read it once and retry; then stop and report)" >&2; exit 3; }
+fi
+gen=0; [ "$cur" != - ] && gen=${cur##*#}
+f="$sd/star-$1"
+printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$sid" "$((gen + 1))" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
+echo "star-$1 written ($2#$((gen + 1)))"

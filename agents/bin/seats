@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""seats — are the day's two live seats open? (overmind review 13, round 4; the owner 2026-10-28: "make the adjutant responsible for starting the strategist
+and the coordinator and for making sure that they're open and running and they're on the proper model").
+
+  seats status [--json]     one line per seat (coordinator, strategist). Exit 0: both open. Exit 1: a seat needs opening (ABSENT / DEAD / WRONG MODEL).
+                            Exit 2: nothing to open but a seat is PENDING. Read-only: it writes nothing.
+
+A seat is OPEN when its star (agents/state/sessions/star-COORD / star-STRAT, three tab fields: session id, title, CLI session id) names a session whose
+registry entry (agents/state/sessions/<cli sid>.json, written by the H5 hook) exists with a live pid. Otherwise:
+  ABSENT        no star: print the exact create_session arguments (cwd, model, title, prompt) the adjutant opens it with, then `role-ticket issue`
+  DEAD          the star names a session that is not running (no registry entry, no CLI id, or its pid is gone): same arguments
+  WRONG MODEL   the registry carries a model that is not the seat's (coordinator: sonnet, strategist: opus): `close out` it, then open it
+  PENDING       a child was created and has not finished coming up: an UNCLAIMED role ticket for the seat younger than 30 min (the role-ticket store,
+                ~/.local/state/infra-role-guard/tickets/, issued by `role-ticket issue`; deleted on claim), or a role file for it younger than 10 min whose
+                session is alive but has not starred yet. Printed `coordinator: PENDING (ticket issued HH:MM) — wait`: the adjutant waits and NEVER opens a
+                second one (two scoped writers). PENDING only stands in for ABSENT / DEAD; a live seat on the wrong model is still WRONG MODEL.
+The adjutant runs this at every wake and turn one (agents/prompts/adjutant.md), opens each ABSENT / DEAD seat without asking (at most once per seat per wake), waits on PENDING, and reruns until green.
+The coordinator never runs it (it is not on the coordinator's argv table). Output of an open seat:
+  coordinator: open · sid 1a2b3c4d · claimed 14:14 · model ?
+("claimed" = mtime of the role-guard role file, else the registry's start time; "model" = the registry's `model` field when it has one, else ?)
+Registry and star text is untrusted: field 3 must be a session-id shape before it is used in a path, and everything printed from the registry is filtered
+(40 characters of [A-Za-z0-9._ :/-], anything else becomes ?). Env (tests): AGENTS_REPO, ROLE_GUARD_STATE.   stdlib only.
+"""
+import datetime, json, os, re, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+
+REPO = Path(os.environ.get("AGENTS_REPO", "/home/agent/framework"))
+SESS = REPO / "agents/state/sessions"
+ROLES = Path(os.environ.get("ROLE_GUARD_STATE", str(Path.home() / ".local/state/infra-role-guard"))) / "roles"
+INFRA = "/home/agent/framework"
+SEATS = (("coordinator", "COORD", "claude-sonnet-5-5", "sonnet"), ("strategist", "STRAT", "claude-opus-5-5", "opus"))
+TICKET_TTL = 1800     # = role-ticket's ttl: an older unclaimed ticket is expired, not pending
+ROLE_FILE_FRESH = 600  # a claimed role file this young, session alive, no star yet: still coming up
+SID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")   # a session id's shape (the role guard's `sid` slot)
+
+
+def head(p, n):   # at most n characters of a file (tickets and role files are tiny; a crafted one is not read whole)
+    with open(p) as h:
+        return h.read(n)
+
+
+def clean(x, n=40):   # untrusted text -> a short printable token (no newline, no control or escape characters)
+    return re.sub(r"[^A-Za-z0-9._ :/-]", "?", str(x))[:n]
+
+
+def create(role, tag, model, day):
+    prompt = (f'{role}, day {day}. Run agents/bin/role-ticket claim <its session_… id from get_session>, then read {INFRA}/agents/prompts/{role}.md '
+              f'and follow its \\"Live session\\" section.')
+    return (f'create_session(cwd=~/sessions/roles/{role}, model={model}, title="* {tag} - {day}", prompt="{prompt}") '
+            f"then at once agents/bin/role-ticket issue <its session_… id> {role}")
+
+
+def alive(pid):
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def star(tag):
+    try:
+        f = [x.strip() for x in head(SESS / f"star-{tag}", 1000).splitlines()[0].split("\t")]
+    except (OSError, IndexError):
+        return None
+    return f if f and f[0] else None
+
+
+def registry(cli):
+    if not cli:
+        return None
+    for f in SESS.glob("*.json"):
+        try:
+            d = json.loads(head(f, 20000))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("session_id") == cli:
+            return d
+    return None
+
+
+def claimed(cli, rec):
+    try:
+        return datetime.datetime.fromtimestamp((ROLES / cli).stat().st_mtime).strftime("%H:%M")
+    except OSError:
+        pass
+    m = re.search(r"(\d\d:\d\d)", str((rec or {}).get("started") or ""))
+    return m.group(1) if m else "?"
+
+
+def hhmm(t):
+    return datetime.datetime.fromtimestamp(t).strftime("%H:%M")
+
+
+def pending(role):
+    """A child that has not finished coming up: (kind, HH:MM) or None."""
+    now = datetime.datetime.now().timestamp()
+    best = None
+    try:
+        tickets = list((ROLES.parent / "tickets").iterdir())
+    except OSError:
+        tickets = []
+    for f in tickets:   # role\tissued-epoch\tissuer-sid, deleted when claimed
+        try:
+            r, t = head(f, 200).split("\t")[:2]
+            t = int(t)
+        except (OSError, ValueError):
+            continue
+        if r.strip() == role and 0 <= now - t < TICKET_TTL and (best is None or t > best[0]):
+            best = (t, f"ticket issued {hhmm(t)}")
+    if best:
+        return best[1]
+    try:
+        roles = list(ROLES.iterdir())
+    except OSError:
+        roles = []
+    for f in roles:   # claimed, alive, not starred yet
+        try:
+            if head(f, 40).split()[:1] != [role] or not 0 <= now - f.stat().st_mtime < ROLE_FILE_FRESH or not SID_RE.fullmatch(f.name):
+                continue
+        except (OSError, IndexError):
+            continue
+        rec = registry(f.name)
+        if rec and alive(rec.get("pid")):
+            return f"claimed {hhmm(f.stat().st_mtime)}, no star yet"
+    return None
+
+
+def seat(role, tag, model, family, day):
+    out = {"role": role, "state": "ABSENT", "sid": "", "claimed": "", "model": "", "want": model, "why": "", "open_it": create(role, tag, model, day)}
+    f = star(tag)
+    cli = (f[2] if f and len(f) > 2 else "")
+    if f is not None:
+        out["sid"] = clean(cli or f[0], 8) if (not cli or SID_RE.fullmatch(cli)) else "?"
+        rec = registry(cli) if SID_RE.fullmatch(cli) else None
+        if not cli:
+            out.update(state="DEAD", why=f"star-{tag} has no CLI session id (field 3)")
+        elif not SID_RE.fullmatch(cli):
+            out.update(state="DEAD", why=f"star-{tag} field 3 is not a session id")
+        elif rec is None:
+            out.update(state="DEAD", why=f"star-{tag} names {out['sid']} but no registry entry carries that session")
+        elif not alive(rec.get("pid")):
+            pid = rec.get("pid")
+            out.update(state="DEAD", why=f"star-{tag} names {out['sid']} but its process (pid {pid if isinstance(pid, int) else '?'}) is gone")
+        else:
+            m = str(rec.get("model") or "")
+            out.update(state="WRONG MODEL" if m and family not in m.lower() else "open", model=clean(m), claimed=claimed(cli, rec))
+            out["why"] = f"registry says {clean(m)}, want {model}" if out["state"] == "WRONG MODEL" else ""
+    if out["state"] in ("ABSENT", "DEAD"):
+        w = pending(role)
+        if w:
+            out.update(state="PENDING", why=w)
+    return out
+
+
+def line(s):
+    if s["state"] == "PENDING":
+        return f"{s['role']}: PENDING ({s['why']}) — wait"
+    if s["state"] == "open":
+        return f"{s['role']}: open · sid {s['sid']} · claimed {s['claimed']} · model {s['model'] or '?'}"
+    if s["state"] == "WRONG MODEL":
+        return f"{s['role']}: WRONG MODEL — {s['why']} — send it \"close out\", then open it: {s['open_it']}"
+    if s["state"] == "DEAD":
+        return f"{s['role']}: DEAD — {s['why']} — open it: {s['open_it']}"
+    return f"{s['role']}: ABSENT — open it: {s['open_it']}"
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if not argv or argv[0] != "status" or any(a != "--json" for a in argv[1:]):
+        print("usage: seats status [--json]", file=sys.stderr)
+        return 2
+    day = datetime.date.today().isoformat()
+    seats = [seat(r, t, m, fam, day) for r, t, m, fam in SEATS]
+    if "--json" in argv[1:]:
+        print(json.dumps(seats, ensure_ascii=False, indent=1))
+    else:
+        print("\n".join(line(s) for s in seats))
+    st = {s["state"] for s in seats}
+    return 0 if st == {"open"} else 1 if st & {"ABSENT", "DEAD", "WRONG MODEL"} else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

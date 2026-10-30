@@ -40,6 +40,8 @@ class Tree(unittest.TestCase):
         os.makedirs(os.path.join(self.d, "agents/bin"))
         for t in self.tools + ("status-lock",):
             shutil.copy(os.path.join(BIN, t), os.path.join(self.d, "agents/bin", t))
+        os.makedirs(os.path.join(self.d, "agents/lib"))
+        shutil.copy(os.path.join(BIN, "../lib/ledger.sh"), os.path.join(self.d, "agents/lib/ledger.sh"))
         self.sess = os.path.join(self.d, "agents/state/sessions")
         os.makedirs(self.sess)
         self.env = dict(GENV, AGENTS_REPO=self.d, STATUS_LOCK_FILE=self.d + ".lock")
@@ -71,6 +73,47 @@ class Dispatch(Tree):
 
     def go(self, *extra, role="coordinator"):
         return self.bin("dispatch", "40-thing", self.brief, *extra, env=dict(self.env, STUB_ROLE=role, STUB_SID="cli-sid-1"))
+
+    def ledger(self):
+        p = os.path.join(self.d, "agents/state/costs.tsv")
+        return [l.split("\t") for l in slurp(p).splitlines()[1:]] if os.path.exists(p) else []
+
+    def test_unattended_dry_run_writes_a_reservation_and_releases_it(self):   # F5: reserve under the flock, release on an exit before launch
+        r = self.go("--budget", "7", "--handoff", os.path.join(self.d, "open.md"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        key = json.loads(r.stdout)["reservation"]
+        self.assertTrue(key.startswith("40-thing@"), key)
+        rows = self.ledger()
+        self.assertEqual([(c[4], c[6], c[7], c[8]) for c in rows], [("7", "reserved", "unattended", key), ("0", "released", "unattended", key)])
+
+    def test_no_room_for_the_budget_is_exit_3_and_no_reservation(self):
+        put(os.path.join(self.d, "agents/bin/ceiling"), '#!/bin/sh\n[ "$1" = --reserve ] && exit 1; echo ceiling-stub\n', EXE)
+        r = self.go("--handoff", os.path.join(self.d, "open.md"))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("no room", r.stderr)
+        self.assertEqual(self.ledger(), [])
+
+    def test_a_held_claim_refuses_a_second_dispatch_of_the_id(self):   # F6: flock -n runs/<id>.lock, taken first
+        runs = os.path.join(self.d, "agents/state/runs"); os.makedirs(runs, exist_ok=True)
+        lk = os.path.join(runs, "40-thing.lock")
+        put(lk, "pid 4242 (coordinator) since then\n")
+        holder = subprocess.Popen(["flock", "-o", lk, "sleep", "30"])
+        try:
+            for _ in range(50):
+                if subprocess.run(["flock", "-n", lk, "true"]).returncode != 0: break
+                subprocess.run(["sleep", "0.05"])
+            r = self.go(role="interactive")
+        finally:
+            holder.kill(); holder.wait()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("being dispatched by another process (pid 4242", r.stderr)
+        self.assertEqual(self.go(role="interactive").returncode, 0)   # released → the next one passes
+
+    def test_attended_dispatch_reserves_nothing(self):
+        r = self.go(role="interactive")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["reservation"], "")
+        self.assertEqual(self.ledger(), [])
 
     def test_coordinator_without_handoff_is_refused_exit_4_and_nothing_launched(self):
         r = self.go()
@@ -294,6 +337,24 @@ class Row(Tree):
         self.assertIn("overlord.md restored", r.stderr)
         self.assertEqual(self.ov(), before)
 
+    def test_push_failure_after_the_commit_is_success_and_reverts_nothing(self):   # F8: HEAD moved → warning, exit 0, no checkout
+        put(os.path.join(self.d, "agents/bin/commit-push"),
+            '#!/bin/sh\ngit -C "$2" add -- "$5" && git -C "$2" commit -qm "$4" -- "$5"\n'
+            'printf -- "- sweep line during the push\\n" >> "$5"\nexit 1\n', EXE)
+        r = self.bin("row", "add-ask", "62", "x", "y", "z")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARNING committed", r.stderr)
+        self.assertIn("- sweep line during the push", self.ov())
+        self.assertIn("| 62 |", self.git("show", "HEAD:agents/state/overlord.md"))
+
+    def test_refused_commit_leaves_a_file_another_writer_touched(self):   # F8: HEAD unmoved, but the file is no longer only row's edit
+        put(os.path.join(self.d, "agents/bin/commit-push"),
+            '#!/bin/sh\nprintf -- "- sweep line during the commit\\n" >> "$5"\nexit 1\n', EXE)
+        r = self.bin("row", "add-ask", "62", "x", "y", "z")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("LEFT as it is", r.stderr)
+        self.assertIn("- sweep line during the commit", self.ov())
+
     def test_dirty_overlord_survives_a_refused_row(self):   # the other writer's edit is never checked out
         p = os.path.join(self.d, "agents/state/overlord.md")
         put(os.path.join(self.d, "agents/bin/commit-push"), "#!/bin/sh\nexit 1\n", EXE)
@@ -504,6 +565,37 @@ class Ceiling(unittest.TestCase):
         r = run([os.path.join(BIN, "ceiling"), "--json"], env=env)
         j = json.loads(r.stdout)
         self.assertEqual((j["usd_used"], j["attended_usd"], j["attended_runs"]), (0, 0, 0))
+
+
+class CeilingReservations(unittest.TestCase):   # F5/F7 (80-fv-protocol-fixes): reserved rows count until settled; a null settle keeps them
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="ceilr-")
+        put(os.path.join(self.d, "agents/state/ceiling.json"), json.dumps({"daily_usd": 10, "daily_turns": 500}))
+        self.t = run(["date", "+%F"]).stdout.strip() + "T09:00:00-05:00"
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def ceil(self, rows, *a):
+        put(os.path.join(self.d, "agents/state/costs.tsv"), "ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n"
+            + "".join(self.t + "\t" + "\t".join(r) + "\n" for r in rows))
+        return run([os.path.join(BIN, "ceiling"), *a], env=dict(GENV, AGENTS_REPO=self.d))
+
+    def j(self, rows):
+        x = json.loads(self.ceil(rows, "--json").stdout); return x["usd_used"], x["usd_reserved"]
+
+    def test_open_settled_and_failclosed_reservations(self):
+        R = lambda k, usd: ["40-a", "opus", "null", usd, "null", "reserved", "unattended", k]
+        self.assertEqual(self.j([R("k1", "5")]), (0, 5))                                                          # in flight
+        self.assertEqual(self.j([R("k1", "5"), ["40-a", "opus", "9", "1.5", "60", "success", "unattended", "k1"]]), (1.5, 0))   # settled
+        self.assertEqual(self.j([R("k1", "5"), ["40-a", "opus", "null", "null", "null", "no-result-event", "unattended", "k1"]]), (0, 5))  # F7
+        self.assertEqual(self.j([R("k1", "5"), ["40-a", "opus", "0", "0", "0", "released", "unattended", "k1"]]), (0, 0))
+
+    def test_reserve_is_zero_overshoot(self):
+        rows = [["40-a", "opus", "3", "4", "60", "success", "unattended"], ["40-b", "opus", "null", "3", "null", "reserved", "unattended", "k2"]]
+        self.assertEqual(self.ceil(rows, "--reserve", "3").returncode, 0)    # 4 + 3 + 3 = 10 <= 10
+        self.assertEqual(self.ceil(rows, "--reserve", "3.01").returncode, 1)
+        self.assertIn("$4.00 actual + $3.00 reserved", self.ceil(rows).stdout)
 
 
 class UsagePlan(unittest.TestCase):

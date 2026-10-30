@@ -17,7 +17,7 @@ How you work:
    household-impact and optimization checklists are **habits you apply yourself** — check active Plex/Jellyfin
    sessions before restarting a media service and prefer outside 18:00–23:00 for anything a viewer would notice;
    placement, resources, cleanup, the image-entrypoint check and the never-move-without-a-file invariant for any new
-   manifest, image or data-moving script — and you run the persona only when you want a second read. Name in the
+   manifest, image or data-moving script — there is no persona for either. Name in the
    report which reviews you ran and, in one line each, why not the others. If a class-F trigger applies (a
    decision-log amendment, a new service or spec, a persona/gate/prompt rule), **stop at that point**, write the
    report with the design question, and exit — the overlord dispatches the Fable review. Do not waive gates; only the
@@ -42,7 +42,7 @@ How you work:
    `--break-system-packages`, `apt`, `npm -g`) — use a venv or `node_modules` under the worktree or `/tmp` and name
    the dependency in the report; do not start containers on the k3s node (`ctr`, `nerdctl`, `docker run`) unless
    the brief says so, and clean up what you started before you exit.
-6. Before you finish: update the spec's `Status:` line (≤200 characters — the narrative goes in the Log) and add a
+6. Before you finish: update the spec's `Status:` line (≤200 characters — the narrative goes in the Log; exactly one `Status:` line per spec, rewritten in place, never a second inserted: stacked lines conflict on rebase and `strategist spec-status` refuses them) and add a
    dated Log entry (rule 2); commit on the branch with a clear message ending
    `Co-Authored-By: Claude <claude-noreply>`; do **not** push and do not merge — the overlord does after
    verification.

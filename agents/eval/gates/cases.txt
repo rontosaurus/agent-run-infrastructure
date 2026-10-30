@@ -7,6 +7,8 @@
 # Every real block and every false positive ever recorded becomes a case. An *accepted* false
 # positive (spec 80 Log 09-17) is still recorded as block — the case documents current behaviour;
 # change the expectation only when the hook is changed on purpose.
+# review 13 (80-review13): the live coordinator chained its session refresh (fetch && merge: six H4 blocks in three days). The ff-only exception holds for ONE
+# command with no ; & | and no trailing redirect, so the refresh is two separate Bash calls (coordinator.md "Turn one" step 2); the case before the five at the end of this file is the allowed one-line form.
 # 2026-10-17 GATE REFORM (ROUTING §2, briefs/80-sitting.md): the two lists. Named pod/job/configmap deletes, scales,
 # restarts, service API writes, HA service calls, LAN static DNS are fair game (allow); the your-hand list asks attended
 # and blocks unattended; the never-list data roots block in every mode. Staged pair: GATE_HOOK/GATE_CASES overrides.
@@ -697,3 +699,13 @@ git merge --ff-only origin/main; git switch main
 git -C /x merge --ff-only origin/main | git merge init/x main
 ### overseer allow
 git -C /home/agent/framework merge --ff-only origin/main
+### overseer block:H4
+git -C /home/agent/framework fetch origin && git -C /home/agent/framework merge --ff-only origin/main
+### overseer block:H4
+git -C /home/agent/framework fetch origin; git -C /home/agent/framework merge --ff-only origin/main
+### overseer block:H4
+git -C /home/agent/framework merge --ff-only origin/main 2>&1
+### overseer block:H4
+git -C /home/agent/framework merge --ff-only origin/main > /dev/null
+### overseer allow
+git -C /home/agent/framework fetch origin

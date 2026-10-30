@@ -73,14 +73,27 @@ PY
 export -f edit
 # the lock is taken by commit-push for the commit; take it here too for the edit via a single critical section:
 # status-lock re-entry would deadlock (flock on the same file from a child), so edit+commit run as ONE locked command with CP_INSIDE set.
+# F8 (80-fv-protocol-fixes, 2026-10-29): the failure path runs INSIDE the lock and never reverts after a commit landed. HEAD is compared
+# before/after commit-push: moved = row's commit is in (a push or remote mismatch after it is a warning, exit 0 — a caller that retried would
+# add a duplicate row); unmoved = the commit was refused, and row restores overlord.md only while it is still byte-for-byte row's own edit.
 "$here/status-lock" -w 60 bash -c '
   # re-check under the lock: an edit that landed after the pre-check is refused (exit 97), never reverted or committed as ours
   [ -z "$(git -C "$ROW_REPO" status --porcelain -- agents/state/overlord.md)" ] || exit 97
+  h0=$(git -C "$ROW_REPO" rev-parse HEAD)
   edit || exit 1
-  CP_INSIDE=1 "$ROW_HERE/commit-push" -C "$ROW_REPO" -m "row: $ROW_CMD ${ROW_ID:-$(date +%F)}" "$ROW_F"' || {
+  ours=$(sha1sum < "$ROW_F")
+  CP_INSIDE=1 "$ROW_HERE/commit-push" -C "$ROW_REPO" -m "row: $ROW_CMD ${ROW_ID:-$(date +%F)}" "$ROW_F"; cp=$?
+  [ $cp = 0 ] && exit 0
+  if [ "$(git -C "$ROW_REPO" rev-parse HEAD)" != "$h0" ]; then
+    echo "row: WARNING committed, but commit-push exited $cp (push or remote check failed) — the row is in; do not re-run" >&2; exit 0; fi
+  [ "$(sha1sum < "$ROW_F")" = "$ours" ] || exit 95
+  git -C "$ROW_REPO" checkout -q -- agents/state/overlord.md 2>/dev/null; exit 96' || {
   rc=$?
   [ $rc = 99 ] && die "status lock busy — nothing written"
   [ $rc = 97 ] && die "overlord.md became dirty before the edit — someone's edit is in flight; nothing written"
-  # overlord.md was clean when the edit began (checked under the lock), so this reverts only row's own edit
-  git -C "$REPO" checkout -q -- agents/state/overlord.md 2>/dev/null || true
-  die "edit or commit failed (rc $rc) — overlord.md restored"; }
+  [ $rc = 96 ] && die "commit failed — nothing committed; overlord.md restored (it held only row's own edit)"
+  [ $rc = 95 ] && die "commit failed — nothing committed; overlord.md changed after row's edit, so it is LEFT as it is (row's edit included)"
+  die "edit failed (rc $rc) — nothing committed"; }
+# 80-strategist-charter: a new row (initiative / ask) is a state change the strategist must hear about - after the lock is released.
+# `append` is progress, not a transition: the next reconcile reads it (drift stale-row / idle); a run per note would be waste.
+case "$cmd" in add-initiative|add-ask) c="$(dirname "$(readlink -f "$0")")/../lib/consult.sh"; { [ -f "$c" ] && . "$c" && consult_strategist "$REPO" "row $cmd ${ROW_ID:-}"; } || true;; esac

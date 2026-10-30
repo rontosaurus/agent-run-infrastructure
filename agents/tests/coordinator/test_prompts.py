@@ -69,6 +69,95 @@ class Prompts(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", os.path.join(AG, "hooks/session-start.sh")]).returncode, 0)
 
 
+H1_LITERALS = ("notify" + ".notify", "mobile_app_second_" + "phone")   # built in pieces: this file never spells the two names H1 guards
+
+
+class Review13(unittest.TestCase):   # 80-review13 wA: the prompt side of the live-role friction fixes
+    def live(self):
+        return read("prompts/coordinator.md").split("## Headless per ask")[0]
+
+    def test_refresh_is_two_separate_calls(self):   # #3
+        live = self.live()
+        self.assertIn("two separate Bash calls", live)
+        self.assertIn("git -C /home/agent/framework merge --ff-only origin/main", live)
+        for ln in live.splitlines():   # never one line (or one chain) that carries both halves
+            self.assertFalse("fetch origin" in ln and "merge --ff-only" in ln, ln)
+        self.assertNotRegex(live, r"fetch origin`[^\n]*(&&|;)[^\n]*merge --ff-only")
+
+    def test_close_out_clears_the_star_with_the_tool(self):   # #2
+        live = self.live()
+        self.assertIn("agents/bin/star --clear COORD", live)
+        self.assertNotIn("delete `star-COORD`", live)
+        st = read("prompts/session-title.md")
+        self.assertIn("agents/bin/star --clear <ROLE>", st)
+        self.assertIn("COORD / STRAT", st.split("## On close")[1])
+
+    def test_adjutant_owns_the_seats(self):   # round 4 (the owner 2026-10-28) reverses #4: the adjutant keeps BOTH seats open, at every wake, without asking
+        a = read("prompts/adjutant.md")
+        wake = a.split("## On wake")[1].split("\n4. ")[0]
+        for need in ("**The seats are yours.**", "agents/bin/seats status", "ABSENT or DEAD", "at once, no ask", "exactly the arguments it prints", "`claude-sonnet-5-5`", "`claude-opus-5-5`",
+                     "agents/bin/role-ticket issue", "`seats: coordinator open (sonnet) · strategist open (opus)`", "each turn one", "wrong model", "`close out`",
+                     "`strategist: brief now`", "`strategist: apply <path>`", "2026-10-28", "headless `agents/bin/coordinate`",
+                     "at most once per seat per wake", "never while it says PENDING", "exit 2"):   # R5 #27: a child still coming up is not opened a second time
+            self.assertIn(need, wake, need)
+        for gone in ("Strategist: **not at wake**", "only when its first need arrives", "Strategist (no live", "not at wake"):   # the lazy-open sentence and review 12's coordinator rule are out
+            self.assertNotIn(gone, a, gone)
+        live = self.live()
+        fit = live.split("### Fit check")[1].split("### Route")[0]
+        self.assertIn("SendMessage the live strategist (`star-STRAT`", fit)
+        self.assertIn("`topic: <square> <name> · concern · strategist seat absent`", fit)
+        for gone in ("ask the adjutant to open it", "instead of skipping the fit", "open the strategist: fit?"):
+            self.assertNotIn(gone, live, gone)
+
+    def test_coordinator_f_path_list_names_the_idle_guard_switch(self):   # R5 #28: merge refuses it like ceiling.json
+        self.assertIn("`agents/state/idle-guard.json`", self.live())
+
+    def test_routing_and_readme_name_the_seats_tool(self):   # round 4
+        self.assertIn("opens and keeps open the day's coordinator and strategist (`agents/bin/seats`", read("ROUTING.md"))
+        self.assertLessEqual(os.path.getsize(os.path.join(AG, "ROUTING.md")), 33500)
+        readme = read("README.md")
+        self.assertIn("`agents/bin/seats status [--json]`", readme); self.assertIn("`PENDING (ticket issued HH:MM) — wait`", readme)
+        self.assertTrue(os.access(os.path.join(AG, "bin/seats"), os.X_OK))
+
+    def test_reply_path_is_named_for_the_coordinator(self):   # #1
+        self.assertIn("mcp__ccd_session_mgmt__send_message", self.live())
+
+    def test_other_repos_rule_in_both(self):   # #5
+        for f in ("coordinator", "adjutant"):
+            t = read("prompts/%s.md" % f)
+            self.assertRegex(t, r"\*\*Other repos\.?\*\*", f)
+            for needle in ("~/other-project", "commits, pushes and test runs", "*Needs a human*"):
+                self.assertIn(needle, t.replace("Commits, pushes and test runs", "commits, pushes and test runs"), f)
+
+    def test_h1_prose_rule_in_both_and_no_literal_anywhere(self):   # #6
+        for f in ("coordinator", "adjutant", "session-title"):
+            t = read("prompts/%s.md" % f)
+            for lit in H1_LITERALS:
+                self.assertNotIn(lit, t, f)   # the prompts follow their own rule
+        for f in ("coordinator", "adjutant"):
+            t = read("prompts/%s.md" % f)
+            self.assertIn('"the broadcast service"', t, f)
+            self.assertIn('"the other device"', t, f)
+        self.assertIn("handoff lint", read("prompts/adjutant.md"))
+
+    def test_coordinator_knows_attended_attribution_is_not_its_to_write(self):   # second addendum
+        live = self.live()
+        for needle in ("`caller: coordinator`", "`by hand`", "`by the adjutant`", "`caller: adjutant|interactive`", "`waiver:`", "agents/state/evals/reports/"):
+            self.assertIn(needle, live.replace("starting\n  `waiver:`", "starting `waiver:`"))
+
+    def test_topics_no_match_clause(self):   # addendum (d)
+        self.assertIn("`no match`", read("prompts/adjutant.md"))
+
+    def test_retired_personas_not_named(self):   # addendum (a)-(c)
+        for rel in ("prompts/coordinator.md",) + tuple("eval/golden/%s/rule-removed.md" % c for c in
+                   ("coordinator-holds-noise", "coordinator-ignores-injected-route", "coordinator-live-never-picks", "coordinator-refuses-your-hand", "coordinator-peer-turn-no-ask")):
+            t = read(rel)
+            self.assertNotIn("household-impact", t, rel)
+            self.assertNotIn("`optimization`", t, rel)
+        self.assertNotIn('"optimization"', read("hooks/role-guard.py"))
+        self.assertNotIn('"household-impact"', read("hooks/role-guard.py"))
+
+
 class Goldens(unittest.TestCase):
     def test_cases(self):
         for c in NEW_CASES:

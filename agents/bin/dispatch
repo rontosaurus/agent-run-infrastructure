@@ -45,13 +45,35 @@ ledger="$REPO/agents/state/costs.tsv"              # committed: ts, id, model, t
 # origin: captured here, BEFORE the inner AGENT_ROLE=overseer assignment below, so it reflects the caller
 origin="attended"; [ "${AGENT_ROLE:-interactive}" != interactive ] && origin="unattended"
 case "$role" in coordinator|strategist) origin="unattended";; esac   # a live framework role is the autonomous path: the daily ceiling binds it
+# F6 (80-fv-protocol-fixes, 2026-10-29): claim the id FIRST — `flock -n runs/<id>.lock`, held by this process until the pid file is written
+# (the run itself gets the fd closed). A second dispatch of the same id in that window exits 1 naming the holder; the pid check below
+# then covers the run's lifetime.
+mkdir -p "$REPO/agents/state/runs"
+claim="$REPO/agents/state/runs/$id.lock"
+exec 9>>"$claim"
+if ! flock -n 9; then echo "dispatch: $id is being dispatched by another process ($(head -1 "$claim" 2>/dev/null || echo unknown holder)) — nothing launched" >&2; exit 1; fi
+printf 'pid %s (%s) since %s\n' "$$" "${role:-?}" "$(date -Is)" > "$claim"
 # circuit breaker (ROUTING §7): binds unattended callers only; attended callers are never blocked or warned,
 # but always see both cost lines (unattended ceiling + attended-today total) before launch
+# F5/F7 (80-fv-protocol-fixes, 2026-10-29): for an unattended caller the check and a `reserved` row (= --budget) are ONE critical section
+# under `flock costs.tsv` — zero overshoot: actual + reserved + budget <= cap. The run's exit appends the settle row (same key); an exit
+# before the launch appends a `released` one (trap). Append-only: a revert of this leaves orphan `reserved` rows the old ceiling sums as
+# spend (fail closed).
+. "$REPO/agents/lib/ledger.sh"
+mkdir -p "$REPO/agents/state"
+[ -f "$ledger" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n' > "$ledger"
+rkey="$id@$(date +%s)-$$"; reserved=""
+release() { [ -n "$reserved" ] && ledger_settle "$ledger" "$id" "$model" '{"cost":0,"turns":0,"duration_s":0,"subtype":"released"}' "$origin" "$rkey"; reserved=""; }
 ceiling_out="$("$REPO/agents/bin/ceiling" 2>&1 || true)"
 if [ "$origin" = unattended ]; then
-  if ! "$REPO/agents/bin/ceiling" >/dev/null 2>&1; then
-    echo "dispatch: daily ceiling spent ($ceiling_out) — no unattended dispatch" >&2; exit 3
+  exec 8<"$ledger"
+  flock -w 30 8 || { echo "dispatch: costs.tsv lock busy for 30 s — no unattended dispatch" >&2; exit 3; }
+  if ! "$REPO/agents/bin/ceiling" --reserve "$budget" >/dev/null 2>&1; then
+    echo "dispatch: daily ceiling has no room for a \$$budget run ($ceiling_out) — no unattended dispatch" >&2; exit 3
   fi
+  ledger_reserve "$ledger" "$id" "$model" "$budget" "$origin" "$rkey"; reserved=1
+  trap release EXIT
+  flock -u 8; exec 8<&-
 else
   printf '%s\n' "$ceiling_out" >&2
 fi
@@ -59,7 +81,8 @@ fi
 wt="$WT_ROOT/$id"
 if [ -n "${DISPATCH_DRY:-}" ]; then
   jq -n --arg id "$id" --arg model "$model" --arg report "$report" --arg wt "$wt" --arg role "$role" --arg origin "$origin" --arg h "$handoff" --arg sid "$dsid" \
-    '{id:$id, model:$model, report:$report, worktree:$wt, role:$role, origin:$origin, handoff:$h, dispatcher_sid:$sid}'; exit 0
+    --arg rk "$([ -n "$reserved" ] && echo "$rkey")" \
+    '{id:$id, model:$model, report:$report, worktree:$wt, role:$role, origin:$origin, handoff:$h, dispatcher_sid:$sid, reservation:$rk}'; exit 0   # the EXIT trap releases it
 fi
 mkdir -p "$WT_ROOT" "$REPO/agents/state/runs" "$REPO/agents/state/reports"
 # one live overseer per initiative
@@ -68,16 +91,15 @@ if [ -f "$REPO/agents/state/runs/$id.pid" ] && kill -0 "$(cat "$REPO/agents/stat
 # worktree on branch init/<id> (create or reuse)
 if [ ! -d "$wt" ]; then
   if git -C "$REPO" show-ref --verify --quiet "refs/heads/init/$id"; then
-    git -C "$REPO" worktree add "$wt" "init/$id" >/dev/null
+    git -C "$REPO" worktree add "$wt" "init/$id" >/dev/null 9>&-
   else
-    git -C "$REPO" worktree add -b "init/$id" "$wt" main >/dev/null
+    git -C "$REPO" worktree add -b "init/$id" "$wt" main >/dev/null 9>&-
   fi
 fi
 prompt="$(printf 'Initiative id: %s\nYour worktree (already on branch init/%s): %s\nMain repo (read-only for you; the state dir is writable): %s\nWrite your report to exactly: %s\n\n# Brief\n\n%s\n' "$id" "$id" "$wt" "$REPO" "$report" "$(cat "$brief")")"
 cd "$wt"
-[ -f "$ledger" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n' > "$ledger"
 # the run: stream-json to $stream; a readable rendering to $log; on exit, the result event → run record + ledger
-AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
+KUBECONFIG="$("$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh" path force)" AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
   set -o pipefail
   /home/agent/.local/bin/claude -p "$1" --model "$2" --max-turns "$3" --max-budget-usd "$4" \
     --append-system-prompt-file "$5/agents/prompts/overseer.md" --add-dir "$5/agents/state" \
@@ -88,16 +110,18 @@ AGENT_ROLE=overseer AGENT_INITIATIVE="$id" nohup bash -c '
   r=$(jq -c "select(.type==\"result\") | {cost:(.total_cost_usd//null),turns:(.num_turns//null),duration_s:((.duration_ms//0)/1000|floor),subtype:(.subtype//null),is_error:(.is_error//false)}" "$6" | tail -1)
   [ -n "$r" ] || r="{\"cost\":null,\"turns\":null,\"duration_s\":null,\"subtype\":\"no-result-event\",\"is_error\":true}"
   jq -c --argjson r "$r" --arg rc "$rc" --arg t "$(date -Is)" ". + {finished:\$t, exit:(\$rc|tonumber), result:\$r}" "$8" > "$8.tmp" && mv "$8.tmp" "$8"
-  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$(date -Is)" "$9" "$2" "$(jq -r .turns <<<"$r")" "$(jq -r .cost <<<"$r")" "$(jq -r .duration_s <<<"$r")" "$(jq -r .subtype <<<"$r")" "${11}" >> "${10}"
+  . "$5/agents/lib/ledger.sh"; ledger_settle "${10}" "$9" "$2" "$r" "${11}" "${12}"   # settles reservation ${12}; cost null keeps it (F7)
   # plan usage windows as the CLI reported them during this run (added 2026-09-30, owner: track toward the Pro goal)
   jq -r "select(.type==\"rate_limit_event\") | .rate_limit_info.unifiedWindows | [(.five_hour.utilization // \"\"), (.five_hour.resetsAt // \"\"), (.seven_day.utilization // \"\"), (.seven_day.resetsAt // \"\")] | @tsv" "$6" 2>/dev/null | tail -1 | sed "s|^|$(date -Is)\t$9\t|" >> "$5/agents/state/plan-usage.tsv"
   # finish notice (added 2026-10-02, the owner "go on finish notices"): push to the owner + wake the starred adjutant
   "$5/agents/bin/finish-notice" "$9" >/dev/null 2>&1 || true
-  ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" "$origin" >/dev/null 2>&1 &
+  ' _ "$prompt" "$model" "$turns" "$budget" "$REPO" "$stream" "$log" "$REPO/agents/state/runs/$id.json" "$id" "$ledger" "$origin" "$rkey" >/dev/null 2>&1 9>&- &
 pid=$!
+reserved=""   # the reservation now belongs to the run: its exit settles it
 echo "$pid" > "$REPO/agents/state/runs/$id.pid"
 jq -n --arg id "$id" --arg model "$model" --arg t "$(date -Is)" --arg pid "$pid" --arg report "$report" --arg log "$log" --arg stream "$stream" --arg wt "$wt" --arg turns "$turns" --arg budget "$budget" --arg handoff "$handoff" --arg dsid "$dsid" \
   '{id:$id, model:$model, started:$t, pid:($pid|tonumber), report:$report, log:$log, stream:$stream, worktree:$wt, max_turns:($turns|tonumber), max_budget_usd:($budget|tonumber), handoff:$handoff, dispatcher_sid:$dsid}' > "$REPO/agents/state/runs/$id.json"
+flock -u 9; exec 9>&-   # F6: the pid file is written — the claim's job is done
 echo "dispatched $id  model=$model turns=$turns pid=$pid"
 echo "  log:    $log   (stream: $stream; cost → $ledger on exit)"
 echo "  report: $report"

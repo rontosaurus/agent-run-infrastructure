@@ -1,18 +1,36 @@
 #!/usr/bin/env python3
 """strategist — the mechanical half of the strategist procedure (agents/prompts/strategist.md). Stdlib only; each
 subcommand is <= 5 s; the only files it writes are agents/state/arc.md (`arc --write`), status.log (`status-log`),
-overlord.md (`close`) and, for `run`, the ledger rows (costs.tsv, plan-usage.tsv, runs/).
+overlord.md (`close`), ONE spec's `Status:` line + one Log bullet (`spec-status`; never spec 80), the marked status table of roadmap/ROADMAP.md
+(`arc --roadmap`) and, for `run`, the ledger rows (costs.tsv, plan-usage.tsv, runs/).
 
-  strategist [--repo PATH] [--now ISO] arc [--write]   per-spec table (status · owner · initiatives · last moved · alarms)
-  strategist [--repo PATH] [--now ISO] lint [--explain | --apply-check BRIEF [--base REV]]
+  strategist [--repo PATH] [--now ISO] arc [--write] [--roadmap]   per-spec table (status · owner · initiatives · last moved · alarms).
+                                                       --roadmap rewrites ONLY the Status cell (and a Last cell, if any) of each spec row in ROADMAP.md's table between its
+                                                       two marker comments from arc.md's rows (lock; committed alone); no markers = left alone with a notice. `run reconcile`
+                                                       does it after the model run (refresh arc.md, then the table) and commits ROADMAP.md with its owned files
+  strategist [--repo PATH] [--now ISO] spec-status <id> --status TXT --log TXT --evidence TXT
+                                                       rewrite the one `Status:` line of roadmap/specs/<id>-*.md and add ONE dated `(strategist reconcile)` bullet to its
+                                                       last `## Log`; refuses 0 or >1 `Status:` lines, a dirty spec, an empty flag, an --evidence that is no real file/commit sha/status.log ts;
+                                                       lock + status.log row (carries sha256 of the spec as written) + commit by path
+  strategist [--repo PATH] [--now ISO] lint [--explain | --apply-check BRIEF [--base REV] | --weekly BRIEF]
                                                        shapes of arc/priorities/next/threads; one line per violation, exit 1. --explain prints
                                                        docs/strategist-shapes.md (the one source of the shapes) and exits 0. --apply-check: exit 1
-                                                       when BRIEF differs from `git show REV:BRIEF` (REV default HEAD) anywhere outside `## Decided`
+                                                       when BRIEF differs from `git show REV:BRIEF` (REV default HEAD) anywhere outside `## Decided`.
+                                                       --weekly: exit 1 unless the weekly BRIEF's `## Aged asks` has a `reshape:`/`close:` line for every
+                                                       open Ask the owner row asked >14 d before the brief's date (ROUTING §7 Aging)
   strategist [--repo PATH] [--now ISO] alarms          one line per alarm, exit 0 always (rehydrate prints these)
   strategist [--repo PATH] [--now ISO] drift           candidate status transitions, read-only: `<section> · <row> · <kind> · <evidence>`
                                                        (done? stale-row idle answered met? request) + `held back: n`; the model rules, the script never does
+  strategist [--repo PATH] [--now ISO] spec-truth [--all]   is each spec's Status: line still true? (80-strategist-charter, docs/strategist-charter.md)
+                                                       LAG (dated Log bullets newer than the line and its last ruling, 2-day grace) · old (>30 d) · audit (3 a day
+                                                       by rotation; --all every spec). LAG/old also reach `drift` as `Specs` lines. Read-only
+  strategist spec-confirm <NN> --evidence TXT [--note TXT]   rule `keep`: one status.log row `confirm <stem>`; spec-truth then counts only newer bullets
+  strategist [--repo PATH] [--now ISO] recorded        state changes of the last 14 d nothing recorded (report-no-row merged-no-log handoff-no-row
+                                                       dispatch-no-row; also `drift` `Recorded` lines); an ack is status-log "recorded <id>" <kind> noted …
+  strategist [--repo PATH] [--now ISO] direction [--weeks N]   open work vs roadmap/goals.md (read-only): serving per goal, idle goals, rows with no goal
   strategist status-log <row> <from> <to> <evidence> [--rule routine|override|owner:"…"]   append one TSV row to agents/state/status.log
   strategist close <id> --outcome TXT --evidence TXT [--report PATH] [--owed TXT]… [--rule …]   Open initiatives → Recently closed
+  strategist archive-ask <n> --evidence TXT [--rule …]   Ask the owner row → archive/asks-<month>.md; --rule owner:"…" also archives an UNANSWERED row, his words recorded in its answer cell
   strategist push-brief <brief.md> [--dry-run]         the morning push: bottom line + the brief's `## Would do / did` items, via agents/bin/push (info channel)
   strategist heartbeat <mode>                          record last_ok/mode in agents/state/strategist.json as a successful run does, then call
                                                        agents/bin/strategist-heartbeat (env STRATEGIST_HEARTBEAT_BIN; failure non-fatal) — the live session runs it after every mode
@@ -37,7 +55,7 @@ owner word and no next-step word — rehydrate's NEXT regex) · PRIORITIES STALE
 WEEKLY CHECK-IN DUE <sunday> (the latest Sunday 19:00 CT on/after agents/state/weekly.json "first" has no filled
 `## Decided` in brief/<sunday>-weekly.md).
 """
-import datetime as dt, fcntl, glob, importlib.machinery, importlib.util, json, os, re, subprocess, sys, time
+import datetime as dt, fcntl, glob, hashlib, importlib.machinery, importlib.util, json, os, re, subprocess, sys, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -320,16 +338,11 @@ def alarm_block(rows):
     return o or ["- none"]
 
 
-def cmd_arc(a):
-    now = now_ct(a)
-    rows, outside = build_arc(a.repo, now)
+def _arc_new_text(repo, now):
+    """-> (arc.md as `arc --write` writes it, {generated section: lines}). The hand sections (Chains, Moved since) are carried over."""
+    rows, outside = build_arc(repo, now)
     gen = {"Specs": md_table(rows), "Outside the phases": md_table(outside), "Alarms": alarm_block(rows)}
-    if not a.write:
-        for k, v in gen.items():
-            print("## " + k + "\n" + "\n".join(v) + "\n")
-        return 0
-    path = Path(a.repo) / "agents/state/arc.md"
-    old = sections(read(path) or "")
+    old = sections(read(Path(repo) / "agents/state/arc.md") or "")
     hand = {}
     for k, ls in old.items():
         if k.startswith("Chains") or k.startswith("Moved since"):
@@ -345,9 +358,160 @@ def cmd_arc(a):
     if out[-1].strip():
         out.append("")
     out += ["## Alarms", *gen["Alarms"], ""]
-    path.write_text("\n".join(out), encoding="utf-8")
+    return "\n".join(out), gen
+
+
+def arc_refresh(repo, now):
+    """Rewrite arc.md only when its generated sections changed (line 1, the stamp, aside) - an unchanged arc never churns a commit. -> True if written."""
+    path = Path(repo) / "agents/state/arc.md"
+    text, _ = _arc_new_text(repo, now)
+    cur = read(path)
+    if cur is not None and cur.split("\n", 1)[1:] == text.split("\n", 1)[1:]:
+        return False
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def cmd_arc(a):
+    now = now_ct(a)
+    if a.roadmap and not a.write:   # regenerate from the arc.md that is there; --write --roadmap refreshes it first
+        return cmd_roadmap(a)
+    text, gen = _arc_new_text(a.repo, now)
+    if not a.write:
+        for k, v in gen.items():
+            print("## " + k + "\n" + "\n".join(v) + "\n")
+        return 0
+    path = Path(a.repo) / "agents/state/arc.md"
+    path.write_text(text, encoding="utf-8")
     print("strategist: wrote %s (%d bytes)" % (path, path.stat().st_size))
-    return 0
+    return cmd_roadmap(a) if a.roadmap else 0
+
+
+# ---------- the ROADMAP status table, regenerated from arc.md (G9: the spine must not lag the specs) ----------
+ROADMAP_REL = "roadmap/ROADMAP.md"
+RM_BEGIN = "<!-- status table: regenerated from agents/state/arc.md by agents/bin/strategist arc --roadmap; edit the specs, not this table -->"
+RM_END = "<!-- /status table -->"
+
+
+def arc_spec_rows(arc_md):
+    """{spec: {status, last}} from arc.md's `## Specs` table; the spec key is the arc's own (`40`, or a stem when a number has siblings)."""
+    t = table(sections(arc_md or "").get("Specs", []))
+    if not t or "spec" not in t[1] or "status" not in t[1]:
+        return {}
+    si, ti, li = t[1].index("spec"), t[1].index("status"), t[1].index("last moved") if "last moved" in t[1] else None
+    return {plain(c[si]): dict(status=c[ti], last=c[li] if li is not None else "—") for _, c in t[2] if len(c) == len(t[1])}
+
+
+def _cell_spans(line):
+    """[(start, end)] of each cell's inner text, between unescaped pipes."""
+    pipes = [i for i, ch in enumerate(line) if ch == "|" and (i == 0 or line[i - 1] != "\\")]
+    return [(pipes[k] + 1, pipes[k + 1]) for k in range(len(pipes) - 1)]
+
+
+def _put_cell(line, span, new):
+    """`line` with ONE cell's text replaced by `new`, its own padding kept; every other character is untouched."""
+    s, e = span
+    old = line[s:e]
+    if old.strip() == new:
+        return line
+    lead = old[: len(old) - len(old.lstrip())] or " "
+    trail = old[len(old.rstrip()):] or " "
+    return line[:s] + lead + new + trail + line[e:]
+
+
+def roadmap_regen(text, arc):
+    """-> (new text, info). Between the two marker comments, the table's `Status` cell (and a `Last…` cell if it has one) of each row whose
+    spec link names a spec the arc has a Status for is replaced by the arc's; a row with no arc entry, and every other character, is left as is.
+    info = {state: ok | no-markers | no-table, changed: [spec], same: [spec], left: [spec]}."""
+    lines = text.split("\n")
+    b = [i for i, l in enumerate(lines) if l.strip() == RM_BEGIN]
+    e = [i for i, l in enumerate(lines) if l.strip() == RM_END]
+    if len(b) != 1 or len(e) != 1 or b[0] >= e[0]:
+        return text, dict(state="no-markers", changed=[], same=[], left=[])
+    rows = [i for i in range(b[0] + 1, e[0]) if lines[i].lstrip().startswith("|")]
+    header = [plain(c).lower() for c in split_row(lines[rows[0]])] if len(rows) >= 3 else []
+    if "status" not in header or "spec" not in header:
+        return text, dict(state="no-table", changed=[], same=[], left=[])
+    sc, pc = header.index("status"), header.index("spec")
+    lc = next((i for i, h in enumerate(header) if h.startswith("last")), None)
+    info = dict(state="ok", changed=[], same=[], left=[])
+    for i in rows[2:]:
+        spans = _cell_spans(lines[i])
+        m = re.search(r"specs/(\d{2}-[\w-]+)\.md", lines[i][spans[pc][0]:spans[pc][1]]) if len(spans) == len(header) else None
+        stem = m.group(1) if m else None
+        row = (arc.get(stem) or arc.get(stem[:2])) if stem else None
+        if not row or row["status"].strip() in ("", "—", "-"):
+            info["left"].append(stem or plain(lines[i])[:20])
+            continue
+        new = lines[i]
+        for col, val in ((sc, row["status"].strip()), (lc, row["last"].strip() if row["last"].strip() not in ("", "—", "-") else None)):
+            if col is not None and val is not None:
+                new = _put_cell(new, _cell_spans(new)[col], val)
+        info["changed" if new != lines[i] else "same"].append(stem)
+        lines[i] = new
+    return "\n".join(lines), info
+
+
+def roadmap_apply(repo):
+    """Regenerate ROADMAP.md's status table in place. -> (state, info): state is info's, or no-roadmap | no-arc | same | ok (written)."""
+    rm, am = Path(repo) / ROADMAP_REL, Path(repo) / "agents/state/arc.md"
+    text, arc_md = read(rm), read(am)
+    if text is None:
+        return "no-roadmap", {}
+    if arc_md is None:
+        return "no-arc", {}
+    new, info = roadmap_regen(text, arc_spec_rows(arc_md))
+    if info["state"] != "ok":
+        return info["state"], info
+    if new == text:
+        return "same", info
+    rm.write_text(new, encoding="utf-8")
+    return "ok", info
+
+
+ROADMAP_NOTICE = {"no-roadmap": "no %s - nothing to do" % ROADMAP_REL, "no-arc": "no agents/state/arc.md (run `arc --write` first) - left alone",
+                  "no-markers": "no status-table markers in %s - left alone" % ROADMAP_REL, "no-table": "the marked block holds no Spec/Status table - left alone"}
+
+
+def cmd_roadmap(a):
+    """arc --roadmap: regenerate the status table; locks and commits ROADMAP.md alone (no status.log row: it is no status transition)."""
+    info = {}
+
+    def edit(now):
+        st, inf = roadmap_apply(a.repo)
+        info.update(inf)
+        if st in ROADMAP_NOTICE:
+            print("strategist: roadmap: " + ROADMAP_NOTICE[st])
+            return 0, None
+        if st == "same":
+            print("strategist: roadmap: status table already current (%d rows, %d without an arc entry)" % (len(inf["same"]), len(inf["left"])))
+            return 0, None
+        print("strategist: roadmap: %d row(s) regenerated from arc.md (%d unchanged, %d without an arc entry)" % (len(inf["changed"]), len(inf["same"]), len(inf["left"])))
+        return 0, (ROADMAP_REL,)
+    return _txn(a, edit, "roadmap", "table", "regenerated", watch=(ROADMAP_REL,), commit=(), log=False,
+                msg=lambda: "roadmap: status table regenerated from arc.md · %s" % " ".join(info.get("changed", [])))
+
+
+def _roadmap_step(repo, a):
+    """The reconcile wrapper's step, after the model run: refresh arc.md's generated tables, then ROADMAP's status table from them. Only where
+    ROADMAP.md carries the markers and is clean. -> [paths to commit]. Never fails the run."""
+    try:
+        text = read(Path(repo) / ROADMAP_REL)
+        if text is None:
+            return []
+        if RM_BEGIN not in text:
+            print("strategist: roadmap: " + ROADMAP_NOTICE["no-markers"])
+            return []
+        if subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", ROADMAP_REL], capture_output=True, text=True).stdout.strip():
+            print("strategist: roadmap: %s has uncommitted changes (someone is mid-edit) - table left alone" % ROADMAP_REL)
+            return []
+        arc_refresh(repo, now_ct(a))
+        st, inf = roadmap_apply(repo)
+        print("strategist: roadmap: " + (ROADMAP_NOTICE.get(st) or ("status table already current" if st == "same" else "%d row(s) regenerated from arc.md" % len(inf["changed"]))))
+        return [ROADMAP_REL] if st == "ok" else []
+    except Exception as e:   # the table is a convenience; a bug here must not fail a status run
+        print("strategist: roadmap step skipped: %s" % type(e).__name__, file=sys.stderr)
+        return []
 
 
 # ---------- drift: the mechanical half of status upkeep (80-status-owner) ----------
@@ -373,11 +537,13 @@ def _dicts(t):
 
 def overlord_tables(repo):
     secs = sections(read(Path(repo) / "agents/state/overlord.md") or "")
-    out = {"open": [], "asks": [], "watching": []}
+    out = {"open": [], "asks": [], "watching": [], "closed": []}
     for title, ls in secs.items():
         low = title.lower()
         if low.startswith("open initiatives"):
             out["open"] = _dicts(table(ls))
+        elif low.startswith("recently closed"):
+            out["closed"] = _dicts(table(ls))
         elif low.startswith("ask the owner"):
             out["asks"] = _dicts(table(ls))
         elif low.startswith("watching"):
@@ -545,7 +711,245 @@ def drift_candidates(repo, now):
         if l.strip() and not l.lstrip().startswith("#") and "→ ruled:" not in l:
             f = [x.strip() for x in l.split(" · ")]
             out.append(("Requests", f[1] if len(f) > 1 else "?", "request", "status-requests.md:%d · %s" % (n, cut(l, 90)), JUDGE))
+    for r in spec_truth(repo, now):
+        if r["verdict"] in ("LAG", "old"):
+            out.append(("Specs", r["spec"], "status-" + r["verdict"].lower(), truth_ev(r), JUDGE))
+    for kind, subj, ev in recorded_candidates(repo, now):
+        out.append(("Recorded", subj, kind, ev, JUDGE))
     return out
+
+
+# ---------- 80-strategist-charter (the owner 2026-10-29): status truth, the recorded check, direction (docs/strategist-charter.md) ----------
+TRUTH_ROTATE, TRUTH_WINDOW_DAYS, TRUTH_OLD_DAYS, TRUTH_GRACE_DAYS, RECORDED_DAYS, DIRECTION_WEEKS = 3, 400, 30, 2, 14, 3
+OVERMIND_SPECS = ("80",)   # spec 80's Log is the overmind's: a LAG there is reported (note-to-overmind), never written by the strategist
+DATE_RE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
+
+
+def status_dates(repo, days=TRUTH_WINDOW_DAYS):
+    """{spec basename: YYYY-MM-DD of the newest commit that changed its Status: line} - ONE git call (log is newest first)."""
+    out = git(repo, "log", "-p", "-U0", "--since=%d.days" % days, "--format=@@C %cs", "--", "roadmap/specs/", timeout=5)
+    seen, day, cur = {}, None, None
+    for l in (out or "").split("\n"):
+        if l.startswith("@@C "):
+            day, cur = l[4:].strip(), None
+        elif l.startswith("+++ "):
+            cur = None if l.startswith("+++ /dev/null") else os.path.basename(l[4:].strip())
+        elif cur and day and re.match(r"^\+\W*Status:", l):
+            seen.setdefault(cur, day)
+    return seen
+
+
+def log_bullets(text):
+    """[(YYYY-MM-DD, bullet text)] of the `## Log` section's dated bullets."""
+    out = []
+    for _, l in sections(text).get("Log") or []:
+        m = re.match(r"^\s*[-*]\s*\**(\d{4}-\d{2}-\d{2})\**\s*(.*)", l)
+        if m:
+            out.append((m.group(1), m.group(2)))
+    return out
+
+
+def ruled_days(repo, prefix):
+    """{subject: newest YYYY-MM-DD} of status.log rows `<prefix> <subject>` - the strategist's memory of a ruling (spec-confirm, spec-status,
+    a `recorded <id>` ack), so a candidate it already ruled on does not come back until something newer happens."""
+    out = {}
+    for l in (read(Path(repo) / STATUS_LOG_REL) or "").split("\n")[1:]:
+        f = l.split("\t")
+        if len(f) >= 4 and f[1].startswith(prefix + " "):
+            k = f[1][len(prefix) + 1:].strip()
+            out[k] = max(out.get(k, ""), f[0][:10])
+    return out
+
+
+def spec_truth(repo, now, audit=None):
+    """Per spec (an NN-log.md folds into NN): the day its Status: line last changed (git; else the newest non-future date in the line),
+    its newest Log bullet, how many Log bullets are newer than the Status day, its open rows. verdict: LAG (the Log moved past the line) ·
+    old (line unchanged > TRUTH_OLD_DAYS) · audit (in `audit`, a set of spec numbers) · ok."""
+    repo = Path(repo)
+    sd, (open_rows, _) = status_dates(repo), overlord_rows(repo)
+    ruled = {k: max(a, b) for k, a, b in ((k, ruled_days(repo, "spec").get(k, ""), ruled_days(repo, "confirm").get(k, "")) for k in
+                                          set(ruled_days(repo, "spec")) | set(ruled_days(repo, "confirm")))}
+    today = now.strftime("%Y-%m-%d")
+    grace = (now - dt.timedelta(days=TRUTH_GRACE_DAYS - 1)).strftime("%Y-%m-%d")   # a bullet dated today/yesterday may be a session still running
+    old_cut = (now - dt.timedelta(days=TRUTH_OLD_DAYS)).strftime("%Y-%m-%d")
+    out = []
+    for f in spec_files(repo):
+        fn = os.path.basename(f)
+        num, text = spec_num(fn), read(f) or ""
+        st = status_line(text, ("Status",))
+        if fn.endswith("-log.md") or st is None:
+            continue
+        lg = repo / "roadmap/specs" / ("%s-log.md" % num)
+        bul = [b for b in log_bullets(text) + (log_bullets(read(lg) or "") if num and lg.exists() else []) if b[0] <= today]
+        sday = max([d for d in DATE_RE.findall(st) if d <= today] + [sd.get(fn) or ""]) or None   # the later of the git day and the line's own newest past date
+        top = max(bul, key=lambda b: b[0]) if bul else None
+        floor = max(sday or "", ruled.get(fn[:-3], ""))   # a spec-confirm (or spec-status) ruling counts as the line being read on that day
+        newer = sum(1 for b in bul if b[0] > floor and b[0] < grace)
+        v = "LAG" if newer else "old" if not floor or floor < old_cut else "audit" if audit and num in audit else "ok"
+        out.append(dict(spec=num or fn[:-3], file=os.path.relpath(f, repo), status_day=sday or "undated", confirmed=ruled.get(fn[:-3]), log_day=top[0] if top else "—",
+                        head=cut(plain(top[1]), 80) if top else "", newer=newer, verdict=v, overmind=num in OVERMIND_SPECS,
+                        rows=[i for i, sp, _ in open_rows if num and re.match(r"^\W*%s\b" % num, plain(sp))]))
+    return out
+
+
+def truth_rotation(repo, now, n=TRUTH_ROTATE):
+    """The day's audit set: n specs from the sorted list, offset = day-of-year × n, so every spec is read every len/n days."""
+    nums = [spec_num(os.path.basename(f)) for f in spec_files(repo) if not f.endswith("-log.md")]
+    nums = [x for x in nums if x]
+    if not nums:
+        return set()
+    k = now.timetuple().tm_yday * n
+    return {nums[(k + j) % len(nums)] for j in range(min(n, len(nums)))}
+
+
+def truth_ev(r):
+    return "status %s%s · log %s (+%d newer) · \"%s\" · rows: %s · %s%s" % (r["status_day"], " (ruled %s)" % r["confirmed"] if r.get("confirmed") else "", r["log_day"], r["newer"], r["head"], ",".join(r["rows"]) or "—",
+                                                                   r["file"], " · overmind's: note-to-overmind, never spec-status" if r["overmind"] else "")
+
+
+def cmd_spec_confirm(a):
+    """spec-confirm <id> --evidence TXT [--note TXT]: the ruling `keep` on a spec-truth candidate - the Status: line was read against its Log
+    and still holds (or, spec 80, the overmind was told). One status.log row `confirm <stem> · status line · confirmed`; no spec edit."""
+    rel, why = _spec_file(a.repo, a.id)
+    ev = _one_line(a.evidence)
+    if why or ev is None or _evidence_ref(a.repo, ev) is None:
+        print("strategist: spec-confirm: %s; nothing written" % (why or "--evidence must name one of: %s" % EVIDENCE_FORMS), file=sys.stderr)
+        return 1
+    _log_status(a.repo, "confirm " + Path(rel).stem, "status line", "confirmed", ev + (" · " + _one_line(a.note) if a.note and _one_line(a.note) else ""), "routine", now_ct(a))
+    return 0
+
+
+def cmd_spec_truth(a):
+    now = now_ct(a)
+    rows = spec_truth(a.repo, now, None if a.all else truth_rotation(a.repo, now))
+    for r in rows:
+        if a.all or r["verdict"] != "ok":
+            print("%s · %s · %s" % (r["spec"], "audit" if a.all and r["verdict"] == "ok" else r["verdict"], truth_ev(r)))
+    print("specs: %d · LAG %d · old %d · audit %d" % (len(rows), sum(r["verdict"] == "LAG" for r in rows), sum(r["verdict"] == "old" for r in rows),
+                                                     len(rows) if a.all else sum(r["verdict"] == "audit" for r in rows)))
+    return 0
+
+
+def recorded_candidates(repo, now):
+    """[(kind, subject, evidence)] - state changes of the last RECORDED_DAYS that nothing recorded (docs/strategist-charter.md §2):
+    report-no-row · merged-no-log · handoff-no-row · dispatch-no-row. Read-only; the model rules each."""
+    repo, out = Path(repo), []
+    state = repo / "agents/state"
+    since = now - dt.timedelta(days=RECORDED_DAYS)
+    known = (read(state / "overlord.md") or "") + "".join(read(f) or "" for f in sorted(glob.glob(str(state / "archive/*.md"))))
+
+    def named(i, text=None):
+        return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i), known if text is None else text)
+    seen = set()
+    for f in sorted(glob.glob(str(state / "reports/*.md"))):   # the dispatch shape <id>-YYYYMMDD-HHMM.md and the re-run shape <id>-r<N>.md; others are not run reports
+        b = os.path.basename(f)
+        m = re.match(r"^(\d{2}-[a-z0-9-]+?)-(\d{8})-(\d{4})\.md$", b)
+        r = None if m else re.match(r"^(\d{2}-[a-z0-9-]+?)-r\d+\.md$", b)
+        if not (m or r) or (m or r).group(1) in seen:
+            continue
+        i = (m or r).group(1)
+        ts = dt.datetime.strptime(m.group(2) + m.group(3), "%Y%m%d%H%M").replace(tzinfo=CT) if m else dt.datetime.fromtimestamp(_when(repo, f), CT)
+        if ts >= since and not named(i):
+            seen.add(i)
+            out.append(("report-no-row", i, os.path.relpath(f, repo)))
+    merged = {}
+    for l in (git(repo, "log", "--since=" + since.isoformat(), "--format=%cs %s") or "").split("\n"):
+        m = re.match(r"^(\S+) merge\b.*\(([\w.-]+)\)\s*$", l)
+        if m:
+            merged.setdefault(m.group(2), "commit " + cut(l, 70))
+    for r in overlord_tables(repo).get("closed", []):
+        i, d = plain(r.get("id", "")), parse_ts(plain(r.get("closed", ""))[:10])
+        if i and d and d >= since and "MERGED" in plain(r.get("outcome", "")).upper():
+            merged.setdefault(i, "Recently closed " + plain(r.get("closed", ""))[:10])
+    for i, ev in sorted(merged.items()):
+        num = spec_num(i)
+        fs = [f for f in spec_files(repo) if num and os.path.basename(f).startswith(num + "-")]
+        if fs and not any(named(i, read(f) or "") for f in fs):
+            out.append(("merged-no-log", i, "%s · spec %s never names it" % (ev, num)))
+    for f in sorted(glob.glob(str(state / "handoffs/*.md"))):
+        fm = re.match(r"^---\n(.*?)\n---", read(f) or "", re.S)
+        kv = dict(re.findall(r"^(\w+):\s*(.*)$", fm.group(1), re.M)) if fm else {}
+        i = kv.get("id", "-").strip()
+        if kv.get("status", "").strip() == "open" and i not in ("", "-") and not named(i):
+            out.append(("handoff-no-row", i, os.path.relpath(f, repo)))
+    for f in sorted(glob.glob(str(state / "runs/*.json"))):
+        try:
+            j = json.loads(Path(f).read_text())
+        except (OSError, ValueError):
+            continue
+        st = parse_ts(str(j.get("started", ""))) if isinstance(j, dict) else None
+        if isinstance(j, dict) and j.get("worktree") and j.get("id") and st and st >= since and not named(j["id"]):
+            out.append(("dispatch-no-row", j["id"], "%s · started %s" % (os.path.relpath(f, repo), str(j.get("started"))[:16])))
+    acked = set()   # `strategist status-log "recorded <id>" <kind> noted <evidence>`: ruled once (a row asked for, an overmind note), never re-raised
+    for l in (read(Path(repo) / STATUS_LOG_REL) or "").split("\n")[1:]:
+        x = l.split("\t")
+        if len(x) >= 3 and x[1].startswith("recorded "):
+            acked.add((x[2].strip(), x[1][9:].strip()))
+    return [c for c in out if (c[0], c[1]) not in acked]
+
+
+def cmd_recorded(a):
+    c = recorded_candidates(a.repo, now_ct(a))
+    for kind, subj, ev in c:
+        print("%s · %s · %s" % (kind, subj, ev))
+    print("unrecorded: %d" % len(c))
+    return 0
+
+
+def direction(repo, now, weeks=DIRECTION_WEEKS):
+    """-> (goals, nogoal): goals = [(G<n>, short, serving [..], last_named_day|None)]; nogoal = open row ids no priority row ties to a goal."""
+    repo = Path(repo)
+    goals = []
+    for _, l in enumerate((read(repo / "roadmap/goals.md") or "").split("\n")):
+        c = split_row(l) if l.startswith("|") else []
+        if len(c) >= 2 and re.fullmatch(r"G\d+", plain(c[0])):
+            goals.append((plain(c[0]), cut(plain(c[1]), 48)))
+    pri = _dicts(table(list(enumerate((read(repo / "agents/state/priorities.md") or "").split("\n"), 1))))
+    opens = [plain(r.get("id", "")) for r in overlord_tables(repo)["open"] if plain(r.get("id", ""))]
+    serving, tied = {g: [] for g, _ in goals}, set()
+    for p in pri:
+        gs = set(re.findall(r"\bG\d+\b", plain(p.get("why", ""))))
+        blob = plain(p.get("what", "")) + " " + plain(p.get("source", ""))
+        ids = [i for i in opens if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i), blob)]
+        for g in gs & set(serving):
+            serving[g].append("#" + plain(p.get("#", "?")) + ("(" + ",".join(ids) + ")" if ids else ""))
+        if gs:
+            tied.update(ids)
+    last = {}
+    out = git(repo, "log", "-p", "-U0", "--since=%d.weeks" % weeks, "--format=@@C %cs", "--", "agents/state/priorities.md", timeout=5)
+    day = None
+    for l in (out or "").split("\n"):
+        if l.startswith("@@C "):
+            day = l[4:].strip()
+        elif day and l.startswith("+") and not l.startswith("+++"):
+            for g in re.findall(r"\bG\d+\b", l):
+                last.setdefault(g, day)
+    return [(g, s, serving[g], last.get(g)) for g, s in goals], [i for i in opens if i not in tied]
+
+
+def cmd_direction(a):
+    goals, nogoal = direction(a.repo, now_ct(a), a.weeks)
+    for g, s, sv, last in goals:
+        print("%s · %s · %s" % (g, s, "serving: " + " ".join(sv) if sv else "serving: none" + (" now (last named %s)" % last if last else " for ≥%dw" % a.weeks)))
+    print("no goal: %s" % (", ".join(nogoal) or "—"))
+    return 0
+
+
+ASK_AGED_DAYS = 14   # ROUTING §7 Aging: a row the owner has owned this long is reshaped or proposed for closing at the weekly hour
+
+
+def aged_asks(repo, asof):
+    """[(n, age in days, what)] of the OPEN *Ask the owner* rows asked more than ASK_AGED_DAYS before `asof`, oldest first. Open = not answered by
+    drift's rule (an answer with no open word settles a row - it is a closing candidate, not an aging one); a row with no readable date cannot age."""
+    out = []
+    for r in overlord_tables(repo)["asks"]:
+        ans = plain(r.get("answer", "")).strip()
+        if ans and not PLACEHOLDER.match(ans) and not OPEN_WORDS.search(ans):
+            continue
+        d, n = parse_ts(r.get("asked", "")), re.sub(r"\D", "", plain(r.get("#", "")))
+        if d and n and (asof.date() - d.date()).days > ASK_AGED_DAYS:
+            out.append((n, (asof.date() - d.date()).days, plain(r.get("what", ""))))
+    return sorted(out, key=lambda x: -x[1])
 
 
 PUSH_MAX = 420  # one phone notification: the bottom line (<=120) plus a compact Would-do list; Android folds the rest behind a tap
@@ -613,48 +1017,57 @@ def cmd_status_log(a):
     if not _rule_ok(a.rule):
         print('strategist: --rule must be routine | override | owner:"<his words>"', file=sys.stderr)
         return 2
+    if re.match(r"spec\b", a.row, re.I):   # the wrapper commits a spec because of such a row (_spec_paths): only spec-status, which binds it to a hash, writes one
+        print("strategist: status-log: row names beginning 'spec' are spec-status's alone; nothing written", file=sys.stderr)
+        return 2
     _log_status(a.repo, a.row, a.frm, a.to, a.evidence, a.rule, now_ct(a))
     return 0
 
 
-def _txn(a, edit, row, frm, to):
-    """One overlord.md transition, committed the way agents/bin/row commits: the status lock, ONE edit (`edit(now)` -> rc, extra archive
-    paths), the status.log row, then commit-push of exactly overlord.md + status.log (+ archive files). Headless (STRATEGIST_NO_COMMIT,
-    set by `run`) the wrapper commits by path instead. A failed commit never reverts the edit: it is reported and left in the tree
-    (a local commit is pushed by the next commit-push)."""
-    if not _rule_ok(a.rule):
+OVERLORD_REL, STATUS_LOG_REL = "agents/state/overlord.md", "agents/state/status.log"
+
+
+def _txn(a, edit, row, frm, to, watch=(OVERLORD_REL,), commit=(OVERLORD_REL, STATUS_LOG_REL), log=True, msg=None, tag=None):
+    """One locked, committed edit. Default: one overlord.md transition, committed the way agents/bin/row commits: the status lock, ONE edit
+    (`edit(now)` -> rc, extra paths | None), the status.log row, then commit-push of exactly `commit` + extra. `watch` = the paths whose
+    dirtiness means someone's edit is in flight (refused before the lock and again under it). spec-status passes its spec as `watch`/extra;
+    the roadmap table regeneration passes log=False (no status.log row - it is no status transition) and `msg()` for the commit subject. An edit
+    returning extra=None changed nothing: no row, no commit. `tag()` (after the edit) is appended to the evidence of the status.log row only. Headless (STRATEGIST_NO_COMMIT, set by `run`) the wrapper commits by path
+    instead. A failed commit never reverts the edit: it is reported and left in the tree (a local commit is pushed by the next commit-push)."""
+    if log and not _rule_ok(a.rule):
         print('strategist: --rule must be routine | override | owner:"<his words>"', file=sys.stderr)
         return 2
     repo = Path(a.repo)
     if os.environ.get("STRATEGIST_NO_COMMIT"):
-        rc, _ = edit(now_ct(a))
-        if rc == 0:
-            _log_status(a.repo, row, frm, to, a.evidence, a.rule, now_ct(a))
+        rc, extra = edit(now_ct(a))
+        if rc == 0 and log and extra is not None:
+            _log_status(a.repo, row, frm, to, a.evidence + (tag() if tag else ""), a.rule, now_ct(a))
             print("status: %s · %s → %s · %s" % (row, frm, to, cut(a.evidence, 80)))
         return rc
     bindir = repo / "agents/bin" if (repo / "agents/bin/commit-push").exists() else SELF / "agents/bin"
-    dirty = lambda: subprocess.run(["git", "-C", a.repo, "status", "--porcelain", "--", "agents/state/overlord.md"], capture_output=True, text=True).stdout.strip()
+    dirty = lambda: subprocess.run(["git", "-C", a.repo, "status", "--porcelain", "--", *watch], capture_output=True, text=True).stdout.strip()
+    underway = "strategist: %s is already dirty - someone's edit is in flight; nothing written" % os.path.basename(watch[0])
     if not os.environ.get("STRATEGIST_LOCKED"):   # re-enter once under the status lock: edit and commit are ONE critical section
         if dirty():
-            print("strategist: overlord.md is already dirty - someone's edit is in flight; nothing written", file=sys.stderr)
+            print(underway, file=sys.stderr)
             return 1
         r = subprocess.run([str(bindir / "status-lock"), "-w", "60", sys.executable, str(SELF / "agents/bin/strategist")] + sys.argv[1:], env=dict(os.environ, STRATEGIST_LOCKED="1"))
         if r.returncode == 99:
             print("strategist: status lock busy - nothing written", file=sys.stderr)
         return r.returncode
     if dirty():   # again, now the lock is held: an edit that landed between the first check and the lock is refused, not committed under our subject
-        print("strategist: overlord.md is already dirty - someone's edit is in flight; nothing written", file=sys.stderr)
+        print(underway, file=sys.stderr)
         return 1
     now = now_ct(a)
     rc, extra = edit(now)
-    if rc != 0:
+    if rc != 0 or extra is None:
         return rc
-    _log_status(a.repo, row, frm, to, a.evidence, a.rule, now)
-    line = "status: %s · %s → %s · %s" % (row, frm, to, cut(a.evidence, 80))
-    c = subprocess.run([str(bindir / "commit-push"), "-C", a.repo, "-m", line, "agents/state/overlord.md", "agents/state/status.log"] + list(extra),
-                       env=dict(os.environ, CP_INSIDE="1"))
+    if log:
+        _log_status(a.repo, row, frm, to, a.evidence + (tag() if tag else ""), a.rule, now)
+    line = msg() if msg else "status: %s · %s → %s · %s" % (row, frm, to, cut(a.evidence, 80))
+    c = subprocess.run([str(bindir / "commit-push"), "-C", a.repo, "-m", line, *commit, *extra], env=dict(os.environ, CP_INSIDE="1"))
     if c.returncode:
-        print("strategist: edit written but commit-push failed (rc %d) - overlord.md and status.log keep the change in the tree (a local commit is pushed by the next commit-push); nothing was reverted" % c.returncode, file=sys.stderr)
+        print("strategist: edit written but commit-push failed (rc %d) - the change stays in the tree (a local commit is pushed by the next commit-push); nothing was reverted" % c.returncode, file=sys.stderr)
         return 1
     print(line)
     return 0
@@ -758,6 +1171,10 @@ def cmd_archive_ask(a):
             return 1, ()
         cells = split_row(lines[idx])
         ans = cells[-1] if len(cells) >= 6 else ""
+        said = re.fullmatch(r'owner:"(.+)"', a.rule, re.S)
+        if said and not ans.strip() and len(cells) >= 6:   # closed on his words with the cell empty (a weekly `close #n`): the archived row carries them
+            lines[idx] = lines[idx].rstrip()[:-1].rstrip() + ' owner: "%s" (recorded at archive) |' % cell(said.group(1))
+            cells, ans = split_row(lines[idx]), "x"
         if not ans.strip() or (a.rule == "routine" and not _AS.ask_settled(ans)):
             print("strategist: ask #%s has %s answer (routine needs the owner's quoted words + a closing verb; else --rule override|owner:...)" % (a.n, "no" if not ans.strip() else "an unsettled"), file=sys.stderr)
             return 1, ()
@@ -770,6 +1187,178 @@ def cmd_archive_ask(a):
         p.write_text("\n".join(lines), encoding="utf-8")
         return 0, (path,)
     return _txn(a, edit, "#" + a.n, "ask", "archived")
+
+
+# ---------- spec-status: the ONE spec edit the strategist makes (the owner 2026-10-28: keeping specs up to date is the strategist's job) ----------
+LOG_HEAD = re.compile(r"^##\s+Log\b", re.I)
+LOG_BULLET = re.compile(r"^[-*]\s+\**\(?(\d{4}-\d{2}-\d{2})")
+SPEC_STATUS_NOTE = 200   # arc.md and the ROADMAP table show the first 200 chars of a Status line
+
+
+def _one_line(s):
+    s = (s or "").strip()
+    return None if (not s or re.search(r"[\r\n\0]", s)) else s
+
+
+def _spec_file(repo, id_):
+    """-> (relpath, None) | (None, why): `roadmap/specs/<id>-*.md` for a two-digit id (never the NN-log.md overflow), or an exact stem."""
+    d = Path(repo) / "roadmap/specs"
+    if re.fullmatch(r"\d{2}", id_ or ""):
+        hits = [p for p in sorted(glob.glob(str(d / (id_ + "-*.md")))) if not p.endswith("-log.md")]
+    elif re.fullmatch(r"\d{2}-[a-z0-9][a-z0-9-]*", id_ or "") and not id_.endswith("-log"):
+        hits = [str(d / (id_ + ".md"))] if (d / (id_ + ".md")).is_file() else []
+    else:
+        return None, "spec id %r is not NN or an NN-stem" % id_
+    if len(hits) != 1:
+        return None, "%d spec files match %r (need exactly 1)" % (len(hits), id_)
+    return os.path.relpath(hits[0], repo), None
+
+
+def _spec_rewrite(text, status, log, evidence, today):
+    """-> (new text, None) | (None, why). ONLY the one line that begins `Status:` is replaced and ONE bullet is added to the last `## Log`
+    section (at its top when its dated bullets run newest-first, else after its last line); every other byte is carried through."""
+    lines = text.split("\n")
+    si = [i for i, l in enumerate(lines) if l.startswith("Status:")]
+    if len(si) != 1:
+        return None, "%d lines begin 'Status:' (need exactly 1)" % len(si)
+    si, fence, heads = si[0], False, []
+    for i, l in enumerate(lines):
+        if l.lstrip().startswith("```"):
+            fence = not fence
+        elif not fence and l.startswith("## "):
+            heads.append(i)
+    logs = [i for i in heads if LOG_HEAD.match(lines[i])]
+    if not logs:
+        return None, "no '## Log' section"
+    h = logs[-1]
+    end = next((i for i in heads if i > h), len(lines))
+    bl = [i for i in range(h + 1, end) if LOG_BULLET.match(lines[i])]
+    ds = [LOG_BULLET.match(lines[i]).group(1) for i in bl]
+    # where the newest entry sits tells the order, even in a log that was appended to at both ends (spec 60: a newest-first head over an oldest-first tail);
+    # a newest entry in the middle falls back to which way the dated bullets mostly run
+    newest_first = bool(ds) and (ds[0] == max(ds) or (ds[-1] != max(ds) and sum(x > y for x, y in zip(ds, ds[1:])) > sum(x < y for x, y in zip(ds, ds[1:]))))
+    if bl and newest_first:
+        at = bl[0]
+    else:
+        at = end
+        while at - 1 > h and not lines[at - 1].strip():
+            at -= 1
+    new_status = "Status: " + status + ("\r" if lines[si].endswith("\r") else "")
+    if new_status == lines[si]:
+        return None, "the Status line already reads exactly that"
+    out = list(lines)
+    out[si] = new_status
+    out.insert(at, "- %s (strategist reconcile) — %s Evidence: %s" % (today, log, evidence))
+    chk = list(out)
+    del chk[at]
+    chk[si] = lines[si]
+    if chk != lines:   # belt and braces: by construction this cannot differ
+        return None, "internal check failed - more than the two edits"
+    return "\n".join(out), None
+
+
+EVIDENCE_FORMS = ("an existing file path inside the repo (relative, no '..'), a commit sha that git resolves (7-40 hex), "
+                  "or a status.log row id (its timestamp, e.g. 2026-10-28T20:04:50-0500; at least to the minute)")
+EVIDENCE_LABEL = re.compile(r"^(?:path|file|commit|sha|status\.log|row|ts)[:=]", re.I)
+
+
+def _evidence_ref(repo, ev):
+    """-> (kind, ref) for the first token of `ev` (split on whitespace , ;) that is real evidence, else None: a file that exists INSIDE the repo
+    (relative, no `..`, symlinks resolved, never under .git), a hex sha that `git rev-parse --verify` resolves to a commit, or the timestamp of a status.log row.
+    Other words in the text are free prose; at least one token must check out. Nothing is read - only existence is tested."""
+    root = os.path.realpath(str(repo))
+    log_ts = None
+    for tok in re.split(r"[\s,;]+", ev):
+        tok = EVIDENCE_LABEL.sub("", tok.strip("`'\"()[]")).rstrip(".:,;")
+        if not tok or "\0" in tok:
+            continue
+        if not os.path.isabs(tok) and ".." not in tok.split("/"):
+            p = os.path.realpath(os.path.join(root, tok))
+            if p.startswith(root + os.sep) and os.path.isfile(p) and p.split(os.sep)[len(root.split(os.sep))] != ".git":
+                return "path", tok
+        if re.fullmatch(r"[0-9a-f]{7,40}", tok) and git(repo, "rev-parse", "--verify", "--quiet", tok + "^{commit}"):
+            return "commit", tok
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[+-]\d{4})?)?", tok):
+            if log_ts is None:
+                log_ts = [l.split("\t", 1)[0] for l in (read(Path(repo) / STATUS_LOG_REL) or "").split("\n")[1:] if l.strip()]
+            if any(ts.startswith(tok) for ts in log_ts):
+                return "status.log", tok
+    return None
+
+
+def cmd_spec_status(a):
+    """spec-status <id> --status TXT --log TXT --evidence TXT - rewrite the spec's `Status:` line and add one dated Log bullet, nothing else.
+    Locks, writes a status.log row, and commits the spec + status.log by path (see _txn)."""
+    status, log, ev = _one_line(a.status), _one_line(a.log), _one_line(a.evidence)
+    for flag, v in (("--status", status), ("--log", log), ("--evidence", ev)):
+        if v is None:
+            print("strategist: spec-status needs a non-empty one-line %s; nothing written" % flag, file=sys.stderr)
+            return 2
+    status = re.sub(r"^Status:\s*", "", status)
+    if re.match(r"^(?:-\s|\d{4}-\d{2}-\d{2})", log):
+        print("strategist: spec-status --log is the bullet's text only (the tool adds '- <today> (strategist reconcile) —'); nothing written", file=sys.stderr)
+        return 2
+    rel, why = _spec_file(a.repo, a.id)
+    if not why and spec_num(Path(rel).name) in OVERMIND_SPECS:
+        why = "spec %s is the overmind's (its Status and Log): note-to-overmind, then `spec-confirm %s --evidence … --note overmind-noted`" % ((spec_num(Path(rel).name),) * 2)
+    if why:
+        print("strategist: spec-status: %s; nothing written" % why, file=sys.stderr)
+        return 1
+    if _evidence_ref(a.repo, ev) is None:
+        print("strategist: spec-status: --evidence must name one of: %s; got %r; nothing written" % (EVIDENCE_FORMS, cut(ev, 80)), file=sys.stderr)
+        return 1
+    if len(plain(status)) > SPEC_STATUS_NOTE:
+        print("strategist: note: the Status line is %d chars; arc.md and the ROADMAP table show the first %d - lead with the truth" % (len(plain(status)), SPEC_STATUS_NOTE), file=sys.stderr)
+    a.rule, a.evidence = "routine", ev
+    wrote = {}
+
+    def edit(now):
+        if subprocess.run(["git", "-C", a.repo, "status", "--porcelain", "--", rel], capture_output=True, text=True).stdout.strip():
+            print("strategist: spec-status: %s has uncommitted changes - someone's edit is in flight; nothing written" % rel, file=sys.stderr)
+            return 1, ()
+        p = Path(a.repo) / rel
+        try:
+            text = p.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            print("strategist: spec-status: cannot read %s (%s); nothing written" % (rel, type(e).__name__), file=sys.stderr)
+            return 1, ()
+        new, why = _spec_rewrite(text, status, log, ev, now.strftime("%Y-%m-%d"))
+        if why:
+            print("strategist: spec-status: %s: %s; nothing written" % (rel, why), file=sys.stderr)
+            return 1, ()
+        data = new.encode("utf-8")
+        p.write_bytes(data)
+        wrote["sha"] = hashlib.sha256(data).hexdigest()   # the file exactly as written: the wrapper commits it only while it still hashes like this
+        return 0, (rel,)
+    return _txn(a, edit, "spec " + Path(rel).stem, "status line", "rewritten", watch=(rel,), commit=(STATUS_LOG_REL,), tag=lambda: " · sha256:" + wrote["sha"])
+
+
+SPEC_SHA = re.compile(r" · sha256:([0-9a-f]{64})$")
+
+
+def _spec_paths(repo, new_rows):
+    """-> (ok, raced). From this run's status.log rows `spec <stem> · status line · rewritten · <evidence> · sha256:<hex> · routine` - ONLY rows that
+    carry the hash `spec-status` took of the file as it wrote it (status-log refuses such names; a row without the hash proves nothing) - the spec
+    files that are still dirty. ok = [rel] whose bytes STILL hash that way: the wrapper commits these by path with its OWNED files; raced =
+    [(rel, wrote, now)] that changed since (a concurrent edit): left in the tree, never committed. Never a directory, never a spec nobody ruled on."""
+    want = {}
+    for r in new_rows:
+        f = r.split("\t")
+        m = re.fullmatch(r"spec (\d{2}-[a-z0-9-]+)", f[1]) if len(f) == 6 and f[2] == "status line" and f[3] == "rewritten" and f[5] == "routine" else None
+        h = SPEC_SHA.search(f[4]) if m else None
+        if h:
+            want["roadmap/specs/%s.md" % m.group(1)] = h.group(1)   # the latest row per spec wins
+    ok, raced = [], []
+    for rel, sha in want.items():
+        p = Path(repo) / rel
+        if p.is_symlink() or not p.is_file() or not subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", rel], capture_output=True, text=True).stdout.strip():
+            continue
+        now = hashlib.sha256(p.read_bytes()).hexdigest()
+        if now == sha:
+            ok.append(rel)
+        else:
+            raced.append((rel, sha, now))
+    return ok, raced
 
 
 # ---------- run: the headless wrapper ----------
@@ -790,6 +1379,10 @@ DENY = ["Bash(*--output*)",  # `git diff|log|show --output=FILE` writes a file; 
         "Bash(*system(*)", "Bash(*sed*-i*)", "Bash(*sed*--in-place*)", "Bash(*sed -n*w *)"]  # awk system() / sed -i,w are writes in disguise
 for _f in NOT_STATUS:
     DENY += ["Edit(/agents/state/%s)" % _f, "Write(/agents/state/%s)" % _f]
+# The wrapper also commits, BY FILE and only when this run's status.log rows / step account for them: each spec a `spec-status` call changed (_spec_paths:
+# roadmap/specs/<stem>.md) and, in `reconcile` alone, roadmap/ROADMAP.md (_roadmap_step) - never the roadmap/ directory. No ALLOW line is added: `Bash(agents/bin/strategist *)`
+# already covers `spec-status <id> --status … --log … --evidence …` (the argparse shape - three required flags, nothing else - is the only shape it takes), and
+# Edit/Write stay under agents/state/**, so a headless model can touch a spec through that one command only.
 OWNED = ["agents/state/overlord.md", "agents/state/status.log", "agents/state/status-requests.md", "agents/state/priorities.md",
          "agents/state/next.md", "agents/state/arc.md", "agents/state/threads.md", "agents/state/archive", "agents/state/brief"]
 # a dirty one of these means someone is mid-edit; status.log (our own skip rows) and status-requests.md (an append-only inbox) do not count
@@ -984,7 +1577,7 @@ def cmd_run(a):
         print("strategist: %s launched detached (pid %d); output in runs/%s" % (mode, pr.pid, os.path.basename(out.name)))
         return 0
     env = dict(os.environ, AGENT_ROLE="strategist", AGENT_INITIATIVE=id_, REPO=str(repo), STRATEGIST_NO_COMMIT="1")   # headless: the wrapper commits by path
-    env.setdefault("KUBECONFIG", "/home/agent/.kube/config")
+    env["KUBECONFIG"] = subprocess.run([str(SELF / "agents/lib/kubeenv.sh"), "path", "force"], capture_output=True, text=True, timeout=10).stdout.strip() or "/home/agent/.kube/agent-headless.config"   # 80-fv-rbac: headless → restricted identity
     ts = dt.datetime.now().strftime("%Y%m%d-%H%M")
     if probe:
         lock = None
@@ -1097,7 +1690,14 @@ def cmd_run(a):
         _health(state, "%s (skipped: raced)" % mode, 1, False)
         print("strategist: skipped: raced — %d foreign line(s) in overlord.md; nothing committed" % len(foreign), file=sys.stderr)
         return 1
-    paths = [f for f in OWNED if (repo / f).exists()]
+    # the arc step, then ROADMAP's status table from it: ROADMAP.md joins the commit set for this step only (it may also create arc.md, so it runs first)
+    roadmap = _roadmap_step(repo, a) if mode == "reconcile" and not failed else []
+    spec_ok, spec_raced = _spec_paths(repo, [x for x in new_rows if x.strip()])   # the specs `spec-status` changed this run AND that still hash as it wrote them
+    for rel, wrote, now_sha in spec_raced:   # same pattern as the overlord.md race above: the edit stays in the tree, the line asks for a hand reconcile
+        with open(state / "status-requests.md", "a") as fh:
+            fh.write("%s · %s · raced · run %s did not commit %s: it changed after spec-status wrote it (sha256 %s… then, %s… now) — edit left in the tree, reconcile by hand\n" % (now.strftime("%Y-%m-%dT%H:%M"), id_, ts, rel, wrote[:12], now_sha[:12]))
+        print("strategist: skipped: raced — %s changed after spec-status wrote it; left uncommitted" % rel, file=sys.stderr)
+    paths = [f for f in OWNED if (repo / f).exists()] + spec_ok + roadmap   # + those specs, by file
     subprocess.run(["git", "-C", str(repo), "add", "--", *paths], capture_output=True)
     staged = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--name-only", "--", *paths], capture_output=True, text=True).stdout.split("\n")
     staged = [x for x in staged if x]
@@ -1182,7 +1782,43 @@ def cmd_apply_check(a):
     return 0
 
 
+def cmd_lint_weekly(a):
+    """lint --weekly BRIEF: the weekly brief must carry a `## Aged asks` line - `#<n> · <age>d · reshape: …` or `· close: …` - for EVERY open
+    Ask the owner row older than 14 d as of the brief's date (its file name's). One line per violation, exit 1."""
+    p = Path(a.weekly)
+    p = p if p.is_absolute() else Path(a.repo) / p
+    text = read(p)
+    if text is None:
+        print("weekly: no brief at %s" % p)
+        return 1
+    m = re.search(r"(\d{4}-\d{2}-\d{2})-weekly\.md$", p.name)
+    asof = (parse_ts(m.group(1)) if m else None) or now_ct(a)
+    aged = aged_asks(a.repo, asof)
+    sec = next((ls for k, ls in sections(text).items() if k.lower().startswith("aged asks")), None)
+    v = []
+    if aged and sec is None:
+        v.append("weekly: no '## Aged asks' section, but %d open ask(s) are over %d d: %s" % (len(aged), ASK_AGED_DAYS, " ".join("#" + n for n, _, _ in aged)))
+    for n, age, _ in aged if sec is not None else []:
+        line = next((l for _, l in sec if re.search(r"(?<![\w#])#%s(?!\d)" % n, l)), None)
+        if line is None:
+            v.append("weekly: over-age ask #%s (%d d) has no line in '## Aged asks'" % (n, age))
+        elif not re.search(r"\b(reshape|close)\s*:", line, re.I):
+            v.append("weekly: the '## Aged asks' line for #%s (%d d) says neither 'reshape:' nor 'close:'" % (n, age))
+    dsec = next((ls for k, ls in sections(text).items() if k.lower().startswith("direction")), None)   # 80-strategist-charter
+    if not (Path(a.repo) / "roadmap/goals.md").exists():
+        pass   # nothing to check direction against
+    elif dsec is None:
+        v.append("weekly: no '## Direction' section (open work against goals.md: a bullet per goal served, 'no goal:', 'idle goals:' - strategist direction)")
+    elif not any(re.search(r"\bG\d+\b", l) for _, l in dsec):
+        v.append("weekly: '## Direction' names no goal (G1-G9)")
+    for l in v:
+        print(l)
+    return 1 if v else 0
+
+
 def cmd_lint(a):
+    if a.weekly:
+        return cmd_lint_weekly(a)
     if a.explain:
         txt = read(Path(a.repo) / SHAPES_DOC)
         if txt is None:
@@ -1340,14 +1976,26 @@ def main():
     common.add_argument("--now", default=argparse.SUPPRESS)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], parents=[common])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("arc", parents=[common])
-    s.add_argument("--write", action="store_true")
+    s = sub.add_parser("arc", parents=[common], description="Per-spec table (spec, status, owner, initiatives, last moved, alarms). No flag: print it. --write: rewrite the generated "
+                       "sections of agents/state/arc.md (the hand sections are kept). --roadmap: rewrite ONLY the Status cell (and a Last cell, if any) of each spec row in "
+                       "roadmap/ROADMAP.md's marked status table from arc.md's rows, under the status lock, committed alone; a table without markers is left alone with a notice. "
+                       "--write --roadmap does both, in that order.")
+    s.add_argument("--write", action="store_true", help="rewrite the generated sections of agents/state/arc.md")
+    s.add_argument("--roadmap", action="store_true", help="regenerate the ROADMAP.md status table from arc.md (only the marked block, only the Status/Last cells)")
     s = sub.add_parser("lint", parents=[common])
     s.add_argument("--explain", action="store_true"); s.add_argument("--apply-check", metavar="BRIEF"); s.add_argument("--base", metavar="REV")
+    s.add_argument("--weekly", metavar="BRIEF", help="exit 1 unless the weekly BRIEF's '## Aged asks' covers every open Ask the owner row over 14 d")
     s = sub.add_parser("heartbeat", parents=[common])
     s.add_argument("mode")
     sub.add_parser("alarms", parents=[common])
     sub.add_parser("drift", parents=[common])
+    s = sub.add_parser("spec-truth", parents=[common], description="Is each spec's Status: line still true? LAG (Log newer than the line) · old (line unchanged > 30 d) · audit (the day's rotation of 3; --all: every spec). Read-only.")
+    s.add_argument("--all", action="store_true", help="audit every spec (weekly)")
+    s = sub.add_parser("spec-confirm", parents=[common], description="Rule `keep` on a spec-truth candidate: one status.log row `confirm <stem>`; no spec edit. spec-truth then counts only Log bullets newer than today.")
+    s.add_argument("id"); s.add_argument("--evidence", required=True); s.add_argument("--note", default="")
+    sub.add_parser("recorded", parents=[common], description="State changes of the last 14 d that nothing recorded: report-no-row · merged-no-log · handoff-no-row · dispatch-no-row. Read-only.")
+    s = sub.add_parser("direction", parents=[common], description="Open work against roadmap/goals.md G1-G9: what serves each goal, goals with none, rows tied to no goal. Read-only.")
+    s.add_argument("--weeks", type=int, default=DIRECTION_WEEKS)
     s = sub.add_parser("status-log", parents=[common])
     s.add_argument("row"); s.add_argument("frm"); s.add_argument("to"); s.add_argument("evidence")
     s.add_argument("--rule", default="routine")
@@ -1358,6 +2006,15 @@ def main():
     s.add_argument("match"); s.add_argument("--evidence", required=True); s.add_argument("--rule", default="routine")
     s = sub.add_parser("archive-ask", parents=[common])
     s.add_argument("n"); s.add_argument("--evidence", required=True); s.add_argument("--rule", default="routine")
+    s = sub.add_parser("spec-status", parents=[common], description="The one spec edit the strategist makes: replace the spec's single line beginning 'Status:' and add ONE bullet "
+                       "'- <today> (strategist reconcile) — <log> Evidence: <evidence>' to its last '## Log' section (top when the log runs newest-first, else the end). "
+                       "Refuses a spec with no or several 'Status:' lines, a dirty spec, an empty --status/--log, an --evidence that names no real file/commit/status.log row; changes nothing else. "
+                       "Takes the status lock, writes a status.log row (its evidence ends ' · sha256:<hash of the spec as written>': a headless run's wrapper commits the spec only while it still hashes so) "
+                       "and commits the spec + status.log by path. <id> is NN (or an NN-stem).")
+    s.add_argument("id", help="spec number NN (roadmap/specs/NN-*.md) or an exact NN-stem")
+    s.add_argument("--status", required=True, help="the new Status line text (after 'Status: '); lead with the truth - arc.md and the ROADMAP table show 200 chars")
+    s.add_argument("--log", required=True, help="the Log bullet's text (the tool adds the date and '(strategist reconcile)')")
+    s.add_argument("--evidence", required=True, help="must name something real: an existing file path inside the repo (relative, no '..'), a commit sha git resolves, or a status.log row id (its timestamp, to the minute at least); other words are free prose, at least one reference must check out")
     s = sub.add_parser("push-brief", parents=[common])
     s.add_argument("brief"); s.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("run", parents=[common])
@@ -1369,8 +2026,8 @@ def main():
     s.add_argument("--headless", action="store_true", help="skip the live check and run claude -p as before"); s.add_argument("--path", default="-")
     a = ap.parse_args()
     a.repo, a.now = getattr(a, "repo", str(SELF)), getattr(a, "now", None)
-    return {"arc": cmd_arc, "lint": cmd_lint, "alarms": cmd_alarms, "drift": cmd_drift, "status-log": cmd_status_log,
-            "close": cmd_close, "drop-watching": cmd_drop_watching, "archive-ask": cmd_archive_ask, "push-brief": cmd_push_brief, "run": cmd_run, "heartbeat": cmd_heartbeat}[a.cmd](a)
+    return {"arc": cmd_arc, "lint": cmd_lint, "alarms": cmd_alarms, "drift": cmd_drift, "spec-truth": cmd_spec_truth, "spec-confirm": cmd_spec_confirm, "recorded": cmd_recorded, "direction": cmd_direction, "status-log": cmd_status_log,
+            "close": cmd_close, "drop-watching": cmd_drop_watching, "archive-ask": cmd_archive_ask, "spec-status": cmd_spec_status, "push-brief": cmd_push_brief, "run": cmd_run, "heartbeat": cmd_heartbeat}[a.cmd](a)
 
 
 if __name__ == "__main__":

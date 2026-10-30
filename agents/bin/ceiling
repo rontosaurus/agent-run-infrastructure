@@ -12,6 +12,11 @@
 #                      "framework"; usage.tsv rows (list_usd_on_day, today) whose role is coordinator/strategist, whose project dir is the
 #                      role folder (…-sessions-roles-coordinator|strategist), or whose session id has a roles/<sid> file of that role.
 #                      usage.tsv is as fresh as the last `usage scan`. Fixtures: CEILING_FILE, CEILING_LEDGER, CEILING_USAGE, CEILING_ROLES, CEILING_DATE.
+#   ceiling --reserve USD  exit 1 unless actual + reserved + USD <= daily_usd (dispatch calls it under `flock costs.tsv`, then appends its
+#                      `reserved` row in the same critical section — F5, 80-fv-protocol-fixes 2026-10-29: zero overshoot).
+# Reservations (F5/F7): a row with subtype `reserved` (cost = the run's --max-budget-usd, col 9 = the pairing key <id>@<epoch>-<pid>) counts
+# until a row with the same col-9 key settles it; a settle row's cost replaces it — except a null cost (no result event), which leaves the
+# reservation counted (fail closed). Rows without col 9 are counted as before. Reserved and actual are labelled separately.
 # The ceiling is a file, not a judgment: only the owner edits ceiling.json (spec 80 step 4).
 set -euo pipefail
 REPO=${AGENTS_REPO:-/home/agent/framework}
@@ -50,11 +55,14 @@ except Exception as e:
 PY
   exit 0
 fi
+reserve=0; if [ "${1:-}" = --reserve ]; then reserve=${2:?--reserve needs USD}; shift 2; fi
 C="$REPO/agents/state/ceiling.json"; L="$REPO/agents/state/costs.tsv"
 [ -f "$C" ] || { echo "ceiling: $C missing — no unattended dispatch may run without it" >&2; exit 1; }
 today=$(date +%F)
 usd_c=$(jq -r '.daily_usd' "$C"); turns_c=$(jq -r '.daily_turns' "$C")
-read -r usd_u turns_u att_usd att_runs att_turns < <(awk -F'\t' -v d="$today" '
+read -r usd_u turns_u att_usd att_runs att_turns res_u < <(awk -F'\t' -v d="$today" '
+  NR>1 && $7=="reserved" { if (substr($1,1,10)==d && $8=="unattended") rsv[$9] = ($5=="null"?0:$5)+0; next }
+  NR>1 && NF>=9 && $9!="" { settled[$9] = 1; if ($5=="null") keep[$9] = 1 }
   NR>1 && substr($1,1,10)==d {
     origin = (NF>=8 ? $8 : "attended")
     cost = ($5=="null"?0:$5)+0; turns = ($4=="null"?0:$4)+0
@@ -62,18 +70,22 @@ read -r usd_u turns_u att_usd att_runs att_turns < <(awk -F'\t' -v d="$today" '
     else if (origin=="unattended") { uu+=cost; ut+=turns }
     else { au+=cost; ar++; at+=turns }
   }
-  END { printf "%.4f %d %.4f %d %d\n", uu+0, ut+0, au+0, ar+0, at+0 }
-' "$L" 2>/dev/null || echo "0 0 0 0 0")
+  END { for (k in rsv) if (!(k in settled) || (k in keep)) ru+=rsv[k]
+        printf "%.4f %d %.4f %d %d %.4f\n", uu+0, ut+0, au+0, ar+0, at+0, ru+0 }
+' "$L" 2>/dev/null || echo "0 0 0 0 0 0")
 spent=false
-awk -v u="$usd_u" -v c="$usd_c" 'BEGIN{exit !(u>=c)}' && spent=true
+awk -v u="$usd_u" -v r="$res_u" -v c="$usd_c" 'BEGIN{exit !(u+r>=c)}' && spent=true
 [ "$turns_u" -ge "$turns_c" ] && spent=true
+fits=true; awk -v u="$usd_u" -v r="$res_u" -v b="$reserve" -v c="$usd_c" 'BEGIN{exit !(u+r+b>c+1e-9)}' && fits=false
+[ "$reserve" != 0 ] && [ "$turns_u" -ge "$turns_c" ] && fits=false
 if [ "${1:-}" = --json ]; then
   jq -n --arg d "$today" --arg uu "$usd_u" --arg uc "$usd_c" --arg tu "$turns_u" --arg tc "$turns_c" --argjson s "$spent" \
-    --arg au "$att_usd" --arg ar "$att_runs" --arg at "$att_turns" \
-    '{date:$d, usd_used:($uu|tonumber), usd_ceiling:($uc|tonumber), turns_used:($tu|tonumber), turns_ceiling:($tc|tonumber), spent:$s,
+    --arg au "$att_usd" --arg ar "$att_runs" --arg at "$att_turns" --arg ru "$res_u" \
+    '{date:$d, usd_used:($uu|tonumber), usd_reserved:($ru|tonumber), usd_ceiling:($uc|tonumber), turns_used:($tu|tonumber), turns_ceiling:($tc|tonumber), spent:$s,
       attended_usd:($au|tonumber), attended_runs:($ar|tonumber), attended_turns:($at|tonumber)}'
 else
-  printf 'unattended ceiling %s: $%.2f of $%s · %s of %s turns · %s\n' "$today" "$usd_u" "$usd_c" "$turns_u" "$turns_c" "$([ $spent = true ] && echo SPENT || echo headroom)"
+  printf 'unattended ceiling %s: $%.2f actual + $%.2f reserved (in flight) of $%s · %s of %s turns · %s\n' "$today" "$usd_u" "$res_u" "$usd_c" "$turns_u" "$turns_c" "$([ $spent = true ] && echo SPENT || echo headroom)"
   printf 'attended today: $%.2f · %s runs · %s turns (no limit)\n' "$att_usd" "$att_runs" "$att_turns"
 fi
+if [ "$reserve" != 0 ]; then [ "$fits" = true ] && exit 0 || exit 1; fi
 [ "$spent" = true ] && exit 1 || exit 0

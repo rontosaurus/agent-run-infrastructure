@@ -7,7 +7,9 @@
 #   topics hold <topic|square> "<what>" <path>   append `ts · what · path` to held/<topic slug>.md (the closed held list is the caller's rule)
 #   topics digest <topic|square>          print that topic's held lines and empty the file
 #   topics foot                           print the foot line (`🟦 power recovery · 🟥 library (2 held) · 🟨 proton (locked)`); nothing under 2 topics
-#   topics resolve <words…>               the best live topic for an unnamed turn (ids/name words, then recency), or `tie: a,b`
+#   topics resolve <words…>               the live topic an unnamed turn belongs to: a whole id in the words, or a word of 4+ letters (stopwords
+#                                         ignored) that equals a word of a topic's name or ids. `tie: a,b` on a tie; `no match` + exit 1 when nothing
+#                                         is shared (never a guess at the most recent); exit 1 and a stderr line when no topic is open
 # Register agents/state/sessions/topics.tsv: colour<TAB>topic<TAB>ids(comma)<TAB>opened<TAB>last<TAB>locked(0|1), no header.
 # A corrupt register (wrong column count, unknown colour, bad lock flag) → exit 2 with a message. Env: AGENTS_REPO (tests).
 set -euo pipefail

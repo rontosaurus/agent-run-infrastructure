@@ -7,11 +7,13 @@
 set -euo pipefail
 case "${1:-}" in "") ;; -h|--help) echo "usage: strategist-heartbeat   (no arguments; posts the strategist's last_ok to HA)"; exit 0;; *) echo "strategist-heartbeat: takes no arguments ('$1')" >&2; exit 2;; esac   # 2026-10-26 sweep
 export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
+. "$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh"; agent_kube_env force   # 80-fv-rbac: only needs get secret/example-secret
 f=${STRATEGIST_JSON:-/home/agent/framework/agents/state/strategist.json}
 ok=$(jq -r '.last_ok // empty' "$f") || exit 0
 [ -n "$ok" ] || exit 0
 body=$(jq -cn --arg s "$ok" --arg m "$(jq -r '.mode // ""' "$f")" '{state:$s, attributes:{mode:$m, friendly_name:"Strategist last ok", device_class:"timestamp"}}')
-tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' | base64 -d | tr -d '[:space:]')
+kerr=$(mktemp); trap 'rm -f "$kerr"' EXIT
+tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' 2>"$kerr" | base64 -d | tr -d '[:space:]') || { agent_rbac_hint <"$kerr" >&2; echo "strategist-heartbeat: cannot read monitoring/example-secret" >&2; exit 1; }
 [ -n "$tok" ] || { echo "strategist-heartbeat: no token" >&2; exit 1; }
 code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$tok") \
   -H 'Content-Type: application/json' -d "$body" "http://192.0.2.235:8123/api/states/sensor.strategist_last_ok")

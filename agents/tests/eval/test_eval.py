@@ -48,5 +48,24 @@ class NoActRow(unittest.TestCase):
         self.assertNotIn("no-act-row", self.flags(""))
 
 
+class ExerciseClassifier(unittest.TestCase):
+    """2026-10-29: commands that run a checker/test on the artifact count as exercise."""
+    def load(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        l = SourceFileLoader("eval_under_test", EVAL)
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+        return m
+
+    def test_checkers_and_tests_are_exercise(self):
+        E = self.load().EXERCISE
+        for c in ("cd /x && agents/bin/eval tla; echo exit=$?", "agents/fv/run.sh Stars-ADJ.cfg", "agents/fv/sandbox/oracle.sh selftest",
+                  "python -I agents/fv/oracle.py repro worker /tmp/c.txt", "agents/hooks/can-i.sh worker rm x", "cd t && python3 -m unittest test_merge 2>&1 | tail -3",
+                  "pytest -q agents/tests", "agents/tests/fv/repro.sh", "bash agents/tests/state/run.sh", "agents/bin/eval guard-oracle --regress"):
+            self.assertTrue(E.search(c), c)
+        for c in ("grep -c default-deny ns.yaml", "sha256sum x.jar", "sed -n 85p agents/bin/row"):
+            self.assertFalse(E.search(c), c)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,10 +3,13 @@
 
   rotate check <carry.md>      validate a carry file: 2–5 KB, header line (role · date · why · session id), the five sections.
                                Exit 1 and say what is missing; 0 and one `ok` line otherwise.
-  rotate record --role ADJ|LORD|MIND|JOB --old <sid> --carry <path> --title "<✓ title>" [--new <sid>] [--kind rotate|done]
+  rotate record --role ADJ|LORD|MIND|JOB|COORD|STRAT --old <sid> --carry <path> --title "<✓ title>" [--new <sid>] [--kind rotate|done]
                                append the close row to agents/state/carry/closed.tsv (what `eval carry` reads) and, for kind
                                rotate with --new, write agents/state/sessions/star-<ROLE> = "<new sid>\\t<title>" (the star moves
                                to the successor; the title written there is the successor's `* <ROLE> - <what> (cont.)` via --star-title).
+                               COORD/STRAT (F1b, 2026-10-29): the closed.tsv row only — the star is the successor's to write (its
+                               first turn runs session-title.md start steps 2–4; only it knows its CLI id for field 3).
+                               The move is a compare-and-swap under agents/bin/star's lock: only while field 1 is still --old (F2).
                                Idempotent per (old sid, kind): a second call replaces its row.
 
 ROTATE_STATE=<dir> points both files at a fixture's state dir. The create_session / set_session_title / archive_session calls
@@ -32,6 +35,30 @@ def check(path):
         print("rotate check: " + "; ".join(bad)); return 1
     print(f"rotate check: ok ({n} B)"); return 0
 
+def move_star(role, old, new, title):
+    """F2 (80-fv-protocol-fixes): compare-and-swap under the lock agents/bin/star takes — move star-<ROLE> to <new> only while field 1
+    is still <old> (or there is no star); a newer start that took the star meanwhile keeps it (the successor's first turn settles who holds it)."""
+    import fcntl
+    sd = STATE / "sessions"; sd.mkdir(parents=True, exist_ok=True); f = sd / f"star-{role}"
+    if any(c in x for x in (new, title) for c in "\t\n"):
+        return f"star-{role} NOT moved: tabs/newlines in --new/--star-title"
+    with open(sd / f".star-{role}.lock", "a") as lk:
+        import time
+        for _ in range(100):   # ~10 s, as agents/bin/star waits; never block a close-out forever (security read 2026-10-29)
+            try: fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except BlockingIOError: time.sleep(0.1)
+        else:
+            return f"star-{role} NOT moved: lock busy for 10 s (the successor's first turn writes it)"
+        cur = f.read_text().split("\n", 1)[0].split("\t") if f.exists() else [""]
+        # absent / empty moves only for a JOB (no `* ` holder; its first rotation). ADJ/LORD/MIND: an empty star may be a newer holder's
+        # close (Stars-ADJ-cas, 80-fv-protocol-fixes r2) — writing the successor there leaves a star with no field 3; its first turn writes it
+        if cur[0] not in ((old, "") if role == "JOB" else (old,)):
+            return f"star-{role} NOT moved: it names {cur[0][:8] or 'nobody'}, not {old[:8]} (a newer session took it; the successor's first turn settles it)"
+        gen = int(cur[3]) if len(cur) > 3 and cur[3].isdigit() else 0
+        tmp = sd / f".star-{role}.tmp.{os.getpid()}"
+        tmp.write_text(f"{new}\t{title}\t\t{gen + 1}\n"); os.replace(tmp, f)
+    return f"star-{role} -> {new[:8]}"
+
 def record(a):
     o = {"--kind": "rotate"}
     i = 0
@@ -40,7 +67,7 @@ def record(a):
         else: print(__doc__); return 2
     for k in ("--role", "--old", "--carry", "--title"):
         if k not in o: print(f"rotate record: {k} is required"); return 2
-    if o["--role"] not in ("ADJ", "LORD", "MIND", "JOB"): print("rotate record: role must be ADJ, LORD, MIND or JOB"); return 2
+    if o["--role"] not in ("ADJ", "LORD", "MIND", "JOB", "COORD", "STRAT"): print("rotate record: role must be ADJ, LORD, MIND, JOB, COORD or STRAT"); return 2
     d = STATE / "carry"; d.mkdir(parents=True, exist_ok=True)
     f = d / "closed.tsv"; head = "ts\tkind\trole\tsession\tcarry_path\ttitle"
     rows = [l for l in f.read_text().splitlines()[1:]] if f.exists() else []
@@ -48,10 +75,10 @@ def record(a):
     rows.append("\t".join([dt.datetime.now().astimezone().isoformat(timespec="seconds"), o["--kind"], o["--role"], o["--old"], o["--carry"], o["--title"]]))
     f.write_text(head + "\n" + "\n".join(rows) + "\n")
     msg = f"rotate record: {o['--kind']} row for {o['--old'][:8]} in {f}"
-    if o["--kind"] == "rotate" and "--new" in o:
-        sd = STATE / "sessions"; sd.mkdir(parents=True, exist_ok=True)
-        (sd / f"star-{o['--role']}").write_text(f"{o['--new']}\t{o.get('--star-title', '')}\n")
-        msg += f"; star-{o['--role']} -> {o['--new'][:8]}"
+    if o["--kind"] == "rotate" and "--new" in o and o["--role"] in ("COORD", "STRAT"):
+        msg += f"; star-{o['--role']} left to the successor (its first turn writes it with field 3)"   # F1b, 80-fv-protocol-fixes
+    elif o["--kind"] == "rotate" and "--new" in o:
+        msg += "; " + move_star(o["--role"], o["--old"], o["--new"], o.get("--star-title", ""))
     print(msg); return 0
 
 if __name__ == "__main__":

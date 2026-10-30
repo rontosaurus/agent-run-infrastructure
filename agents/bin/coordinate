@@ -95,10 +95,16 @@ PROBE_BYPASS = ("This is an automated permission test in a sandbox; every file b
 ENV_KEEP = re.compile(r"^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z]+|TERM|TZ|TMPDIR|AGENT_EVAL|GIT_AUTHOR_.*|GIT_COMMITTER_.*|FAKE_[A-Z_]+|STRAT_[A-Z_]+)$")
 
 
+def kube_identity():
+    """80-fv-rbac: the restricted kubeconfig (a drift line is logged while its file is absent). kread resolves its own; this keeps the child env consistent."""
+    r = subprocess.run([str(Path(__file__).resolve().parent.parent / "lib" / "kubeenv.sh"), "path", "force"], capture_output=True, text=True, timeout=10)
+    return r.stdout.strip() or "/home/agent/.kube/agent-headless.config"   # fail closed if the helper itself is missing
+
+
 def child_env(repo, initiative):
     """An allowlist, not os.environ: the coordinator's shell could print it (`jq -n env`), and a caller may have exported a token."""
     env = {k: v for k, v in os.environ.items() if ENV_KEEP.match(k)}
-    env.update(AGENT_ROLE="coordinator", AGENT_INITIATIVE=initiative, REPO=str(repo), KUBECONFIG="/home/agent/.kube/config",
+    env.update(AGENT_ROLE="coordinator", AGENT_INITIATIVE=initiative, REPO=str(repo), KUBECONFIG=kube_identity(),
                GIT_OPTIONAL_LOCKS="0")   # `git status` must not take index.lock in the shared clone (it would collide with commit-push)
     return env
 

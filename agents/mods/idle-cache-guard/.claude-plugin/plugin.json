@@ -1,1 +1,1 @@
-{ "name": "idle-cache-guard", "version": "0.1.0", "description": "Warns at 45 min idle and acts at 50 (close-out, or keep-alive while background work runs) before the 1-hour prompt cache expires" }
+{ "name": "idle-cache-guard", "version": "0.2.0", "description": "Off by default; agents/state/idle-guard.json is the switch (off | warn | close). warn notices at 45 min idle; close also closes out at 50 (or keeps alive while background work runs) before the 1-hour prompt cache lapses. Coordinator and strategist seats are exempt" }

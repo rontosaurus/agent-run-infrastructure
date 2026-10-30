@@ -1,0 +1,21 @@
+# fv-sandbox: where the guard oracle EXECUTES guard-allowed commands (agents/fv/ORACLE.md). Teardown: sandbox.sh down, then the namespace delete (the owner's hand).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fv-sandbox
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    app.kubernetes.io/part-of: fv-guard-oracle
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny-all, namespace: fv-sandbox}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]      # no ingress and no egress rules: nothing in, nothing out (DNS included)
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: cap, namespace: fv-sandbox}
+spec:
+  hard: {pods: "1", limits.cpu: "1", limits.memory: 768Mi, limits.ephemeral-storage: 1Gi}

@@ -387,8 +387,16 @@ class Wake(unittest.TestCase):
 class Rotate(unittest.TestCase):
     def test_record_accepts_adj_and_writes_star_adj(self):
         d = tempfile.mkdtemp()
-        r = run([os.path.join(BIN, "rotate"), "record", "--role", "ADJ", "--old", "session_old", "--carry", "agents/state/carry/adjutant.md",
-                 "--title", "✓ ADJ - a", "--new", "session_new", "--star-title", "* ADJ - a (cont.)"], env=dict(GENV, ROTATE_STATE=d))
+        args = [os.path.join(BIN, "rotate"), "record", "--role", "ADJ", "--old", "session_old", "--carry", "agents/state/carry/adjutant.md",
+                "--title", "✓ ADJ - a", "--new", "session_new", "--star-title", "* ADJ - a (cont.)"]
+        # 80-fv-protocol-fixes r2 (F2-F4 CAS): no star → rotate writes none (the successor's own start writes it, with field 3)
+        r = run(args, env=dict(GENV, ROTATE_STATE=d))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(d, "sessions/star-ADJ")))
+        # the predecessor's star → moved to the successor
+        os.makedirs(os.path.join(d, "sessions"), exist_ok=True)
+        open(os.path.join(d, "sessions/star-ADJ"), "w").write("session_old\t* ADJ - a\tcli-old\n")
+        r = run(args, env=dict(GENV, ROTATE_STATE=d))
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertTrue(open(os.path.join(d, "sessions/star-ADJ")).read().startswith("session_new"))
         self.assertEqual(run([os.path.join(BIN, "rotate"), "record", "--role", "X", "--old", "a", "--carry", "c", "--title", "t"], env=dict(GENV, ROTATE_STATE=d)).returncode, 2)

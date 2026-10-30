@@ -9,7 +9,7 @@
 #
 # 80-coordinator-live (brief §5 "Merge when green", §8 item 5):
 #  * the dirty check covers ONLY the paths this merge touches (the branch diff + the state files merge writes), not the tree;
-#  * a branch diff that touches a class-F path (agents/hooks/, .claude/, agents/personas/, agents/ROUTING.md, agents/state/ceiling.json,
+#  * a branch diff that touches a class-F path (agents/hooks/, .claude/, agents/personas/, agents/ROUTING.md, agents/state/ceiling.json, agents/state/idle-guard.json,
 #    roadmap/ROADMAP.md, agents/prompts/, agents/state/handoffs/, spec 80's Design section) is refused unless a NON-coordinator caller passes
 #    --f-path-ok "<why>"; for a coordinator it is a hard refusal ("goes up" — the overmind's merge, with the owner);
 #  * caller role = agents/lib/role.sh role (falls back to $AGENT_ROLE). For a coordinator the green checks are mechanical:
@@ -20,7 +20,25 @@
 #    for a coordinator: the handoff's id: must be <id> and equal the one dispatch recorded in runs/<id>.json; the verify record counts only
 #    from main; the reviews are files the overseer cannot write — agents/state/evals/reviews/<id>-<persona>.md on main, `Verdict: APPROVE`,
 #    one per required persona (the handoff's `reviews:` field, any persona the report names, security when the diff touches the internet path).
-# Test hooks (env): AGENTS_REPO, MERGE_WT_ROOT, MERGE_NO_TAILS=1 (skip eval report + strategist), MERGE_VERIFY_BIN, MERGE_HANDOFF_PY,
+#  * review 13 (2026-10-28, the merge wall): a COORDINATOR's post-rebase re-verify cannot run every row (kubectl exec / -o jsonpath / diff are off its
+#    allowlist; --waive is denied to it), so a row that came back REFUSED may count PASS from the verify record COMMITTED ON MAIN for the same
+#    report stem (`git show main:...`, never the working tree) when that record is bound to a commit (as below), the report row is unchanged
+#    since the attended evidence reached main, and the row carries ATTENDED evidence (`by hand`, `resolved ... by the adjutant`, `caller: adjutant|
+#    interactive`) dated within 24 h; the adjutant may also waive a stale-EXPECTATION / unverifiable row with a committed line
+#    `waiver: <claim> - <reason> - adjutant <ISO ts>` (24 h; REFUSED/FAIL/CHECK rows only). The rules and their tests: agents/lib/merge_attended.py,
+#    agents/tests/coordinator/test_merge.py. It prints `accepted from main: <row> (attended, <ts>)` per row and writes ONE drift line
+#    (waived-verify) per merge; the record that travels with the branch shows those rows as PASS with where they came from. A REFUSED row with
+#    no such evidence on main, any FAIL/CHECK/SKIP row, and any non-coordinator caller behave exactly as before.
+#    R2 (security finding 2): check (a) of the green phase counts a waived stored row PASS and passes stored PASS rows its own verify run could not
+#    re-run (REFUSED); on EVERY coordinator merge, rebase or not, that is written as ONE waived-verify line ("merge's green check accepted N
+#    attended row(s) and W waiver(s) from main's record ... without a re-run"), minus the claims the rebase path's line already names, and only
+#    once every check has passed.
+# 80-fv-merge-gate: in the green phase (after verify, before the fast-forward), for EVERY caller, the mechanical formal-verification checks run in the branch
+#  worktree: a diff touching a path in agents/fv/triggers.txt runs `eval tla` (the model; the code cites are unverified); a diff touching agents/hooks/** or
+#  agents/fv/{gen,oracle,oracle.sh,fvlib,podexec}.py runs the guard oracle in regression mode (agents/fv/oracle.sh regress) against agents/fv/baseline.json.
+#  A failure refuses; tooling missing / pod down / timeout (10 min per check) refuses with a distinct reason and the exact waive command. `--waive-fv "<why>"`
+#  merges anyway and writes a `waived-fv` drift line - denied to a coordinator, whose refusal goes up. See agents/fv/README.md.
+# Test hooks (env): MERGE_FV_TLA_BIN, MERGE_FV_ORACLE_BIN, MERGE_FV_TIMEOUT, AGENTS_REPO, MERGE_WT_ROOT, MERGE_NO_TAILS=1 (skip eval report + strategist), MERGE_VERIFY_BIN, MERGE_HANDOFF_PY,
 # MERGE_DRIFT_BIN, STATUS_LOCK_FILE (status-lock's own).
 set -euo pipefail
 SELF="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
@@ -29,14 +47,16 @@ WT_ROOT="${MERGE_WT_ROOT:-/home/agent/framework-wt}"
 VERIFY_BIN="${MERGE_VERIFY_BIN:-$SELF/agents/bin/verify}"
 HANDOFF_PY="${MERGE_HANDOFF_PY:-$SELF/agents/lib/handoff.py}"
 DRIFT_BIN="${MERGE_DRIFT_BIN:-$SELF/agents/bin/drift}"
+ATTENDED_PY="$SELF/agents/lib/merge_attended.py"   # no env override: what counts as attended evidence is not the caller's to point elsewhere
 
 id="${1:?usage: merge <id> [--waive \"<why>\"] [--f-path-ok \"<why>\"] [--handoff <path>]}"; shift
-waive=""; fok=""; handoff=""
+waive=""; fok=""; handoff=""; wfv=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --waive) waive="${2:?--waive needs a reason}"; shift 2;;
     --f-path-ok) fok="${2:?--f-path-ok needs a reason}"; shift 2;;
     --handoff) handoff="${2:?--handoff needs a path}"; shift 2;;
+    --waive-fv) wfv="${2:?--waive-fv needs a reason}"; shift 2;;
     *) echo "merge: unknown argument $1" >&2; exit 2;;
   esac
 done
@@ -70,7 +90,7 @@ sect() { # sect <header-line-prefix> -> the section text of stdin (to the next "
 fpaths=()
 for p in "${touched[@]}"; do
   case "$p" in
-    agents/hooks/*|.claude/*|agents/personas/*|agents/ROUTING.md|agents/state/ceiling.json|roadmap/ROADMAP.md|agents/prompts/*|agents/state/handoffs/*) fpaths+=("$p");;
+    agents/hooks/*|.claude/*|agents/personas/*|agents/ROUTING.md|agents/state/ceiling.json|agents/state/idle-guard.json|roadmap/ROADMAP.md|agents/prompts/*|agents/state/handoffs/*) fpaths+=("$p");;   # R4: idle-guard.json (its `close` switch) is gated exactly like ceiling.json
     agents/bin/*|agents/lib/*|agents/eval/roles/*|hosts/node1/roles/*|agents/state/evals/reviews/*) fpaths+=("$p");;
     "$SPEC80")
       a="$(git show "main:$SPEC80" 2>/dev/null | sect '## Design' || true)"; b="$(git show "init/$id:$SPEC80" 2>/dev/null | sect '## Design' || true)"
@@ -90,6 +110,7 @@ fi
 if [ "$coord" = 1 ]; then
   [ -z "$waive" ] || refuse "--waive is denied to the coordinator (goes up)"
   [ -z "$fok" ] || refuse "--f-path-ok is denied to the coordinator"
+  [ -z "$wfv" ] || refuse "--waive-fv is denied to the coordinator (goes up)"
   [ -n "$handoff" ] || refuse "coordinator merges need --handoff <path> (the open handoff that started this work)"
   [ -f "$HANDOFF_PY" ] || refuse "handoff checker $HANDOFF_PY missing"
   python3 "$HANDOFF_PY" check "$handoff" || refuse "handoff $handoff is not open (agents/lib/handoff.py check failed) — goes up"
@@ -133,50 +154,8 @@ report="$(ls -t agents/state/reports/"$id"-[0-9]*.md 2>/dev/null | head -1 || tr
 stem="$(basename "$report" .md)"
 report_txt() { if [ -f "$report" ]; then cat "$report"; else git show "init/$id:$report"; fi; }
 
-# --- a branch behind main: rebase in its worktree; clean -> re-verify; conflict -> goes up -------------------------
-wt="$WT_ROOT/$id"
-rebased=0; oldtip=""   # a rebase rewrites shas: a review/record bound to a pre-rebase commit is judged against the pre-rebase tip
-if ! git merge-base --is-ancestor main "init/$id"; then
-  [ -d "$wt" ] || refuse "init/$id is behind main and has no worktree at $wt to rebase in"
-  [ "$(git -C "$wt" branch --show-current)" = "init/$id" ] || refuse "$wt is not on init/$id"
-  [ -z "$(git -C "$wt" status --porcelain)" ] || refuse "init/$id is behind main and its worktree $wt is dirty — cannot rebase"
-  oldtip="$(git rev-parse "init/$id")"
-  if ! git -C "$wt" rebase main >/dev/null 2>&1; then
-    git -C "$wt" rebase --abort >/dev/null 2>&1 || true
-    goes_up "init/$id is behind main and the rebase conflicts (aborted; branch unchanged)"
-  fi
-  rebased=1; echo "rebased init/$id onto main in $wt"
-  rdir="$(mktemp -d)"; cp_report="$rdir/$stem.md"; report_txt > "$cp_report"
-  vrec="agents/state/evals/reports/$stem.verify.md"
-  vout="$("$VERIFY_BIN" "$cp_report" --wt "$wt" 2>&1)" || vrc=$?; vrc="${vrc:-0}"
-  tidy() { if git ls-files --error-unmatch "$vrec" >/dev/null 2>&1; then git checkout -- "$vrec"; else rm -f "$vrec"; fi; }
-  bad="$(printf '%s\n' "$vout" | grep -E '^(FAIL|CHECK|REFUSED|SKIP) ' || true)"
-  npass="$(printf '%s\n' "$vout" | grep -cE '^PASS ' || true)"
-  if { [ "$vrc" != 0 ] || [ -n "$bad" ] || [ "$npass" = 0 ]; }; then
-    if [ -z "$waive" ]; then
-      [ -f "$vrec" ] && tidy
-      rm -rf "$rdir"
-      goes_up "init/$id was rebased onto main but verify no longer passes ($npass PASS; not-PASS rows: $(printf '%s' "$bad" | wc -l)) — the branch stays rebased in $wt"
-    fi
-    # --waive over a verifier table with failures: the waiver is recorded here too (the no-table branch below writes its own line)
-    nfail="$(printf '%s\n' "$vout" | grep -cE '^FAIL ' || true)"
-    nrest="$(printf '%s\n' "$bad" | grep -cE '^(CHECK|REFUSED|SKIP) ' || true)"
-    "$DRIFT_BIN" waived-verify "$id" "merge over a verifier table with failures ($npass PASS / $nfail FAIL / $nrest CHECK-REFUSED-SKIP; verify exit $vrc): $waive" >/dev/null
-    echo "WAIVED verify for $id (drift line written): $waive"
-  fi
-  if [ -f "$vrec" ]; then   # the fresh record travels with the branch, not as a stray file in main
-    mkdir -p "$wt/$(dirname "$vrec")"; cp "$vrec" "$wt/$vrec"; tidy
-    git -C "$wt" add "$vrec"
-    git -C "$wt" -c user.name="${GIT_AUTHOR_NAME:-merge}" -c user.email="${GIT_AUTHOR_EMAIL:-merge@localhost}" commit -q -m "merge: verify record re-run after rebase onto main ($id)" -- "$vrec" || true
-  fi
-  rm -rf "$rdir"
-  echo "re-verify after rebase: $npass PASS"
-fi
-
-# --- the verify record: a committed table for <id> bound to a commit (r3 read 7 #3: no dates — the overseer controls them) ---------
-# The record carries `commit: <40-hex sha>` (agents/bin/verify writes it from the worktree HEAD). It counts only if that sha is an
-# ancestor of (or equal to) init/<id> and `git diff --name-only <sha> init/<id>` touches only docs/state paths (roadmap/, docs/,
-# agents/state/, *.md). A later code commit, or a missing/invalid commit line, makes it stale.
+# bound() judges a verify record's `commit:` line (rules: "the verify record" section below). Defined here, ahead of the rebase block,
+# because the post-rebase attended-evidence check needs it too (moved up unchanged, review 13).
 bound_why=""
 bound() { # bound <sha> -> 0 if the sha is a commit on init/<id> (or its pre-rebase tip) with only docs/state changes after it; else sets bound_why
   bound_why=""
@@ -191,6 +170,87 @@ bound() { # bound <sha> -> 0 if the sha is a commit on init/<id> (or its pre-reb
   done
   return 1
 }
+# --- a branch behind main: rebase in its worktree; clean -> re-verify; conflict -> goes up -------------------------
+wt="$WT_ROOT/$id"
+drift_reported=""   # claims the rebase path's drift line already names (the green check does not repeat them)
+accept_drift=""     # the rebase path's waived-verify text, written after the fast-forward (R3 #20)
+waive_drift=()      # the --waive lines (unroled callers), likewise written after the fast-forward (R4)
+rebased=0; oldtip=""   # a rebase rewrites shas: a review/record bound to a pre-rebase commit is judged against the pre-rebase tip
+if ! git merge-base --is-ancestor main "init/$id"; then
+  [ -d "$wt" ] || refuse "init/$id is behind main and has no worktree at $wt to rebase in"
+  [ "$(git -C "$wt" branch --show-current)" = "init/$id" ] || refuse "$wt is not on init/$id"
+  [ -z "$(git -C "$wt" status --porcelain)" ] || refuse "init/$id is behind main and its worktree $wt is dirty — cannot rebase"
+  oldtip="$(git rev-parse "init/$id")"
+  if ! git -C "$wt" rebase main >/dev/null 2>&1; then
+    git -C "$wt" rebase --abort >/dev/null 2>&1 || true
+    goes_up "init/$id is behind main and the rebase conflicts (aborted; branch unchanged)"
+  fi
+  rebased=1; echo "rebased init/$id onto main in $wt"
+  rdir="$(mktemp -d)"; cp_report="$rdir/$stem.md"; report_txt > "$cp_report"
+  vrec="agents/state/evals/reports/$stem.verify.md"
+  vstamp="$rdir/.verify-start"; touch -d '2 seconds ago' "$vstamp"   # the fresh record below must be newer than this: never a stale file standing in for the run
+  vout="$("$VERIFY_BIN" "$cp_report" --wt "$wt" 2>&1)" || vrc=$?; vrc="${vrc:-0}"
+  tidy() { if git ls-files --error-unmatch "$vrec" >/dev/null 2>&1; then git checkout -- "$vrec"; else rm -f "$vrec"; fi; }
+  bad="$(printf '%s\n' "$vout" | grep -E '^(FAIL|CHECK|REFUSED|TIMEOUT|SKIP) ' || true)"
+  npass="$(printf '%s\n' "$vout" | grep -cE '^PASS ' || true)"
+  # --- review 13: a coordinator's rows that the roled verify could not run may count from the attended record committed on main -------------
+  # (agents/lib/merge_attended.py has the rules). Only a coordinator, only when verify itself ran cleanly, only from main's committed copy.
+  accept_drift=""
+  if [ "$coord" = 1 ] && [ "$vrc" = 0 ] && [ -n "$bad" ] && [ -f "$vrec" ] && [ "$vrec" -nt "$vstamp" ]; then
+    mrec="$(git show "main:$vrec" 2>/dev/null || true)"
+    msha="$(printf '%s\n' "$mrec" | sed -n 's/^[[:space:]]*commit:[[:space:]]*\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' | head -1)"
+    if [ -z "$mrec" ]; then
+      echo "merge: no verify record for $stem is committed on main - nothing to accept for the rows verify could not run" >&2
+    elif ! bound "$msha"; then
+      echo "merge: main's verify record for $stem is not usable: $bound_why" >&2
+    else
+      # the report as it was when the attended evidence reached main (the commit that last changed the record), else at the record's own commit
+      # (a report is often committed on main only later, by a state commit, so the record's FIRST commit is no reference)
+      latest="$(git log -1 --format=%H main -- "$vrec")"
+      { [ -z "$latest" ] || git show "$latest:$report"; } > "$rdir/report.ref" 2>/dev/null || : > "$rdir/report.ref"
+      [ -s "$rdir/report.ref" ] || git show "$msha:$report" > "$rdir/report.ref" 2>/dev/null || : > "$rdir/report.ref"
+      printf '%s\n' "$mrec" > "$rdir/main.verify.md"; printf '%s\n' "$vout" > "$rdir/fresh.out"
+      if att="$(python3 -I "$ATTENDED_PY" accept --stem "$stem" --fresh "$vrec" --fresh-out "$rdir/fresh.out" --main "$rdir/main.verify.md" \
+                  --report-now "$cp_report" --report-ref "$rdir/report.ref" --rewrite "$vrec" 2>"$rdir/att.err")"; then
+        printf '%s' "$att" | jq -r '.accepted[] | "accepted from main: \(.claim) (\(.label), \(.stamp))"'
+        printf '%s' "$att" | jq -r '.kept[] | "merge: not accepted from main: \(.status) \(.claim) - \(.why)"' >&2
+        n_acc="$(printf '%s' "$att" | jq -r '.accepted | length')"
+        if [ "$n_acc" -gt 0 ]; then
+          npass=$(( npass + n_acc ))
+          bad="$(printf '%s' "$att" | jq -r '.kept[] | "\(.status) \(.claim)"')"
+          accept_drift="$(printf '%s' "$att" | jq -r '.drift')"
+          drift_reported="$(printf '%s' "$att" | jq -r '.accepted[].claim')"
+        fi
+      else
+        echo "merge: attended-record check failed, nothing accepted: $(cat "$rdir/att.err")" >&2
+      fi
+    fi
+  fi
+  if { [ "$vrc" != 0 ] || [ -n "$bad" ] || [ "$npass" = 0 ]; }; then
+    if [ -z "$waive" ]; then
+      [ -f "$vrec" ] && tidy
+      rm -rf "$rdir"
+      goes_up "init/$id was rebased onto main but verify no longer passes ($npass PASS; not-PASS rows: $(printf '%s' "$bad" | wc -l)) — the branch stays rebased in $wt"
+    fi
+    # --waive over a verifier table with failures: the waiver is recorded here too (the no-table branch below writes its own line)
+    nfail="$(printf '%s\n' "$vout" | grep -cE '^FAIL ' || true)"
+    nrest="$(printf '%s\n' "$bad" | grep -cE '^(CHECK|REFUSED|TIMEOUT|SKIP) ' || true)"
+    waive_drift+=("merge over a verifier table with failures ($npass PASS / $nfail FAIL / $nrest CHECK-REFUSED-SKIP; verify exit $vrc): $waive")   # written after the fast-forward (R4)
+    echo "WAIVED verify for $id (drift line follows the merge): $waive"
+  fi
+  if [ -f "$vrec" ]; then   # the fresh record travels with the branch, not as a stray file in main
+    mkdir -p "$wt/$(dirname "$vrec")"; cp "$vrec" "$wt/$vrec"; tidy
+    git -C "$wt" add "$vrec"
+    git -C "$wt" -c user.name="${GIT_AUTHOR_NAME:-merge}" -c user.email="${GIT_AUTHOR_EMAIL:-merge@localhost}" commit -q -m "merge: verify record re-run after rebase onto main ($id)" -- "$vrec" || true
+  fi
+  rm -rf "$rdir"
+  echo "re-verify after rebase: $npass PASS"
+fi
+
+# --- the verify record: a committed table for <id> bound to a commit (r3 read 7 #3: no dates — the overseer controls them) ---------
+# The record carries `commit: <40-hex sha>` (agents/bin/verify writes it from the worktree HEAD). It counts only if that sha is an
+# ancestor of (or equal to) init/<id> and `git diff --name-only <sha> init/<id>` touches only docs/state paths (roadmap/, docs/,
+# agents/state/, *.md). A later code commit, or a missing/invalid commit line, makes it stale.
 vfresh=""
 while IFS= read -r v; do
   [ -n "$v" ] || continue
@@ -202,8 +262,8 @@ if [ -n "$vfresh" ]; then echo "verify record: $vfresh"; else
   if [ -z "$waive" ]; then
     echo "refusing: no verifier table for $id bound to a commit on init/$id with no code after it (agents/state/evals/reports/$id-*.verify.md with a commit-sha line) — save the verify run (agents/bin/verify or the verifier persona) and commit it, or pass --waive \"<why>\"" >&2; exit 1
   fi
-  "$DRIFT_BIN" waived-verify "$id" "merge without a saved verifier table: $waive" >/dev/null
-  echo "WAIVED verify for $id (drift line written): $waive"
+  waive_drift+=("merge without a saved verifier table: $waive")   # written after the fast-forward (R4)
+  echo "WAIVED verify for $id (drift line follows the merge): $waive"
 fi
 
 # --- coordinator: green (a) verify rows and (b) reviews ----------------------------------------------------------
@@ -218,10 +278,14 @@ if [ "$coord" = 1 ]; then
   csid="$(head -1 "$REPO/agents/state/sessions/star-COORD" 2>/dev/null | awk -F'\t' '{gsub(/[ \r]/,"",$3); print $3}' || true)"   # r3 E: the coordinator's own session id
   # r3 H: merge re-runs verify itself (in a scratch AGENTS_REPO so the stored record is never overwritten) and compares row by row
   fwt="$WT_ROOT/$id"; [ -d "$fwt" ] || refuse "no worktree $fwt to re-run verify in"
-  mkdir -p "$rdir2/fresh"; report_txt > "$rdir2/fresh/$stem.md"
+  mkdir -p "$rdir2/fresh/agents/bin"; report_txt > "$rdir2/fresh/$stem.md"
+  # R3 #15: the scratch AGENTS_REPO needs a kread of its own - the role guard accepts kread only as <AGENTS_REPO>/agents/bin/kread (it resolves symlinks, so a COPY), and
+  # without it every row that PASSed via kread comes back REFUSED here and is never compared. SELF's kread is the trusted one; none -> rows stay REFUSED (as before).
+  [ ! -x "$SELF/agents/bin/kread" ] || { cp "$SELF/agents/bin/kread" "$rdir2/fresh/agents/bin/kread" && chmod 755 "$rdir2/fresh/agents/bin/kread"; }
   AGENTS_REPO="$rdir2/fresh" timeout "${MERGE_VERIFY_TIMEOUT:-600}" "$VERIFY_BIN" "$rdir2/fresh/$stem.md" --wt "$fwt" > "$rdir2/.fresh" 2>/dev/null \
     || [ -s "$rdir2/.fresh" ] || goes_up "merge's own verify re-run produced nothing (timed out or failed) — cannot compare to the stored record"
-  python3 - green "$vtmp" "$rtmp" "$rdir2" "$id" "$hrev" "$csid" "$oldtip" <<'PY' || exit 1
+  printf '%s\n' "$drift_reported" > "$rdir2/.reported"
+  python3 - green "$vtmp" "$rtmp" "$rdir2" "$id" "$hrev" "$csid" "$oldtip" "$ATTENDED_PY" "$stem" <<'PY' || exit 1
 import re, sys
 def cells(l): return [c.strip() for c in re.split(r"(?<!\\)\|", l.strip().strip("|"))]
 def clean(s): return re.sub(r"[`*_ ]", "", s)
@@ -229,30 +293,58 @@ bad = []
 rows = [cells(l) for l in open(sys.argv[2], encoding="utf-8", errors="replace") if l.startswith("|")]
 rows = [r for r in rows if len(r) >= 2 and r[0].lower() != "claim" and not set(r[0]) <= set("-: ")]
 if not rows: bad.append("verify record has no rows")
-for r in rows:
-    if not r[1].upper().startswith("PASS"): bad.append("verify row not PASS (%s): %s" % (r[1], r[0][:60]))
 import os
+# review 13: a stored row the adjutant waived (a committed `waiver: <claim> - <reason> - adjutant <ISO ts>` line, 24 h) counts PASS. Fails closed: no module, no waivers.
+try:
+    sys.path.insert(0, os.path.dirname(sys.argv[9]))
+    import datetime, merge_attended as ma
+    wleft = ma.waived_detail(open(sys.argv[2], encoding="utf-8", errors="replace").read(), datetime.datetime.now().astimezone())
+except Exception as e:
+    ma, wleft = None, {}
+wflag, wused = [], []
+for r in rows:
+    got = wleft[ma.norm(r[0])].pop(0) if ma and wleft.get(ma.norm(r[0])) else None
+    wflag.append(bool(got))
+    if got: wused.append((r[0], got[0], got[1]))
+for j, r in enumerate(rows):
+    if wflag[j]: print("merge: verify row waived by the adjutant on main: %s" % r[0][:80], file=sys.stderr)
+    elif not r[1].upper().startswith("PASS"): bad.append("verify row not PASS (%s): %s" % (r[1], r[0][:60]))
 def nk(x): return re.sub(r"[^a-z0-9]", "", x.lower())[:50]
-fresh = {}
+try:   # the fresh run's own record carries the claims at 120 characters (stdout only 70): the message names them in full
+    full = [cells(l)[0] for l in open(os.path.join(sys.argv[4], "fresh/agents/state/evals/reports", sys.argv[10] + ".verify.md"), encoding="utf-8", errors="replace") if l.startswith("|")]
+except OSError:
+    full = []
+fresh, fresh_claim = {}, {}
 for l in open(os.path.join(sys.argv[4], ".fresh"), encoding="utf-8", errors="replace"):
-    m = re.match(r"(PASS|FAIL|CHECK|REFUSED|SKIP)\s+(\S.*)$", l.rstrip("\n"))
-    if m: fresh[nk(m.group(2))] = m.group(1)
+    m = re.match(r"(PASS|FAIL|CHECK|REFUSED|TIMEOUT|SKIP)\s+(\S.*)$", l.rstrip("\n"))
+    if m:
+        k = nk(m.group(2))
+        if k in fresh:   # R4 #29c: the second claim would overwrite the first (a later PASS hiding an earlier FAIL): refuse, naming both
+            same = [c for c in full if nk(c) == k] or [fresh_claim[k].strip(), m.group(2).strip()]
+            bad.append("two attestation rows share one fresh-run key (the first 50 alphanumerics of the claim), so one would hide the other: %s - make their claims differ within the first 50 characters" % " and ".join("'%s'" % c for c in same))
+        fresh[k], fresh_claim[k] = m.group(1), m.group(2)
 vtxt = open(sys.argv[2], encoding="utf-8", errors="replace").read()
 rs = re.search(r"^## Resolution[^\n]*\n(.*?)(?=^## |\Z)", vtxt, re.M | re.S)
 reslines = [nk(x) for x in (rs.group(1).splitlines() if rs else []) if x.strip()]
 def resolved(claim):   # a stored claim named on a `## Resolution` line: its whole 50-char key, or the label before the first , or :
     k, lab = nk(claim), nk(re.split(r"[,:]", claim, 1)[0])
     return any(k in x or (len(lab) >= 5 and lab in x) for x in reslines)
-seen = set()
-for r in rows:
+def fresh_of(k):   # exact 50-char key, else the one fresh key that is a prefix of it (or it of the key): a claim heavy in punctuation yields a shorter key from stdout's 70 chars
+    if k in fresh: return fresh[k]
+    c = [v for fk, v in fresh.items() if len(fk) >= 20 and len(k) >= 20 and (k.startswith(fk) or fk.startswith(k))]
+    return c[0] if len(c) == 1 else None
+seen, aused = set(), []
+for j, r in enumerate(rows):
     k, st = nk(r[0]), r[1].upper()
     seen.add(k)
-    f = fresh.get(k)
+    f = fresh_of(k)
+    if wflag[j]: continue
+    if st.startswith("PASS") and f != "PASS" and f != "FAIL": aused.append(r)   # a stored PASS this merge did not re-run (REFUSED, CHECK, SKIP or no fresh row at all): recorded below, never silent
     if st.startswith("FAIL") and f != "FAIL" and not resolved(r[0]): bad.append("stored FAIL row differs from merge's fresh run (%s): %s" % (f or "absent", r[0][:60]))
     elif st.startswith("PASS") and f == "FAIL" and not resolved(r[0]): bad.append("stored PASS row is FAIL in merge's fresh verify run: %s" % r[0][:60])
 for k, f in fresh.items():
-    if f == "FAIL" and k not in seen: bad.append("fresh verify FAIL row absent from the stored record: %s" % k[:40])
-PERSONAS = ("security", "on-call", "design-review", "optimization", "household-impact", "researcher", "verifier")
+    if f == "FAIL" and k not in seen and not any(len(k) >= 20 and len(x) >= 20 and (k.startswith(x) or x.startswith(k)) for x in seen): bad.append("fresh verify FAIL row absent from the stored record: %s" % k[:40])
+PERSONAS = ("security", "on-call", "design-review", "researcher", "verifier")   # the review personas that still have a file in agents/personas/ (two were retired 2026-10-28)
 rdir, rid, hrev, csid, oldtip = sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]
 if not csid: bad.append("no coordinator session id (agents/state/sessions/star-COORD, 3rd field) — review transcripts cannot be bound to the coordinator's own session")
 txt = open(sys.argv[3], encoding="utf-8", errors="replace").read()
@@ -322,11 +414,93 @@ for p in sorted(need - set(have)):
     bad.append("required review %s has no agents/state/evals/reviews/%s-%s.md on main (the coordinator obtains it itself)" % (p, rid, p))
 if bad:
     print("merge: refusing: judgment: goes up — " + "; ".join(bad), file=sys.stderr); sys.exit(1)
+# review 13 R2 (security finding 2): rows this check let through without a re-run are written to ONE drift line on EVERY path, rebase or not -
+# minus the claims the rebase path's own line already names
+if ma is None and aused:
+    print("merge: refusing: the green check rests on %d stored row(s) it did not re-run and merge_attended.py did not load to record them" % len(aused), file=sys.stderr); sys.exit(1)
+if ma is not None:
+    try:
+        seen_claims = {ma.norm(x) for x in open(os.path.join(sys.argv[4], ".reported"), encoding="utf-8", errors="replace").read().splitlines() if x.strip()}
+        aused = [r for r in aused if ma.norm(r[0]) not in seen_claims]
+        wused = [w for w in wused if ma.norm(w[0]) not in seen_claims]
+        rec, now = ma.header(vtxt), datetime.datetime.now().astimezone()
+        attended = [r[0] for r in aused if ma.attended_stamp(" | ".join(r[2:]), rec, now)[0] is not None]   # "attended" ONLY with attribution inside the 24 h window
+        stored = [r[0] for r in aused if r[0] not in attended]                                               # everything else: a stored PASS, not re-run
+        if attended or stored or wused:
+            open(os.path.join(sys.argv[4], ".drift"), "w", encoding="utf-8").write(ma.green_drift_text(sys.argv[10], attended, wused, stored))
+    except Exception as e:
+        print("merge: could not build the green check's drift line (%s)" % e, file=sys.stderr); sys.exit(1)
 PY
+fi
+
+# --- formal-verification gate (80-fv-merge-gate): the mechanical evaluators, for every caller ----------------------------------------
+# Runs in the branch worktree (post-rebase tree), so it judges what would land. Fail closed: a missing toolchain is a refusal, waivable.
+FV_TLA_BIN="${MERGE_FV_TLA_BIN:-}"; FV_ORACLE_BIN="${MERGE_FV_ORACLE_BIN:-}"; FV_TMO="${MERGE_FV_TIMEOUT:-600}"
+fv_drift=()
+fv_fail() { # fv_fail <check> <fail|unavail> <why> <output>
+  local cmd="agents/bin/merge $id --waive-fv \"<why>\"" msg="$1 $2: $3"
+  if [ -n "$wfv" ]; then
+    echo "fv: $1 WAIVED ($2: $3) - $wfv"; fv_drift+=("$1 $2 ($3), merged over it: $wfv"); return 0; fi
+  [ -z "${4:-}" ] || printf '%s\n' "$4" | tail -25 >&2
+  if [ "$2" = unavail ]; then
+    [ "$coord" = 1 ] && goes_up "fv: $msg - the toolchain/sandbox is not ours to fix here; the adjutant can waive: $cmd"
+    refuse "fv: $msg - fix the toolchain, or waive it: $cmd"; fi
+  [ "$coord" = 1 ] && goes_up "fv: $msg"
+  refuse "fv: $msg (a defect the model/oracle found; --waive-fv \"<why>\" is for an unavailable checker or a reviewed false alarm)"
+}
+fv_run() { # fv_run <check> <bin...> -> sets fv_out, fv_rc, fv_secs
+  shift; local t0=$SECONDS; fv_rc=0
+  fv_out="$(timeout "$FV_TMO" "$@" 2>&1)" || fv_rc=$?
+  fv_secs=$(( SECONDS - t0 ))
+}
+mapfile -t fvtouched < <(git diff --name-only --no-renames "main...init/$id")   # after any rebase above: what would land
+need_tla=0; need_orc=0; trig="$REPO/agents/fv/triggers.txt"; [ -f "$trig" ] || trig="$SELF/agents/fv/triggers.txt"   # main's list: a branch cannot shrink the list it is judged by
+for p in ${fvtouched[@]+"${fvtouched[@]}"}; do
+  while IFS= read -r g; do
+    case "$g" in ''|'#'*) continue;; esac
+    # shellcheck disable=SC2254
+    case "$p" in $g) need_tla=1;; esac
+  done < "$trig"
+  case "$p" in agents/hooks/*|agents/fv/gen.py|agents/fv/oracle.py|agents/fv/oracle.sh|agents/fv/fvlib.py|agents/fv/podexec.py) need_orc=1;; esac
+done
+if [ $(( need_tla + need_orc )) -gt 0 ] && { [ ! -d "$wt" ] || [ "$(git -C "$wt" branch --show-current 2>/dev/null)" != "init/$id" ]; }; then
+  fv_fail fv-gate unavail "init/$id has no worktree $wt on its branch to run the checks in" ""; need_tla=0; need_orc=0
+fi
+if [ "$need_tla" = 1 ]; then
+  [ -n "$FV_TLA_BIN" ] || FV_TLA_BIN="$wt/agents/bin/eval"
+  if [ ! -x "$FV_TLA_BIN" ]; then fv_fail tla unavail "no $FV_TLA_BIN" ""
+  else
+    fv_run tla "$FV_TLA_BIN" tla
+    ncfg="$(printf '%s\n' "$fv_out" | grep -cE '^PASS ' || true)"
+    if [ "$fv_rc" = 0 ]; then echo "fv: tla PASS (model; code cites unverified) $ncfg configs ${fv_secs}s"
+    elif [ "$fv_rc" = 124 ]; then fv_fail tla unavail "timed out after ${FV_TMO}s" "$fv_out"
+    elif printf '%s' "$fv_out" | grep -q 'toolchain missing' || [ "$fv_rc" = 2 ]; then fv_fail tla unavail "toolchain missing (~/opt/tla; agents/fv/install.sh)" "$fv_out"
+    else fv_fail tla fail "$(printf '%s\n' "$fv_out" | grep -E '^FAIL ' | head -3 | tr '\n' ';')" "$fv_out"; fi
+  fi
+fi
+if [ "$need_orc" = 1 ]; then
+  [ -n "$FV_ORACLE_BIN" ] || FV_ORACLE_BIN="$wt/agents/fv/oracle.sh"
+  if [ ! -x "$FV_ORACLE_BIN" ]; then fv_fail oracle unavail "no $FV_ORACLE_BIN" ""
+  else
+    fv_run oracle "$FV_ORACLE_BIN" regress
+    last="$(printf '%s\n' "$fv_out" | grep -E '^fv: oracle' | tail -1 || true)"
+    if [ "$fv_rc" = 0 ]; then printf '%s\n' "$fv_out" | grep -E '^fixed:' || true; echo "${last:-fv: oracle PASS} ${fv_secs}s"
+    elif [ "$fv_rc" = 124 ]; then fv_fail oracle unavail "timed out after ${FV_TMO}s" "$fv_out"
+    elif [ "$fv_rc" = 3 ] || [ "$fv_rc" = 2 ]; then fv_fail oracle unavail "$(printf '%s\n' "$fv_out" | grep -E 'UNAVAILABLE|INCOMPLETE|REFUSING' | head -1 | cut -c1-200)" "$fv_out"
+    else fv_fail oracle fail "$(printf '%s\n' "$fv_out" | grep -E '^NEW:' | head -3 | tr '\n' ';')" "$fv_out"; fi
+  fi
 fi
 
 # the merge rewrites agents/state files in the tree: take the status-writer lock so it never lands under a running strategist
 "$SELF/agents/bin/status-lock" git merge --ff-only "init/$id" || { echo "merge: not merged (status writer busy or not a fast-forward) — retry" >&2; exit 1; }
+# R3 #20 / R4: the waived-verify lines for what this merge accepted without a re-run (and its --waive lines) are written HERE, once the fast-forward has happened - a merge refused by a later
+# check (or a status-lock timeout) leaves none, so a retry never duplicates one. The merge is irreversible by now: a failing drift append warns, it does not abort.
+for dl in ${fv_drift[@]+"${fv_drift[@]}"}; do
+  "$DRIFT_BIN" waived-fv "$id" "$dl" >/dev/null || echo "merge: WARNING: the waived-fv drift line could not be written: $dl" >&2
+done
+for dl in ${waive_drift[@]+"${waive_drift[@]}"} "$accept_drift" "$([ -s "${rdir2:-/nonexistent}/.drift" ] && cat "$rdir2/.drift" || true)"; do
+  [ -z "$dl" ] || "$DRIFT_BIN" waived-verify "$id" "$dl" >/dev/null || echo "merge: WARNING: the waived-verify drift line could not be written: $dl" >&2
+done
 [ -d "$wt" ] && git worktree remove "$wt"
 git branch -d "init/$id"
 rm -f "agents/state/runs/$id.pid"

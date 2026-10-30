@@ -48,10 +48,11 @@ Budget: 30 turns, $4. Hitting it is a return, not a failure: write the findings 
    `agents/bin/dispatch <id> <brief> --model sonnet`. In `propose` mode: name the candidate and its brief outline.
 6. **Hand over.** Write `FINDINGS_FILE`, then update *Last wake* in `overlord.md` to one line (replace, never chain). The
    strategist writes the brief.
-7. Commit `agents/state` + any spec you touched (the wrapper does this and pushes if you exit without committing).
+7. Exit. You do not commit or push: the wrapper commits `agents/state` + any spec you touched and publishes it (see the first rule below).
 
 ## Rules that bind you harder than the attended overlord
 
+- **You never run `git push`, `git commit` or `commit-push` yourself.** You write your files and exit; the wrapper (`agents/bin/tick`) commits and publishes them. Trying it is an H4 block (five on 10-26, 10-27, 10-28) and a wasted turn, never a second route.
 - You never ask the owner anything in a session; the strategist's brief carries at most one question.
 - You never open more than one initiative a tick, never at the WIP limit, never from your own imagination: a
   candidate comes from `goals.md`, a sense finding, or an owed row.

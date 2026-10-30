@@ -62,9 +62,11 @@ class Register(Fix):
         self.assertEqual(self.t("resolve", "fixed", "41-acq").stdout.strip(), "library")
         self.assertEqual(self.t("resolve", "what", "about", "the", "power", "thing").stdout.strip(), "power recovery")
         self.assertEqual(self.t("resolve", "80-power", "and", "30-proton").stdout.strip(), "tie: power recovery,proton")
-        self.assertEqual(self.t("resolve", "fixed", "it").stdout.strip(), "proton")   # no match → most recent (same second → later square)
-        self.t("hold", "power recovery", "n", "/z")                                    # a touch makes it the most recent
-        self.assertIn(self.t("resolve", "yes").stdout.strip(), ("power recovery", "proton"))
+        r = self.t("resolve", "fixed", "it")                                           # review 13: no match is `no match`, never the most recent topic
+        self.assertEqual((r.stdout.strip(), r.returncode), ("no match", 1))
+        self.t("hold", "power recovery", "n", "/z")                                    # a touch used to make it the fallback; it no longer matters
+        r = self.t("resolve", "yes")
+        self.assertEqual((r.stdout.strip(), r.returncode), ("no match", 1))
 
     def test_resolve_no_topics(self):
         self.assertNotEqual(self.t("resolve", "fixed").returncode, 0)
@@ -72,6 +74,64 @@ class Register(Fix):
     def test_corrupt_register_readers_skip_bad_rows(self):
         open(os.path.join(self.st, "sessions/topics.tsv"), "w").write("garbage\n🟦\talpha\ta1\t2026-10-26\t2026-10-26\t0\n")
         self.assertEqual([t["topic"] for t in topics_reg.read(self.repo)], ["alpha"])
+
+
+class ResolveNoMatch(Fix):
+    """review 13 (note 2026-10-28): `topics resolve "recipe site card format fetch"` answered `40-restore-check` (the most recent topic) and an
+    incident then ran unsquared. A topic matches only when a whole id is in the words or a word of 4+ letters (stopwords ignored) equals a word of
+    its name or ids; otherwise `no match` on stdout and exit 1."""
+    REGISTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "topics.2026-10-28.tsv")
+
+    def setUp(self):
+        super().setUp()
+        shutil.copy(self.REGISTER, os.path.join(self.st, "sessions", "topics.tsv"))
+
+    def res(self, *words):
+        r = self.t("resolve", *words)
+        return r.stdout.strip(), r.returncode
+
+    def test_the_10_28_query_is_no_match(self):
+        self.assertEqual(self.res("recipe site card format fetch"), ("no match", 1))
+        self.assertEqual(self.res("recipe", "site", "card", "format", "fetch"), ("no match", 1))
+
+    def test_restore_check_and_roms_psx_resolve(self):
+        self.assertEqual(self.res("restore check"), ("40-restore-check", 0))
+        self.assertEqual(self.res("roms psx"), ("roms", 0))
+
+    def test_a_whole_id_resolves_even_when_it_has_no_four_letter_word(self):
+        self.t("open", "library", "41-acq", "--force")
+        self.assertEqual(self.res("fixed", "41-acq"), ("library", 0))
+
+    def test_short_words_and_stopwords_never_match(self):
+        self.assertEqual(self.res("psx c1 fix"), ("no match", 1))                    # all under 4 letters
+        self.assertEqual(self.res("what about this thing then"), ("no match", 1))      # stopwords
+        self.assertEqual(self.res("2026 4000"), ("no match", 1))                       # digits are not letters
+        self.assertEqual(self.res(""), ("no match", 1))
+
+    def test_words_are_compared_whole_and_case_insensitively(self):
+        self.assertEqual(self.res("ROMS"), ("roms", 0))
+        self.assertEqual(self.res("romsy restoration"), ("no match", 1))               # a prefix or a stem is not a match
+        self.assertEqual(self.res("Coordinator"), ("80-coordinator-live", 0))          # a word of the name and of the id
+
+    def test_two_topics_sharing_a_word_tie_and_a_second_word_breaks_it(self):
+        self.assertEqual(self.res("check coordinator")[0], "tie: 80-coordinator-live,40-restore-check")
+        self.assertEqual(self.res("restore check coordinator"), ("40-restore-check", 0))
+
+    def test_no_match_message_is_stdout_and_no_topics_stays_a_stderr_error(self):
+        r = self.t("resolve", "recipe site")
+        self.assertEqual((r.stdout, r.stderr), ("no match\n", ""))
+        for n in ("80-coordinator-live", "roms", "40-restore-check"):
+            self.t("close", n)
+        r = self.t("resolve", "recipe site")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("no open topic", r.stderr)
+
+    def test_library_function_returns_none_for_no_match(self):
+        ts = topics_reg.read(self.repo)
+        self.assertIsNone(topics_reg.resolve(ts, ["recipe", "site", "card", "format", "fetch"]))
+        self.assertEqual(topics_reg.resolve(ts, ["restore", "check"]), "40-restore-check")
+        self.assertEqual(topics_reg.resolve([], ["restore"]), "")
 
 
 class BoardRehydrate(Fix):

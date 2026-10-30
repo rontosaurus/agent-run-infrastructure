@@ -47,7 +47,8 @@ re_name='^[a-z0-9][a-z0-9.-]{0,252}$'
 [ "$verb" != describe ] || [ $all = 0 ] || die "describe with -A (name a namespace)"
 # security 10-25 (final read): describe on a workload prints its env literals — get only for those kinds
 case "$verb:$res" in describe:pods|describe:pod|describe:po|describe:deployments|describe:deployment|describe:deploy|describe:statefulsets|describe:statefulset|describe:sts|describe:daemonsets|describe:daemonset|describe:ds|describe:replicasets|describe:replicaset|describe:rs|describe:jobs|describe:job|describe:cronjobs|describe:cronjob|describe:cj) die "describe on a workload kind prints env values — use get";; esac
-a=(--kubeconfig=/home/agent/.kube/config --request-timeout=20s "$verb")
+. "$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh"   # 80-fv-rbac: kread only reads → always the restricted identity (a drift line is logged while its file is absent)
+a=(--kubeconfig="$(agent_kube_path force)" --request-timeout=20s "$verb")
 if [ "$verb" = logs ]; then
   a+=("$res" --tail="$tail"); [ -z "$ns" ] || a+=(-n "$ns"); [ -z "$since" ] || a+=(--since="$since"); [ $prev = 0 ] || a+=(--previous); [ -z "$ctr" ] || a+=(-c "$ctr")
 else
@@ -62,5 +63,5 @@ red() { # credential-shaped values: NAME=value / NAME: value / "name": "value" w
     -e 's/eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{5,}\.?[A-Za-z0-9_-]*/<redacted-jwt>/g' \
     -e 's#(://)[^/@[:space:]]+:[^/@[:space:]]+@#\1<redacted>@#g'
 }
-KUBECONFIG=/home/agent/.kube/config kubectl "${a[@]}" 2>&1 | red | head -c 200000
+kubectl "${a[@]}" 2>&1 | red | agent_rbac_hint | head -c 200000
 exit "${PIPESTATUS[0]}"

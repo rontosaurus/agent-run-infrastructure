@@ -363,7 +363,7 @@ class Autonomous(Base):
         lines = r.stdout.splitlines()
         self.assertEqual(len(lines), 4)
         self.assertEqual(lines[0], "now · finish the board")
-        self.assertRegex(lines[1], r"^asks · \d+ waiting on you · \d+ in flight · \d+ idle ≥3d$")
+        self.assertRegex(lines[1], r"^asks · \d+ waiting on you · \d+ in flight · \d+ idle ≥3d(?: · oldest #\d+ \d+d.*)?$")
         self.assertEqual(lines[2], "ran · 2")
         self.assertEqual(lines[3], "tick · none")
         open(os.path.join(self.st, "next.md"), "w").write("now · a\x1b[31mred\x07\n")
@@ -621,6 +621,76 @@ class Band(Base):
                 self.assertEqual(get(bad)[0], 404, bad)
         finally:
             srv.shutdown()
+
+
+class LiveCeiling(Base):
+    """board.json ceiling_live + the binding cell (80-board-live-ceiling). A fake `ceiling` stands in for the real one (BOARD_CEILING_EXE)."""
+    def fake(self, unatt, live):
+        exe = os.path.join(self.tmp, "ceiling-fake")
+        body = "#!/bin/sh\n"
+        body += 'if [ "$1" = --live ]; then %s; fi\n' % ("exit 1" if live is None else "{ echo '%s'; exit 0; }" % json.dumps(live))
+        body += "echo '%s'\n" % json.dumps(unatt)
+        open(exe, "w").write(body)
+        os.chmod(exe, 0o755)
+        return exe
+
+    def render(self, unatt, live, handoffs=()):
+        hd = os.path.join(self.st, "handoffs")
+        os.makedirs(hd, exist_ok=True)
+        for i, (stt, hid) in enumerate(handoffs):
+            open(os.path.join(hd, "2026-10-29-%d-x.md" % i), "w").write("---\nid: %s\ntopic: t\nstatus: %s\n---\nbody\n" % (hid, stt))
+        os.environ["BOARD_CEILING_EXE"] = self.fake(unatt, live)
+        try:
+            return self.run_board()
+        finally:
+            del os.environ["BOARD_CEILING_EXE"]
+
+    U = {"date": "2026-10-29", "usd_used": 1.65, "usd_ceiling": 25, "spent": False, "attended_usd": 3.0}
+
+    def test_live_spent_is_red_with_held_count(self):
+        r, page, m = self.render(self.U, {"date": "d", "live_usd": 11.11, "live_cap": 10.0, "spent": True},
+                                 [("open", "-"), ("open", "99-never-dispatched"), ("closed", "-"), ("open", "40-podcast-app")])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(m["ceiling_live"], {"usd_used": 11.11, "usd_ceiling": 10.0, "spent": True})
+        self.assertEqual(m["ceiling_binding"]["which"], "live")
+        self.assertEqual(m["held_handoffs"], 2)  # the closed one and the one already on the board do not count
+        self.assertRegex(page, r'<span class="pill bad" id="ceiling">live roles <b>\$11.11 of \$10.00</b> SPENT · <b>2</b> handoffs held')
+
+    def test_unattended_spent_binds_when_live_not(self):
+        r, page, m = self.render(dict(self.U, usd_used=26, spent=True), {"live_usd": 1, "live_cap": 10.0, "spent": False})
+        self.assertEqual(m["ceiling_binding"]["which"], "unattended")
+        self.assertIn('class="pill bad" id="ceiling">unattended', page)
+
+    def test_not_spent_not_red_smaller_headroom_binds(self):
+        r, page, m = self.render(self.U, {"live_usd": 9.0, "live_cap": 10.0, "spent": False})
+        self.assertEqual(m["ceiling_binding"]["which"], "live")  # $1 left vs $23.35
+        self.assertIn('class="pill" id="ceiling">live roles', page)
+        self.assertNotIn("held", re.search(r'id="ceiling">.*?</span>', page).group(0))
+
+    def test_uncapped_1000_is_not_red(self):
+        r, page, m = self.render(self.U, {"live_usd": 42.2, "live_cap": 1000.0, "spent": False})
+        self.assertEqual(m["ceiling_binding"]["which"], "unattended")
+        self.assertNotIn('class="pill bad" id="ceiling"', page)
+        self.assertEqual(m["ceiling_live"]["usd_ceiling"], 1000.0)
+
+    def test_no_live_seats_falls_back_to_unattended(self):
+        r, page, m = self.render(self.U, None)
+        self.assertIsNone(m["ceiling_live"])
+        self.assertEqual(m["ceiling_binding"]["which"], "unattended")
+        self.assertIn("unattended <b>$1.65 of $25.00</b>", page)
+
+    def test_oldest_ask_in_model_page_and_band(self):
+        r, page, m = self.run_board()
+        o = m["oldest_ask"]
+        self.assertEqual((o["n"], o["age_days"]), ("18", 7))  # fixture's oldest row, asked 2026-09-24, now 10-01
+        self.assertIn("oldest #18 7d", page)
+        self.assertIn("oldest #18 7d", "\n".join(board.band(self.repo, board.dt.datetime(2026, 10, 1, 9))))
+
+    def test_oldest_ask_reply_phrase(self):
+        rows = [{"#": "5", "asked": "2026-10-20", "what": 'x · reply: "stage them" / "keep"'}, {"#": "9", "asked": "2026-10-25", "what": "y"}]
+        o = board.oldest_ask(rows, board.dt.datetime(2026, 10, 29))
+        self.assertEqual((o["n"], o["age_days"], o["reply"]), ("5", 9, '"stage them" / "keep"'))
+        self.assertIsNone(board.oldest_ask([], board.dt.datetime(2026, 10, 29)))
 
 
 if __name__ == "__main__":

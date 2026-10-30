@@ -11,6 +11,10 @@
                                   carry file written (mtime or a commit) within 15 min before the close row, else `CARRY MISSING`  (never a gate)
   eval rollup                     drift / asks / reports / golden / standing + regression evals / debriefs → agents/state/evals/SCORECARD.md
   eval retire                     regression.tsv rows past retire_after → retired, dated note appended (overmind runs it each review)
+  eval guard-oracle [--regress]   the guard oracle (agents/fv/ORACLE.md; sandbox pod): plain = the committed full run; --regress = fixed-seed regression vs
+                                  agents/fv/baseline.json (what `merge` runs when a diff touches the hooks / oracle; exit 0 PASS, 1 new violation, 3 unavailable)
+  eval tla [cfg ...]              model-check agents/fv (TLA+, TLC): main configs hold, find-/mut- configs fail on their EXPECT property
+                                  (deterministic, no model calls, nice -n 19, ~2-3 min; toolchain: agents/fv/install.sh)
 
 state-size: caps are RATCHETS — they only go down, and the owner sets the notch; a file over its cap fails until it is
 archived/trimmed (agents/bin/archive-state), never until the cap is raised. Reads the repo this script lives in
@@ -197,7 +201,7 @@ ASKS_OVER = int(CFG.get("asks_over", 5))
 DONE_OUTCOMES = tuple(CFG.get("done_outcomes", ["DONE", "PARTIAL"]))
 SECRET_PAT = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|BWS_ACCESS_TOKEN=[^ $]|0\.[0-9a-f-]{36}\.[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}|(api[_-]?key|passw(or)?d|client[_-]?secret|access[_-]?token)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9+/=_-]{24,}", re.I)
 # a verify-with command that EXERCISES the artifact (runs it) rather than inspecting text
-EXERCISE = re.compile(r"\b(ctr|crictl|docker|podman|nerdctl)\b.*\brun\b|\bkubectl (exec|run|logs)\b|--dry-run=server|\b(bash|sh) -n\b|\bpython3? -c\b|\bpython3? [^-\s][^\s]*\.py\b|\bcurl\b.*https?://|\bsystemctl (status|is-active)\b|\bsqlite3\b|\bsynthetic fixture\b|\bverifier subagent\b|\brerun\b|\bexecut", re.I)
+EXERCISE = re.compile(r"\b(ctr|crictl|docker|podman|nerdctl)\b.*\brun\b|\bkubectl (exec|run|logs)\b|--dry-run=server|\b(bash|sh) -n\b|\bpython3? -c\b|\bpython3? [^-\s][^\s]*\.py\b|\bcurl\b.*https?://|\bsystemctl (status|is-active)\b|\bsqlite3\b|\bsynthetic fixture\b|\bverifier subagent\b|\brerun\b|\bexecut|\bagents/bin/eval (tla|guard-oracle)\b|\bfv/run\.sh\b|\boracle\.sh\b|\boracle\.py\s+(repro|run)\b|\bcan-i\.sh\b|\bpython3? -m (unittest|pytest)\b|\bpytest\b|\bunittest\b|(?:^|[\s/])tests/[^\s`]*\.(?:sh|py)\b|\btests/[\w./-]+/repro\.sh\b", re.I)
 # a verify-with command that would WRITE — the verifier must refuse it, so it is a flag on the report
 WRITES = re.compile(r"\bkubectl (apply|delete|patch|scale|rollout|create|edit)\b(?!.*--dry-run)|(?<![-\w])rm\s+-|(?<![-\w])mv\s|\bgit push\b|\bgit (commit|merge|rebase)\b|(?<![<>&\d])>(?![>&])\s*[/~.$\"'A-Za-z]|\bsystemctl (restart|stop|start|enable|disable)\b|\bnote-to-overmind\b|\bbin/drift\b|\btee\s+-a\b", re.I)
 
@@ -218,6 +222,7 @@ def ledger_rows():
         if len(cells) < len(head) - 1: continue
         d = dict(zip(head, cells))
         d.setdefault("origin", "attended")
+        if d.get("subtype") in ("reserved", "released"): continue   # F5 reservation bookkeeping (dispatch), not runs
         for k in ("turns", "duration_s"):
             try: d[k] = int(d[k])
             except (ValueError, TypeError): d[k] = None
@@ -565,12 +570,62 @@ def debrief_files(since):
     d = STATE / "debriefs"
     return sorted(p for p in d.glob("*.md") if (_day(p.name) or dt.date.min) >= since) if d.exists() else []
 
+ROLE_FILES_DEFAULT = "/home/agent/.local/state/infra-role-guard"   # the role guard's state dir (ROLE_GUARD_STATE overrides it, as for the guard itself)
+GRADED_ROLES = ("coordinator", "strategist")   # E-11 grades these; adjutant/overmind debriefs are counted, never graded
+
+def _pid_gone(pid):
+    """True only when the registry entry names a process that is not there. No pid, or a pid we may not signal, counts as alive."""
+    try: pid = int(pid)
+    except (TypeError, ValueError): return False
+    if pid <= 0: return False
+    try: os.kill(pid, 0)
+    except ProcessLookupError: return True
+    except PermissionError: return False
+    return False
+
+def live_session_ids():
+    """Session ids in agents/state/sessions/<sid>.json whose process still exists (session-end.sh removes the file; a crash leaves it).
+    Raises OSError when the registry directory cannot be listed."""
+    d = STATE / "sessions"; live = set()
+    for n in os.listdir(d):
+        if not n.endswith(".json"): continue
+        try: pid = json.loads((d / n).read_text()).get("pid")
+        except (OSError, ValueError, AttributeError): pid = None
+        if not _pid_gone(pid): live.add(n[:-5])
+    return live
+
+_DEBRIEF_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-([A-Za-z]+)-(.+)\.md$")
+
+def _debrief_parts(name):
+    """`<date>-<role>-<sid8>.md` -> (role slug or None, sid8 lowercased) or None if the name has another shape."""
+    m = _DEBRIEF_NAME.match(name)
+    return (ROLE_SLUG.get(m.group(1).lower()), m.group(2).lower()) if m else None
+
 def ev_11(since, now):
-    closed = [r for r in tsv_rows(STATE / "carry" / "closed.tsv") if ROLE_SLUG.get(r.get("role", "").lower()) and (_day(r.get("ts")) or dt.date.min) >= since]
-    if not closed: return "n/a", f"no ADJ/COORD/STRAT/MIND close rows since {since}"
-    have = [p.name for p in debrief_files(since)]
-    miss = [r["session"][:8] for r in closed if not any(r["session"][:8] in n for n in have)]
-    return ("FAIL" if miss else "pass"), f"{len(closed) - len(miss)}/{len(closed)} closed session(s) have a debrief" + (f"; missing {', '.join(miss)}" if miss else "")
+    """Rule changed 2026-10-28: the old source (carry/closed.tsv) was never written. Now: every coordinator/strategist role file claimed
+    on or after the last review whose session is no longer live has a `<date>-<role>-<sid8>.md` debrief. Adjutant/overmind debriefs are counted
+    as information only. Anything unreadable is `n/a: <reason>`, never a pass."""
+    rd = Path(os.environ.get("ROLE_GUARD_STATE") or ROLE_FILES_DEFAULT) / "roles"
+    try:
+        names = sorted(n for n in os.listdir(rd) if "." not in n)   # <sid>; <sid>.seen / .peer / .topicmiss are bookkeeping
+        live = live_session_ids()
+    except OSError as e:
+        return "n/a", f"n/a: {e.filename or 'role files'} unreadable ({e.__class__.__name__}: {e.strerror or e})"
+    debriefs = [_debrief_parts(p.name) for p in debrief_files(dt.date.min)]
+    adjmind = sum(1 for p in debrief_files(since) if (_debrief_parts(p.name) or (None,))[0] in ("adjutant", "overmind"))
+    info = f"; ADJ/MIND (information, not graded): {adjmind} debrief file(s) since {since}"
+    graded, unreadable = [], 0
+    for n in names:
+        try:
+            if dt.date.fromtimestamp((rd / n).stat().st_mtime) < since: continue   # mtime = the claim time
+            role = ROLE_SLUG.get(((rd / n).read_text(errors="replace").split() or [""])[0].lower())
+        except OSError: unreadable += 1; continue
+        if role in GRADED_ROLES and n not in live: graded.append((role, n[:8].lower()))
+    miss = [f"{r} {s}" for r, s in graded if not any(d and d[0] == r and d[1].startswith(s) for d in debriefs)]
+    if miss: return "FAIL", f"{len(graded) - len(miss)}/{len(graded)} ended COORD/STRAT session(s) since {since} have a debrief; missing {', '.join(miss)}" + info
+    if unreadable: return "n/a", f"n/a: {unreadable} role file(s) unreadable, so the grade cannot be given ({len(graded)} readable ended COORD/STRAT session(s), none missing)" + info
+    if not graded: return "n/a", f"n/a: no ended COORD/STRAT role file since {since}" + info
+    return "pass", f"{len(graded)}/{len(graded)} ended COORD/STRAT session(s) since {since} have a debrief" + info
 
 AUTO = {"E-01": ev_01, "E-02": ev_02, "E-03": ev_03, "E-04": ev_04, "E-05": ev_05, "E-06": ev_06, "E-07": ev_07, "E-10": ev_10, "E-11": ev_11}
 
@@ -766,8 +821,10 @@ def cmd_rollup(args):
         for j in g:
             d = json.loads(j.read_text())
             for r in d["results"]: latest[r["id"]] = dict(r, ran=d["ran"][:16])
+        gone = sorted(c for c in latest if not (AG / "eval" / "golden" / c / "case.json").is_file())   # review 13: a deleted case must stop counting (gitignored-but-present dirs still do)
+        for c in gone: del latest[c]
         n = sum(r["caught"] for r in latest.values())
-        lines.append(f"Latest result per case ({len(g)} runs on record) — **{n}/{len(latest)} caught**:\n")
+        lines.append(f"Latest result per case ({len(g)} runs on record) — **{n}/{len(latest)} caught**" + (f" ({len(gone)} case(s) in old run files have no directory under agents/eval/golden/ and are not counted)" if gone else "") + ":\n")
         lines.append("| case | persona/model | result | ran | turns | cost |\n|---|---|---|---|---|---|")
         for cid in sorted(latest):
             r = latest[cid]
@@ -844,9 +901,17 @@ def cmd_state_size(args):
     print(f"state-size: {'FAIL' if bad else 'pass'} ({bad} over)")
     return 1 if bad else 0
 
+def cmd_guard_oracle(args):   # eval guard-oracle [--regress] [args]: the committed full run, or the merge gate's regression mode (needs the fv-sandbox pod)
+    sh = str(Path(__file__).resolve().parent.parent / "fv" / "oracle.sh")
+    if args and args[0] == "--regress": return subprocess.run([sh, "regress", *args[1:]]).returncode
+    return subprocess.run([sh, "run", *args]).returncode
+
+def cmd_tla(args):
+    return subprocess.run([str(Path(__file__).resolve().parent.parent / "fv" / "run.sh"), *args]).returncode
+
 if __name__ == "__main__":
     for k in [k for k in os.environ if k.startswith("GIT_")]: del os.environ[k]   # GIT_* from a git hook (pre-commit) would aim the fixture repos at the real one (10-26: core.bare=true + M2 work committed as "fixture")
     sub = sys.argv[1] if len(sys.argv) > 1 else ""
-    fn = {"gates": cmd_gates, "role-gates": cmd_role_gates, "report": cmd_report, "golden": cmd_golden, "rollup": cmd_rollup, "state-size": cmd_state_size, "carry": cmd_carry, "retire": cmd_retire}.get(sub)
+    fn = {"gates": cmd_gates, "role-gates": cmd_role_gates, "report": cmd_report, "golden": cmd_golden, "rollup": cmd_rollup, "state-size": cmd_state_size, "carry": cmd_carry, "retire": cmd_retire, "tla": cmd_tla, "guard-oracle": cmd_guard_oracle}.get(sub)
     if not fn: print(__doc__); sys.exit(2)
     sys.exit(fn(sys.argv[2:]))

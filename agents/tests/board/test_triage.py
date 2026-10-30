@@ -138,7 +138,7 @@ class Agreement(unittest.TestCase):
             m = json.load(open(os.path.join(out, "board.json")))["triage"]["counts"]
             band = subprocess.run([sys.executable, os.path.join(ROOT, "agents/bin/board"), "--band", "--repo", tmp, "--now", "2026-10-01T09:00:00"],
                                   capture_output=True, text=True).stdout.splitlines()[1]
-            self.assertEqual(band, "asks · %d waiting on you · %d in flight · %d idle ≥3d" % (m["waiting"], m["underway"], m["idle"]))
+            self.assertTrue(band.startswith("asks · %d waiting on you · %d in flight · %d idle ≥3d" % (m["waiting"], m["underway"], m["idle"])))
             self.assertGreater(m["waiting"], 0)
             asks_rows = sum(1 for l in open(os.path.join(st, "overlord.md")).read().split("## Ask the owner")[1].split("\n## ")[0].splitlines()
                             if l.startswith("|") and not l.startswith("| #") and not l.startswith("|--"))

@@ -5,11 +5,17 @@
 #       numbers agents/state/handoffs/<date>-<n>-<slug>.md, writes the front matter (from: = field 1 of star-ADJ, else star-LORD),
 #       commits it on main with commit-push (the open-check reads main), then PRINTS the pointer line for the adjutant to SendMessage
 #       to the star-COORD session — or says "no coordinator live" (bash cannot SendMessage; no model is spent here).
-#   handoff close <path>   status: closed, commit      handoff list   open handoffs (path · id · topic)
+#   handoff close <path>   status: closed, commit, consult the strategist (agents/lib/consult.sh)      handoff list   open handoffs (path · id · topic)
+#   handoff lint <file>...  refuse (exit 2) a file that spells the broadcast notify service or the other household device by name: H1 guards
+#       both literals, so handoff / ask / note / drift text writes "the broadcast service" and "the other device" (`new` runs the same check on its text)
 # Refused for the roles coordinator and strategist (a session cannot author what it acts on). Env: AGENTS_REPO (tests).
 set -euo pipefail
 REPO=${AGENTS_REPO:-/home/agent/framework}
 SD=$REPO/agents/state/sessions; HD=$REPO/agents/state/handoffs
+# Review 13: guard-bash H1 matches two literals (the no-sends rule); prose that spells them re-trips H1 when a worker prompt quotes the handoff. Same pattern as
+# H1_RE in agents/lib/handoff.py (test_role_guard pins the pair); written here too because this script runs without the lib (test trees copy bin/ only).
+H1_RE='notify[./]notify\b|second_phone'
+H1_ADVICE='write "the broadcast service" and "the other device" (CLAUDE.md spells each name once, that is enough)'
 die() { echo "handoff: $*" >&2; exit "${2:-1}"; }
 role=interactive   # role.sh: the tree's coordinator/strategist beats $AGENT_ROLE
 if [ -x "$REPO/agents/lib/role.sh" ]; then role=$("$REPO/agents/lib/role.sh" role 2>/dev/null || echo interactive)
@@ -35,6 +41,7 @@ new)
   [ -n "$from" ] || die "no star-ADJ or star-LORD session registered — nothing to put in from:"
   if [ "$words" = - ]; then wtxt=$(cat); else [ -f "$words" ] || die "words file not found: $words" 2; wtxt=$(cat "$words"); fi
   [ -n "$wtxt" ] || die "the owner's words are empty — a handoff carries them verbatim" 2
+  if grep -Eq -- "$H1_RE" <<<"$topic"$'\n'"$what"$'\n'"$oob"$'\n'"$go"$'\n'"$wtxt"; then die "refused: the text spells a name that H1 guards; $H1_ADVICE" 2; fi   # review 13: H1 prose
   mkdir -p "$HD"; today=$(date +%F)
   n=$(ls "$HD" 2>/dev/null | sed -n "s/^$today-\([0-9]*\)-.*/\1/p" | sort -n | tail -1); n=$(( ${n:-0} + 1 ))
   f=$HD/$today-$n-$slug.md
@@ -54,9 +61,18 @@ close)
   grep -q '^status: open$' "$f" || die "$f is not open" 1
   sed -i '0,/^status: open$/s//status: closed/' "$f"
   "$REPO/agents/bin/commit-push" -C "$REPO" -m "handoff closed: $(basename "$f" .md)" "$f" >&2 || die "commit failed — status changed locally only"
+  c="$(dirname "$(readlink -f "$0")")/../lib/consult.sh"; { [ -f "$c" ] && . "$c" && consult_strategist "$REPO" "handoff closed: $(basename "$f" .md)"; } || true   # 80-strategist-charter
   echo "closed $f";;
+lint)
+  [ $# -gt 0 ] || die 'usage: handoff lint <file>...' 2
+  rc=0
+  for f in "$@"; do
+    [ -r "$f" ] || { echo "handoff: $f: not readable" >&2; exit 2; }
+    if grep -Eq -- "$H1_RE" "$f"; then echo "handoff: $f: refused: the text spells a name that H1 guards; $H1_ADVICE" >&2; rc=2; fi
+  done
+  exit $rc;;
 list)
   for f in "$HD"/*.md; do [ -e "$f" ] || continue
     [ "$(frontval "$f" status)" = open ] && printf '%s\t%s\t%s\n' "$f" "$(frontval "$f" id)" "$(frontval "$f" topic)"; done; true;;
-*) die 'usage: handoff new|close|list (see the header)' 2;;
+*) die 'usage: handoff new|close|list|lint (see the header)' 2;;
 esac

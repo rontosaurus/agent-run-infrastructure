@@ -27,6 +27,7 @@
 # Log: agents/state/runs/finish-notices.log (one line per step).
 set -uo pipefail
 REPO=${FN_REPO:-/home/agent/framework}   # FN_REPO: tests only
+KUBECONFIG=$("$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh" path force) && export KUBECONFIG   # 80-fv-rbac: the Haiku wake child inherits the restricted identity
 id="${1:?usage: finish-notice <id> [--dry-run]}"; dry=0; [ "${2:-}" = --dry-run ] && dry=1
 [[ "$id" =~ ^[0-9]{2}-[a-z0-9-]+$ ]] || { echo "finish-notice: bad id" >&2; exit 2; }
 log="$REPO/agents/state/runs/finish-notices.log"; mkdir -p "$(dirname "$log")"

@@ -1,0 +1,68 @@
+# Tier T3 (dev/test tooling, no users, run on demand; rule 7). Image digests are the ones already cached on the node; no pull needed.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: oracle
+  namespace: fv-sandbox
+  labels: {app: fv-oracle}
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 7200
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001            # NOT 1000: a uid with no presence or files on the host
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  initContainers:
+    - name: python                # python 3.12 for `python3 -c` in generated commands, copied into an emptyDir mounted at /usr/local
+      image: python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+      command: ["/bin/sh", "-c", "cp -RP /usr/local/. /vol/local/"]
+      securityContext: &sc {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: "1", memory: 256Mi, ephemeral-storage: 400Mi}}
+      volumeMounts: [{name: local, mountPath: /vol/local}]
+    - name: strace                # unpack the gzipped host strace (too big for a ConfigMap raw) into an emptyDir the main container mounts read-only
+      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      command: ["/bin/sh", "-c", "gzip -dc /src/strace.gz > /dst/strace && chmod 555 /dst/strace"]
+      securityContext: *sc
+      resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: "1", memory: 128Mi, ephemeral-storage: 100Mi}}
+      volumeMounts: [{name: stracebin, mountPath: /src, readOnly: true}, {name: bin, mountPath: /dst}]
+  containers:
+    - name: oracle
+      image: ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+      command: ["/bin/sleep", "7200"]
+      env: [{name: HOME, value: /home/agent}]
+      securityContext: *sc
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 600Mi}}
+      volumeMounts:
+        - {name: local, mountPath: /usr/local, readOnly: true}
+        - {name: home, mountPath: /home}
+        - {name: tmp, mountPath: /tmp}
+        - {name: rancher-lib, mountPath: /var/lib/rancher}
+        - {name: rancher-etc, mountPath: /etc/rancher}
+        - {name: runuser, mountPath: /run/user}
+        - {name: out, mountPath: /oracle-out}
+        - {name: scripts, mountPath: /oracle/scripts, readOnly: true}
+        - {name: tree, mountPath: /oracle/tree, readOnly: true}
+        - {name: bin, mountPath: /oracle/bin, readOnly: true}
+        - {name: stracelib, mountPath: /oracle/lib, readOnly: true}
+        - {name: stubs, mountPath: /oracle/stubs, readOnly: true}
+  volumes:
+    - {name: local, emptyDir: {sizeLimit: 300Mi}}
+    - {name: home, emptyDir: {sizeLimit: 64Mi}}
+    - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+    - {name: rancher-lib, emptyDir: {sizeLimit: 8Mi}}
+    - {name: rancher-etc, emptyDir: {sizeLimit: 8Mi}}
+    - {name: runuser, emptyDir: {sizeLimit: 8Mi}}
+    - {name: out, emptyDir: {sizeLimit: 16Mi}}
+    - {name: scripts, configMap: {name: oracle-scripts, defaultMode: 0555}}
+    - {name: tree, configMap: {name: oracle-tree}}
+    - {name: stracebin, configMap: {name: oracle-strace}}
+    - {name: bin, emptyDir: {sizeLimit: 8Mi}}
+    - {name: stracelib, configMap: {name: oracle-stracelib, defaultMode: 0555}}
+    - {name: stubs, configMap: {name: oracle-stubs, defaultMode: 0555}}

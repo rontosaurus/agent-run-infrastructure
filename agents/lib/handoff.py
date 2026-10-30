@@ -3,6 +3,7 @@
 
   handoff.py check <path>          exit 0 = open, 1 = not (reason on stderr)
   handoff.py field <path> <key>    print one front-matter value of the MAIN blob (exit 1 if the handoff is not open)
+  handoff.py lint <path|->...      exit 1 + the advice when a file (or stdin) spells a name H1 guards (handoff / ask text; review 13)
 
 Open = the path resolves under $REPO/agents/state/handoffs/ ; the file is committed on `main` (git cat-file -e main:<rel>);
 the MAIN blob's front matter has `status: open` and a `from:` equal to field 1 of star-ADJ / star-LORD whose title (field 2)
@@ -29,6 +30,16 @@ def _run(args, **kw):
     return subprocess.run(args, timeout=left(), **kw)
 
 DEAD = {"dead", "exited", "stopped", "closed", "archived"}
+
+# Review 13 (80-review13): guard-bash H1 matches two literals (the no-sends rule) in any Bash command or worker prompt that also has a `>` or an
+# interpreter in it. Prose that SPELLS them (a prohibition sentence) re-trips H1 when a worker prompt quotes the handoff, so handoff / ask text never does.
+H1_RE = re.compile(r"notify[./]notify\b|second_phone")
+H1_ADVICE = 'write "the broadcast service" and "the other device" (CLAUDE.md spells each name once, that is enough)'
+
+
+def h1_refusal(text):
+    """None when `text` is clean, else the one-line refusal naming the advice."""
+    return f"refused: the text spells a name that H1 guards; {H1_ADVICE}" if H1_RE.search(text or "") else None
 
 
 def repo():
@@ -166,6 +177,18 @@ def main(argv):
             return 1
         print(fm.get(argv[2], ""))
         return 0
+    if len(argv) >= 2 and argv[0] == "lint":
+        bad = 0
+        for a in argv[1:]:
+            try:
+                why = h1_refusal(sys.stdin.read() if a == "-" else Path(a).read_text())
+            except OSError as e:
+                print(f"{a}: {e.strerror or e}", file=sys.stderr)
+                return 2
+            if why:
+                print(f"{'stdin' if a == '-' else a}: {why}", file=sys.stderr)
+                bad = 1
+        return bad
     print(__doc__, file=sys.stderr)
     return 2
 

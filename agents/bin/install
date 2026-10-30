@@ -4,6 +4,11 @@
 # The role guard is wired into settings.json ONLY by `install --wire-role-guard` (the owner's one hand step, 80-coordinator-live r3 12b): a plain
 # install copies the guard files but never touches the role-guard hooks. `install --check` prints `role-guard: wired|not wired` and does not
 # fail for not-wired; `install --wire-role-guard --check` fails when not wired. Test override: INSTALL_SETTINGS.
+# Host toolchain that `merge` needs for its formal-verification gate (80-fv-merge-gate; NOT placed by this script - rebuild after a host rebuild):
+#   ~/opt/tla     TLC + JRE         agents/fv/install.sh (pinned, user space)        -> `eval tla`
+#   ~/opt/fv-venv python venv       hypothesis==6.170.13 (agents/fv/requirements.freeze) -> `eval guard-oracle --regress`
+#   ns fv-sandbox pod `oracle`      agents/fv/oracle.sh up (brought up on demand by the regress run)
+# Missing = `merge` refuses a diff that needs the check, naming the reason and the --waive-fv command (fail closed).
 set -euo pipefail
 # argument gate (2026-10-26): runs before ANY side effect; `install --help` once ran a full install. Accepted flags only; --merge-settings
 # takes file paths after it, so the scan stops there.

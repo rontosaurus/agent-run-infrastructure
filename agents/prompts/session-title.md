@@ -25,9 +25,11 @@ verify", "AC not cooling"); if he only said hello, use `wake`.
 2. Read `agents/state/sessions/star-<ROLE>` (for ADJ also `star-LORD` while it exists — a session started before the rename) (runtime, git-ignored; one line `<session_id>\t<title>`).
    If it exists and names a different session whose stored title starts with `* `, call
    `set_session_title` on that id with the stored title minus its leading `* `. If that call fails
-   (archived or gone), ignore it.
+   (archived or gone), ignore it. Keep the star's token for step 4: `agents/bin/star --token <ROLE>` (`-` when there is none).
 3. `set_session_title` on this session: `* <ROLE> - <what>`.
-4. Write the star with `agents/bin/star <ROLE> <id> <title>` (it writes `<this id>\t* <ROLE> - <what>\t<cli session id>` to `agents/state/sessions/star-<ROLE>`; the coordinator cannot write that file directly) — **every** role (ADJ, LORD, MIND,
+4. Write the star with `agents/bin/star <ROLE> <id> <title> --expect <token>` (ADJ/MIND; F2, 2026-10-29: exit 3 = another session wrote the
+   star since step 2 — redo steps 2–4 once; a second exit 3 → retitle this session without `* `, stop and tell the owner. COORD/STRAT omit
+   `--expect` until their role guard allows it) (it writes `<this id>\t* <ROLE> - <what>\t<cli session id>` to `agents/state/sessions/star-<ROLE>`; the coordinator cannot write that file directly) — **every** role (ADJ, LORD, MIND,
    COORD, STRAT) writes the third field, its CLI session id (`agents/lib/role.sh sid`): liveness checks match that id, never the title, and a star
    without it reads as not live for the coordinator and the handoff check. COORD's and STRAT's `<what>` is the date.
 
@@ -40,8 +42,9 @@ A JOB titles itself `JOB - <what>` on start and touches no star file.
 
 When a session rotates (`agents/prompts/rotation.md`) the **star names the successor**: the successor is created titled
 `* <ROLE> - <what> (cont.)` (a JOB: `JOB - <what> (cont.)`), `agents/bin/rotate record` writes its id into
-`agents/state/sessions/star-<ROLE>`, and the predecessor becomes `✓ <ROLE> - <what>` and is archived at once. On start
-the successor skips step 2 (the star already names it); a topic change later drops `(cont.)`.
+`agents/state/sessions/star-<ROLE>`, and the predecessor becomes `✓ <ROLE> - <what>` and is archived at once. On its first turn
+the successor runs steps 2–4 all the same (step 2 demotes nobody when the star names it; step 4 adds field 3, which `rotate record`
+cannot know); a topic change later drops `(cont.)`.
 
 ## On close (every role — the last thing a session does)
 
@@ -51,7 +54,9 @@ push, a JOB's report written — and the owner has nothing further in it:
 0. ADJ / COORD / STRAT / MIND: answer `agents/prompts/debrief.md` (five questions) into
    `agents/state/debriefs/<date>-<role>-<sid8>.md` and commit it with the session's state (review 10, 2026-10-25).
 1. `set_session_title` on this session: replace the leading `* ` (or `? `, or nothing) with `✓ `.
-2. ADJ / COORD / STRAT / MIND: if `agents/state/sessions/star-<ROLE>` (ADJ: or `star-LORD`) names this session, delete that file.
+2. ADJ / MIND: `agents/bin/star --clear-if <ROLE> <this id>` (ADJ: and `--clear-if LORD`) — it deletes the file only if it still names this
+   session, in one locked step (F4: a read-then-`rm` deleted a new session's star). COORD / STRAT: `agents/bin/star --clear <ROLE>` instead of deleting
+   the file (their guard allows no delete; the tool clears the star only when its field 3 is this session's, so a live successor's star stays).
 3. Say so in the last message ("closed — ✓ in the list; the sweep archives it").
 4. Run `agents/bin/usage session` and put its output, verbatim in a code block, at the end of that last
    message — cost (API list-price equivalent), tokens, context now/peak, idle re-writes (the owner,

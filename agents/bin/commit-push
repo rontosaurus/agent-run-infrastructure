@@ -9,7 +9,9 @@
 #   5. verifies origin == forgejo == local, by ls-remote on both; says so if not.  NEVER forces anything.
 # Exit: 0 verified on both remotes · 1 commit/rebase/push failed (state left as it was, named) · 2 usage · 3 pushed but remotes disagree
 #       · 99 the lock stayed busy (nothing ran).
-# Test seams: STATUS_LOCK_FILE (status-lock), CP_REMOTES (default "origin forgejo").
+#   6. (80-strategist-charter) after the lock is released: if the commit added a dated Log bullet to a roadmap/specs/ file without touching
+#      that file's Status: line, consult the strategist (agents/lib/consult.sh: a debounced, detached reconcile; skipped for the strategist).
+# Test seams: STATUS_LOCK_FILE (status-lock), CP_REMOTES (default "origin forgejo"), STRATEGIST_CONSULT_BIN (consult.sh).
 set -uo pipefail
 repo=/home/agent/framework; w=60; msg=""
 while [ $# -gt 0 ]; do case "$1" in
@@ -18,8 +20,11 @@ while [ $# -gt 0 ]; do case "$1" in
 [ -n "$msg" ] && [ $# -gt 0 ] || { echo 'usage: commit-push [-C REPO] [-w SECS] -m "<message>" <path>…' >&2; exit 2; }
 for p in "$@"; do case "$p" in .|./|/|-A|--all|*'*'*|'') echo "commit-push: refused path '$p' — name explicit files or directories" >&2; exit 2;; esac; done
 here=$(dirname "$(readlink -f "$0")")
-if [ -z "${CP_INSIDE:-}" ]; then   # re-enter once under the lock
-  CP_INSIDE=1 exec "$here/status-lock" -w "$w" "$here/commit-push" -C "$repo" -w "$w" -m "$msg" -- "$@"
+if [ -z "${CP_INSIDE:-}" ]; then   # re-enter once under the lock; consult the strategist AFTER it is released (80-strategist-charter)
+  consult=$(mktemp)
+  CP_INSIDE=1 CP_CONSULT=$consult "$here/status-lock" -w "$w" "$here/commit-push" -C "$repo" -w "$w" -m "$msg" -- "$@"; rc=$?
+  if [ -s "$consult" ] && [ -f "$here/../lib/consult.sh" ]; then . "$here/../lib/consult.sh" && consult_strategist "$repo" "commit-push: spec Log moved, Status not ($(head -1 "$consult"))"; fi
+  rm -f "$consult"; exit $rc
 fi
 export GIT_LITERAL_PATHSPECS=1   # `:/`, `:(top)`, globs and `?` in a named path are literal file names, never pathspec magic
 g() { git -C "$repo" "$@"; }
@@ -67,6 +72,13 @@ if [ "$n_ahead" -gt "$made" ]; then echo "commit-push: also pushing $((n_ahead -
 if ! g push -q "${remotes[0]}" "$br" 2>"$tmp/push"; then
   echo "commit-push: push failed: $(tr '\n' ' ' <"$tmp/push" | cut -c1-200) — committed locally; check the remotes below" >&2; bad=1
 else bad=0; fi
+# 80-strategist-charter: a commit that added a dated Log bullet to a spec WITHOUT touching that spec's Status: line is the one spec edit the
+# strategist must hear about now (a session obeying rule 2 updates both and fires nothing); the outer call consults after the lock is released
+if [ $made = 1 ] && [ -n "${CP_CONSULT:-}" ]; then
+  g show -U0 --format= HEAD -- roadmap/specs 2>/dev/null | awk '/^\+\+\+ /{f=$2; next} /^---/{next}
+    /^\+[[:space:]]*[-*][[:space:]]*[*]*20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]/{if(f!="")b[f]=1}
+    /^[+-][^[:alnum:]]*Status:/{s[f]=1} END{for(k in b) if(!(k in s)){print k; exit}}' >"$CP_CONSULT" 2>/dev/null || true
+fi
 head=$(g rev-parse HEAD); mism=()
 for r in "${remotes[@]}"; do
   tip=$(g ls-remote "$r" "refs/heads/$br" 2>/dev/null | cut -f1)

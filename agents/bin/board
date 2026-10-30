@@ -208,7 +208,7 @@ def read_costs(path):
     try:
         for i, l in enumerate(open(path, encoding="utf-8")):
             c = l.rstrip("\n").split("\t")
-            if i == 0 or len(c) < 5:
+            if i == 0 or len(c) < 5 or (len(c) > 6 and c[6] == "reserved"):   # a reservation is not spend (F5: dispatch's settle row is)
                 continue
             try:
                 v = float(c[4])
@@ -289,14 +289,91 @@ def git_touched(tmap, paths):
 
 
 def ceiling(repo):
-    exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ceiling")
-    if os.path.abspath(repo) != DEFAULT_REPO or not os.access(exe, os.X_OK):
+    exe = os.environ.get("BOARD_CEILING_EXE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "ceiling")  # BOARD_CEILING_EXE: tests
+    if (os.path.abspath(repo) != DEFAULT_REPO and not os.environ.get("BOARD_CEILING_EXE")) or not os.access(exe, os.X_OK):
         return None
     try:
         r = subprocess.run([exe, "--json"], capture_output=True, text=True, timeout=10)  # exit 1 == spent; JSON still printed
         return json.loads(r.stdout)
     except Exception:
         return None
+
+
+def ceiling_live(repo):
+    """`ceiling --live --json` -> {usd_used, usd_ceiling, spent}, or None when the live seats' cap cannot be read (no live seats)."""
+    exe = os.environ.get("BOARD_CEILING_EXE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "ceiling")  # BOARD_CEILING_EXE: tests
+    if (os.path.abspath(repo) != DEFAULT_REPO and not os.environ.get("BOARD_CEILING_EXE")) or not os.access(exe, os.X_OK):
+        return None
+    try:
+        r = subprocess.run([exe, "--live", "--json"], capture_output=True, text=True, timeout=10)  # exit 1 == spent; JSON still printed
+        j = json.loads(r.stdout)
+        return {"usd_used": float(j["live_usd"]), "usd_ceiling": j["live_cap"], "spent": bool(j["spent"])}
+    except Exception:
+        return None
+
+
+def binding_ceiling(unatt, live):
+    """The ceiling that actually holds dispatches: live when it is spent, else unattended when it is spent, else the one with less headroom.
+    -> {"which": "live"|"unattended", "usd_used", "usd_ceiling", "spent"} or None."""
+    cands = []
+    for which, c in (("unattended", unatt), ("live", live)):
+        try:
+            if c:
+                cands.append(dict(which=which, usd_used=float(c["usd_used"]), usd_ceiling=c["usd_ceiling"], spent=bool(c["spent"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not cands:
+        return None
+    spent = [c for c in cands if c["spent"]]
+    if spent:
+        return spent[-1]  # live before unattended
+    return min(cands, key=lambda c: float(c["usd_ceiling"]) - c["usd_used"])
+
+
+def held_handoffs(st, parsed=None):
+    """Open handoffs not yet dispatched: status open and an id that no row of overlord.md carries ('-' ids have no initiative to be dispatched as)."""
+    try:
+        text = open(os.path.join(st, "overlord.md"), encoding="utf-8").read()
+    except OSError:
+        text = ""
+    n = 0
+    hd = os.path.join(st, "handoffs")
+    try:
+        names = sorted(os.listdir(hd))
+    except OSError:
+        return 0
+    for f in names:
+        if not f.endswith(".md"):
+            continue
+        try:
+            head = open(os.path.join(hd, f), encoding="utf-8").read(2000).split("\n---", 2)[0]
+        except OSError:
+            continue
+        stt = re.search(r"^status:\s*(\S+)", head, re.M)
+        if not stt or stt.group(1) != "open":
+            continue
+        i = re.search(r"^id:\s*(\S+)", head, re.M)
+        i = i.group(1) if i else "-"
+        if i == "-" or i not in text:
+            n += 1
+    return n
+
+
+def oldest_ask(rows, now):
+    """The Ask the owner row asked longest ago -> {n, age_days, reply} (reply = the row's 'reply: "…"' phrase, '' if none) or None."""
+    best = None
+    for r in rows:
+        w = triage.parse_when(r.get("asked", ""), now)
+        if w is None:
+            continue
+        if best is None or w < best[0]:
+            best = (w, r)
+    if best is None:
+        return None
+    w, r = best
+    n = re.sub(r"[*`#\s]", "", r["#"])
+    m = re.search(r"reply:\s*(\"[^\"]+\"(?:\s*/\s*\"[^\"]+\")*)", r.get("what", ""))
+    return {"n": n, "age_days": max(0, (now.replace(tzinfo=None) - w).days), "reply": m.group(1) if m else ""}
 
 
 def read_tick(path):
@@ -510,6 +587,9 @@ def band(repo, now):
         parsed = parse_state(open(os.path.join(st, "overlord.md"), encoding="utf-8").read(), errs)
         tri = triage.compute(repo, parsed["tables"]["Open initiatives"], parsed["tables"]["Ask the owner"], now)["counts"]
         asks = "%d waiting on you · %d in flight · %d idle ≥%dd" % (tri["waiting"], tri["underway"], tri["idle"], triage.IDLE_DAYS)
+        oa = oldest_ask(parsed["tables"]["Ask the owner"], now)
+        if oa:
+            asks += " · oldest #%s %dd%s" % (oa["n"], oa["age_days"], (" " + oa["reply"]) if oa["reply"] else "")
     except Exception:
         asks = "?"
     try:
@@ -911,11 +991,14 @@ def build(repo, now, agents=None):
         foot_line = scrub_any(topics_reg.foot(repo, tps), h3)
     except Exception:  # noqa: BLE001
         tps_out, foot_line = [], ""
+    unatt_ceiling, live_ceiling = ceiling(repo), ceiling_live(repo)
     return {
         "topics": tps_out, "foot": foot_line,
         "rendered": now.strftime("%Y-%m-%dT%H:%M:%S"), "rendered_epoch": int(now.timestamp()),
         "last_wake": shorten(parsed["last_wake"], 140), "asks_open": asks_open,
-        "tick": tick, "ceiling": ceiling(repo), "plan": plan_with_extra(st, now),
+        "tick": tick, "ceiling": unatt_ceiling, "ceiling_live": live_ceiling,
+        "ceiling_binding": binding_ceiling(unatt_ceiling, live_ceiling), "held_handoffs": held_handoffs(st),
+        "oldest_ask": oldest_ask(parsed["tables"]["Ask the owner"], now), "plan": plan_with_extra(st, now),
         "errors": errors, "cards": cards, "strategist": strat, "triage": tri, "agents": agents,
         "framework": read_framework(st, now, h3), "review": review, "alarms": alarms,
     }, files
@@ -1282,18 +1365,27 @@ def render_triage(m):
         lane("underway", "In flight", "the framework owns the next step"), idle_sec)
 
 
+def _oldest_txt(o):
+    return (" · oldest #%s %dd%s" % (o["n"], o["age_days"], (" " + o["reply"]) if o.get("reply") else "")) if o else ""
+
+
 def render_html(m):
     p = []
     ts = m["rendered"].replace("T", " ")
     strip = ['<span class="pill"><span id="rendered" data-epoch="%d">rendered <b>%s</b></span></span>' % (m["rendered_epoch"], ts),
              '<span class="pill">last wake <b>%s</b></span>' % html.escape(m["last_wake"] or "unknown"),
-             '<span class="pill">open asks <b>%d</b></span>' % m["asks_open"]]
+             '<span class="pill">open asks <b>%d</b>%s</span>' % (m["asks_open"], html.escape(_oldest_txt(m.get("oldest_ask"))))]
     t = m.get("tick")
     strip.append('<span class="pill">last tick <b>%s</b></span>' % (html.escape("%s · %s · %s" % (t["finished"][:16].replace("T", " ") or "?", t["mode"], t["subtype"])) if t else "no tick yet"))
     cg = m["ceiling"]
     if cg:
         strip.append('<span class="pill">today attended <b>%s</b></span>' % money(cg["attended_usd"]))
-        strip.append('<span class="pill%s">unattended <b>%s of %s</b></span>' % (" bad" if cg["spent"] else "", money(cg["usd_used"]), money(cg["usd_ceiling"])))
+    bd = m.get("ceiling_binding")
+    if bd:
+        held = m.get("held_handoffs") or 0
+        strip.append('<span class="pill%s" id="ceiling">%s <b>%s of %s</b>%s%s</span>' % (
+            " bad" if bd["spent"] else "", "live roles" if bd["which"] == "live" else "unattended", money(bd["usd_used"]), money(bd["usd_ceiling"]),
+            " SPENT" if bd["spent"] else "", (" · <b>%d</b> handoff%s held" % (held, "" if held == 1 else "s")) if held else ""))
     pl = m["plan"]
     if pl:
         pro = round(pl["pro_eq"] * 100)
@@ -1407,13 +1499,13 @@ function distilPl(d){
 function distil(d){
  d=d&&typeof d==='object'?d:{};var s=d.strategist&&typeof d.strategist==='object'?d.strategist:{};var n=s.next&&typeof s.next==='object'?s.next:{};
  var fw=obj(d.framework),sg=fw.strategist&&typeof fw.strategist==='object'?fw.strategist:null,co=fw.coordinator&&typeof fw.coordinator==='object'?fw.coordinator:null;
- var cards=arr(d.cards).filter(function(c){return c&&typeof c==='object'});var t=d.tick,c=d.ceiling,p=d.plan;
+ var cards=arr(d.cards).filter(function(c){return c&&typeof c==='object'});var t=d.tick,c=d.ceiling,bd=d.ceiling_binding,p=d.plan;
  return{epoch:Number(d.rendered_epoch)||0,now:clean(n.now),deck:clean(n.deck),week:clean(n.week),nextH:Number(n.age_hours)||0,
   pri:arr(s.priorities).filter(function(r){return r&&typeof r==='object'}).map(function(r){return{n:txt(r['#']),slot:txt(r.slot).replace(/[^a-z-]/g,''),what:clean(r.what),next:clean(r['next (who)']),a:r._anchor}}),
   asks:Number(d.asks_open)||0,open:cards.filter(function(x){return x.col==='open'}).length,
   acts:cards.filter(function(x){return x.col==='autonomous'&&x.kind==='act'}).length,
   tick:t&&typeof t==='object'?(txt(t.finished).slice(5,16).replace('T',' ')+' '+txt(t.mode)+' '+txt(t.subtype)).trim():'none',
-  ceil:c&&typeof c==='object'?'$'+(Number(c.usd_used)||0).toFixed(2)+'/$'+txt(c.usd_ceiling)+(c.spent?' SPENT':''):'',
+  ceil:bd&&typeof bd==='object'?(bd.which==='live'?'live ':'')+'$'+(Number(bd.usd_used)||0).toFixed(2)+'/$'+txt(bd.usd_ceiling)+(bd.spent?' SPENT':'')+(Number(d.held_handoffs)>0?' · '+Number(d.held_handoffs)+' held':''):c&&typeof c==='object'?'$'+(Number(c.usd_used)||0).toFixed(2)+'/$'+txt(c.usd_ceiling)+(c.spent?' SPENT':''):'',
   plan:p&&typeof p==='object'?'5h '+pct(p.five_hour)+' · 7d '+pct(p.seven_day):'',
   arc:arr(s.arc).filter(function(a){return a&&typeof a==='object'&&a.alarms&&a.alarms!=='—'}).map(function(a){return txt(a.spec)+' '+txt(a.alarms)}),
   strat:sg?{run:txt(sg.last_run),ok:txt(sg.last_ok),rc:typeof sg.rc==='number'?sg.rc:null,mode:txt(sg.mode).replace(/[^a-z-]/g,'')}:null,
@@ -1597,6 +1689,9 @@ def main():
     else:
         os.makedirs(a.out, mode=0o755, exist_ok=True)
     if a.pipelines_only:   # no board lock: it takes seconds (kubectl execs) and write_atomic keeps the file whole; the oneshot unit cannot overlap itself
+        # 80-fv-rbac: the pipelines block only does `kubectl exec` in media/games and reads — the restricted identity covers it (a drift line is logged while its file is absent)
+        os.environ["KUBECONFIG"] = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "kubeenv.sh"), "path", "force"],
+                                                  capture_output=True, text=True, timeout=10).stdout.strip() or "/home/agent/.kube/agent-headless.config"
         h3 = load_h3(a.repo)
         pl = build_pipelines(a.repo, now, h3, a.pipelines_cache)
         if secretish(h3, json.dumps(pl)):

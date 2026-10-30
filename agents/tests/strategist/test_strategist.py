@@ -78,9 +78,13 @@ class Lint(unittest.TestCase):
 
     def test_row_missing_slot_fails(self):
         def m(st):
-            p = os.path.join(st, "priorities.md")
-            t = open(p).read().replace("| reply |", "|  |", 1)
-            open(p, "w").write(t)
+            p = os.path.join(st, "priorities.md")   # blank the slot cell of the first body row (the live seed no longer holds a `reply` row)
+            ls = open(p).read().split("\n")
+            i = next(n for n, l in enumerate(ls) if l.startswith("|") and l.count("|") > 6 and not l.startswith("| #") and "---" not in l)
+            cells = ls[i].split("|")
+            cells[2] = " "
+            ls[i] = "|".join(cells)
+            open(p, "w").write("\n".join(ls))
         rc, out = self.lint_with(m)
         self.assertEqual(rc, 1)
         self.assertIn("slot ''", out)

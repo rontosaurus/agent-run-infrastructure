@@ -9,7 +9,9 @@ now a by-product of running the checks.
 
 Result per row:
   PASS     Expected is a short literal (or "no output") and the output matches it
-  FAIL     the command exited non-zero, or a literal Expected is absent from the output
+  FAIL     a literal Expected is absent from the output (2026-10-29: the exit status is NOT the verdict - a non-zero rc with the Expected matched is PASS, the rc noted in Actual;
+           a leading `1` followed by a parenthetical note is read as just `1`; output is decoded errors="replace", so invalid UTF-8 never crashes a row)
+  TIMEOUT  the row ran past its timeout (default 120 s; a row that says `(long)` in its claim or Verify cell gets 900 s). Not a FAIL: merge treats it like REFUSED (goes up / waivable), never as PASS
   PASS/FAIL  CONTAINS MODE (2026-10-26, review 11): an Expected cell that starts with `~` or `contains:` is a substring match - the text after
            the prefix (backticks stripped) must appear in the output, case-insensitive, whitespace collapsed. Use it when the wording around
            the fact varies ("gates 230/230" vs "230/230 gates match"): `~230/230`. Several parts: `~a` `~b` (all must appear). Exit codes
@@ -21,26 +23,83 @@ Only read-only commands are run; every command runs with cwd = the worktree (or 
 ROLED callers (agents/lib/role.sh → coordinator/strategist, or $AGENT_ROLE set — 2026-10-26 #3): every command must ALSO pass the role
 guard's read allowlist and credential checks (role-guard.py bash_checks, read-only subagent rules) or the row is REFUSED — a report row
 cannot `cat` a credential or GET the LAN through a coordinator's verify. Unroled attended callers keep the blocklist alone.
+ROLED callers' read-only kubectl rows are REWRITTEN to agents/bin/kread before the allowlist check (review 13, 2026-10-28 - the merge wall: the
+coordinator's only cluster reach is kread, so 4 of 6 quarantine rows came back REFUSED for a command it could have run as kread):
+  kubectl [-n NS|--namespace NS|--namespace=NS|-A] get|describe <resource> [name] [-l SEL] [-o wide] [--no-headers]
+      -> kread get|describe <resource> [name] [-n NS|-A] [-l SEL] [--wide]     (--no-headers -> `| grep -vE '<header line>'` straight after kread)
+  kubectl [-n NS] logs <target> --tail N [--since D] [-c C] [--previous]       -> kread logs <target> [-n NS] --tail N [--since D] [-c C] [--previous]
+a trailing `| grep|head|tail|wc ...` pipe stays; a `2>/dev/null` / `2>&1` on the kubectl part is dropped (kread folds stderr into stdout itself,
+and the guard's parser reads the redirect as a stray argument). Only what kread itself accepts is rewritten (its
+lowercase resource list, name/selector/duration shapes, --tail 1..500, no describe on a workload kind); everything else - exec, -o jsonpath/
+json/yaml/name, diff, --raw, --template, secrets/configmaps, logs WITHOUT --tail (kread's default 200 lines is a smaller window than kubectl's
+whole log, so a "0 matches" would be a false PASS) - is left as written and REFUSED as before. The rewritten command is checked by the same role
+guard as any other, run, and shown in the record's Actual cell as `via kread: ...`. Unroled callers are never rewritten.
+--no-headers: kread folds stderr into stdout, so a one-line kubectl error (Forbidden, Timeout, ServiceUnavailable) is LINE 1 - `tail -n +2` would
+drop it and let an absence check ("grep -v Running", expect no output) PASS where a direct run fails. The header is therefore removed by what it
+is (a first column of NAME / NAMESPACE NAME / LAST SEEN), never by position. And a via-kread row whose Expected is an ABSENCE (`no output`,
+empty, none, `0`) is never PASS - at best CHECK: kread's redactor and its 200 KB cap can remove the very text an absence check looks for.
+R4 (2026-10-28, security read 3): (1) a bare-integer Expected is a NUMBER - the stripped output must equal it (or contain it as a whole number), so `0` does not
+pass on `10` and a true `grep -c` zero (exit 1) does pass; (2) for ANY row whose first word is kubectl or kread (bare, relative or absolute path), roled or
+not, the first stage runs on its own: a non-zero exit FAILs the row unless the row said `2>&1`, or the Expected's own text appears in that stage's output
+(a failure word used in passing excuses nothing); kread get/describe rows also lose kubectl's stderr-only lines (`No resources found`, `Warning:`) before
+the next stage, and an absence Expected (`no output`, `0`) through kread is CHECK; (3) in a ROLED record the claim and the Actual have the guard's
+attended tokens neutralised (`by hand` -> `by·hand`), since a git subject or a report claim must not make a coordinator's record "attended"; (4) WRITES also
+refuses the missed kubectl/git/systemctl verbs and every way curl, wget, httpie or a mailer sends (a re-verify must never re-send).
+Records now carry `caller: <role> · <ISO ts>` under the title (agents/bin/merge reads it: an attended caller's PASS can stand in for a
+roled merge's REFUSED row, agents/lib/merge_attended.py).
 """
-import importlib.util, os, re, subprocess, sys, datetime, pathlib
+import importlib.util, os, re, shlex, subprocess, sys, datetime, pathlib
+from typing import NamedTuple
 
 REPO = pathlib.Path(os.environ.get("AGENTS_REPO", "/home/agent/framework"))
 SELF = pathlib.Path(__file__).resolve().parent.parent.parent
 OUT = REPO / "agents/state/evals/reports"
 
 # mutation shapes — refuse. Writes under /tmp and to /dev/null are allowed (exercise attestations build venvs there).
+# R3 #17: a tool's options may sit between its name and the verb (`kubectl -n x delete`, `git -C <path> push`, `systemctl --user restart`, `helm -n x upgrade`):
+# up to eight `-o` / `--option[=v]` tokens, each with an optional value token; the engine tries the value both ways, so `-A delete` is read as flag + verb.
+_OPTS = r"(?:\s+-{1,2}[^\s;|&]+(?:\s+[^\s;|&-][^\s;|&]*)?){0,8}"
+_BODY = r"(?:POST|PUT|PATCH|DELETE)"
 WRITES = re.compile(
-    r"\bkubectl\s+(apply|delete|patch|scale|create|edit|rollout|label|annotate|cordon|drain|taint|set)\b"
-    r"|\bhelm\s+(install|upgrade|uninstall|delete|rollback)\b"
-    r"|\bsystemctl\s+(start|stop|restart|enable|disable|mask|unmask|reload|daemon-reload)\b"
-    r"|\bgit\s+(push|commit|merge|rebase|reset|checkout|switch|stash|clean|tag|rm|mv|add)\b"
-    r"|\bcurl\b[^|;]*(-X\s*(POST|PUT|PATCH|DELETE)\b|--data\b|\s-d\s|--upload-file)"
+    r"\bkubectl" + _OPTS + r"\s+(apply|delete|patch|scale|create|edit|rollout|label|annotate|cordon|uncordon|drain|taint|set|run|replace|expose|autoscale|debug)\b"
+    r"|\bhelm" + _OPTS + r"\s+(install|upgrade|uninstall|delete|rollback)\b"
+    r"|\bsystemctl" + _OPTS + r"\s+(start|stop|restart|try-restart|enable|disable|mask|unmask|reload|daemon-reload|kill|isolate|edit|set-property)\b"
+    r"|\bgit" + _OPTS + r"\s+(push|commit|merge|rebase|reset|checkout|switch|stash|clean|tag|rm|mv|add|pull|restore|cherry-pick|revert|apply|am|worktree|update-ref|config)\b"
+    # R4 #25: `git branch` deleting, renaming, copying, forcing or re-pointing a branch (the listing forms -a -r -v --list --show-current stay readable)
+    r"|\bgit" + _OPTS + r"\s+branch\b[^;|&]*?\s(?:-[a-z]*[dmcfu][a-z]*|--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream|--edit-description)\b"
+    # R4 #26 (the no-sends rule class: a re-verify must never re-send): every curl way of sending a body - -X/--request METHOD, --data*/--json/--form/--upload-file,
+    # and the short ones in a cluster (-d'x', -d@f, -sd, -F, -T; case-SENSITIVE: -D is a header dump and -f/-t are not senders)
+    r"|\bcurl\b[^|;]*(?:-X\s*" + _BODY + r"\b|--request[=\s]\s*" + _BODY + r"\b|--(?:data|json|form|upload-file)\b|(?-i:\s-[A-Za-z0-9]*[dFT]))"
+    r"|\bwget\b[^|;]*(?:--post-data|--post-file|--body-data|--body-file|--method[=\s]\s*" + _BODY + r"\b)"
+    r"|\b(?:http|https|xh|xhs)\s+(?:[^|;]*\s)?" + _BODY + r"\b"
+    r"|(?:^|[;&|(])\s*(?:(?:sudo|env|xargs|nohup|exec|command)\s+)*(?:\S*/)?(?:mail|mailx)\s"
+    r"|\b(?:sendmail|msmtp|mosquitto_pub)\b"
     r"|\bsed\s+-i\b|\b(chmod|chown|mkfs(\.[a-z0-9]+)?|mount|umount|dd|reboot|shutdown|poweroff|ipmitool)\b"
     r"|\b(rm|mv|cp|rsync|ln)\s+(?![^;|&]*\/tmp\/)"
     r"|(^|[^0-9&])>>?\s*(?!\/tmp\/|\/dev\/null|&)[^\s&]"
     r"|\bbws\s+secret\s+(create|edit|delete)\b", re.I)
-PLACEHOLDER = re.compile(r"<[a-zA-Z][a-zA-Z0-9_-]*>")
+PLACEHOLDER = re.compile(r"(?<![<>=\-])<[a-zA-Z][a-zA-Z0-9_-]*>")
+def placeholder_in(cmd):
+    """An unresolved <wt>/<id> placeholder - not `<b>` inside a quoted string, `2>&1`, `->` or a heredoc `<<EOF`."""
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", "''", cmd)
+    return PLACEHOLDER.search(bare)
+FAILURE_WORDS = re.compile(r"exit\s*[1-9]|refus|error|fail|non-?zero|rc=[1-9]", re.I)   # an Expected that names a failure (judge's own test, shared)
 NO_OUTPUT = re.compile(r"^\s*[`\"']?(no output|empty|nothing|\(none\)|none|no matches?)[`\"']?\s*$", re.I)
+
+def split_cells(line):
+    """Split a table line on pipes that are neither escaped (`\\|`) nor inside a backtick span (`jq '.a|b'`). A line with an odd number of
+    backticks cannot be paired, so it falls back to splitting on unescaped pipes only."""
+    if line.count("`") % 2: return re.split(r"(?<!\\)\|", line)
+    cells, cur, inside, i = [], [], False, 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and line[i + 1:i + 2] == "|": cur.append("\\|"); i += 2; continue
+        if c == "`": inside = not inside
+        if c == "|" and not inside: cells.append("".join(cur)); cur = []
+        else: cur.append(c)
+        i += 1
+    cells.append("".join(cur))
+    return cells
 
 def rows(text):
     m = re.search(r"^## Attestations\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
@@ -49,7 +108,7 @@ def rows(text):
     for line in m.group(1).splitlines():
         if not line.startswith("|"): continue
         # split on unescaped pipes only — commands inside backticks carry `\|` for their shell pipes
-        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        cells = [c.strip().replace("\\|", "|") for c in split_cells(line.strip().strip("|"))]
         if len(cells) < 3 or cells[0].lower() == "claim" or set(cells[0]) <= set("-: "): continue
         out.append(cells[:3])
     return out
@@ -59,33 +118,60 @@ def command_of(cell):
     if spans: return max(spans, key=len) if len(spans) > 1 and any(" " not in s for s in spans) else " ; ".join(spans)
     return cell if cell and cell not in ("—", "-") else ""
 
+LONG_RE = re.compile(r"\(long\)", re.I)
+LONG_TIMEOUT = 900
+
+def lead_span(expected):
+    """`1` (prose with `other` spans): when a cell opens with a backticked value and the rest is a parenthetical or dash note, the value is the Expected."""
+    m = re.match(r"^\s*`([^`]+)`\s*(?:[(\u2014\u2013]|-\s|;\s|\u2192).*$", expected, re.S)
+    return "`%s`" % m.group(1) if m else expected
+
 def judge(cmd, expected, cp):
+    """Exit status is not the verdict (2026-10-29): a row passes on its Expected match, whatever the command's rc (`grep -c` prints 0 and exits 1; a checker
+    prints its result and exits 2). A non-zero rc with NO match is still a FAIL. The caller notes the rc in Actual."""
+    r = judge_text(cmd, expected, cp)
+    if r == "CHECK" and cp.returncode != 0: return "FAIL"
+    return r
+
+def judge_text(cmd, expected, cp):
     out = (cp.stdout or "") + (cp.stderr or "")
+    expected = lead_span(expected)
     exp = expected.strip().strip("`").strip()
     m = re.match(r"^(?:~|contains:)\s*(.*)$", expected.strip().lstrip("`"), re.S | re.I)   # contains mode: substring(s), case-insensitive, whitespace collapsed
     if m:
         parts = [p.strip() for p in re.findall(r"`~?(?:contains:)?\s*([^`]+)`", expected)] or [m.group(1).strip().strip("`")]
         norm = lambda t: re.sub(r"\s+", " ", t).lower()
-        ok = all(norm(p) in norm(out) for p in parts if p)
-        if cp.returncode != 0 and not re.search(r"exit\s*[1-9]|refus|error|fail|non-?zero|rc=[1-9]", exp, re.I): return "FAIL"
-        return "PASS" if ok else "FAIL"
+        return "PASS" if all(norm(p) in norm(out) for p in parts if p) else "FAIL"
     if NO_OUTPUT.match(exp):
         return "PASS" if not out.strip() else "FAIL"
-    if cp.returncode != 0 and not re.search(r"exit\s*[1-9]|refus|error|fail|non-?zero|rc=[1-9]", exp, re.I):
-        return "FAIL"
+    if re.fullmatch(r"\d+", exp):   # R4 #22: a bare integer is a number, not a substring (`0` is not in `10`, `1` not in `21`)
+        s = out.strip()
+        if s == exp: return "PASS"
+        if re.fullmatch(r"\d+", s): return "FAIL"                                                      # a bare number, and not this one
+        return "PASS" if re.search(r"(?<![\d.])%s(?![\d.])" % exp, out) else "CHECK"                  # inside text: only as a whole number
     literal = re.findall(r"`([^`]+)`", expected)
     if literal and all(l in out for l in literal): return "PASS"
     if literal and len(literal) == 1 and literal[0] not in out: return "FAIL"
     if len(exp) <= 40 and exp and exp in out: return "PASS"
     return "CHECK"
 
+_ROLE_SH = []
+def role_sh():   # what agents/lib/role.sh says (its answer already folds in $AGENT_ROLE); None = it could not be run
+    if not _ROLE_SH:
+        try:
+            _ROLE_SH.append(subprocess.run([str(SELF / "agents/lib/role.sh"), "role"], capture_output=True, text=True, errors="replace", timeout=10).stdout.strip())
+        except Exception:
+            _ROLE_SH.append(None)
+    return _ROLE_SH[0]
+
 def roled():
     if os.environ.get("AGENT_ROLE", "").strip(): return True
-    try:
-        r = subprocess.run([str(SELF / "agents/lib/role.sh"), "role"], capture_output=True, text=True, timeout=10).stdout.strip()
-    except Exception:
-        return True   # cannot tell: strict
+    r = role_sh()
+    if r is None: return True   # cannot tell: strict
     return r in ("coordinator", "strategist")
+
+def caller():   # the `caller:` header of the record (agents/bin/merge: an attended caller's PASS can stand in for a roled merge's REFUSED row)
+    return role_sh() or os.environ.get("AGENT_ROLE", "").strip() or "unknown"
 
 def guard():
     spec = importlib.util.spec_from_file_location("role_guard", SELF / "agents/hooks/role-guard.py")
@@ -101,6 +187,189 @@ def guard_refusal(rg, cmd, cwd):   # None = the read allowlist passes; else the 
     except ValueError as e:
         return f"unparseable ({e})"
 
+# --- kubectl -> kread for roled callers (review 13, 2026-10-28) ---------------------------------------------------------------------
+# KREAD_RES is kread's own `case "$res"` list and KREAD_NO_DESCRIBE its describe-on-a-workload refusal (test_verify_kread.py compares both with the
+# file); the regexes are kread's argument checks. A row is rewritten only when every part of it fits - kread's refusal would otherwise turn a
+# REFUSED row into a FAIL (and an exit status lost in a pipe into a false PASS).
+KREAD_RES = frozenset(("pods pod po deployments deployment deploy statefulsets statefulset sts daemonsets daemonset ds replicasets replicaset rs "
+                       "services service svc endpoints ep ingresses ingress ing jobs job cronjobs cronjob cj events event ev nodes node no "
+                       "namespaces namespace ns persistentvolumeclaims persistentvolumeclaim pvc persistentvolumes persistentvolume pv "
+                       "networkpolicies networkpolicy netpol horizontalpodautoscalers hpa").split())
+KREAD_NO_DESCRIBE = frozenset(("pods pod po deployments deployment deploy statefulsets statefulset sts daemonsets daemonset ds replicasets "
+                               "replicaset rs jobs job cronjobs cronjob cj").split())
+# kread folds stderr into stdout and a shell pipeline returns its LAST stage's status, so under --no-headers the lines kubectl keeps on stderr would be
+# COUNTED by a trailing `wc -l` (R3 #13): "No resources found in X namespace." and `Warning:` are dropped with the header, by what they are. Errors are not
+# filtered - they come with a non-zero kread exit, which fails the row (see KreadRow / the run loop).
+HEADER_RE = r"^(NAMESPACE +)?(NAME|LAST SEEN)( |$)"
+NOISE_RE = r"^No resources found|^Warning:"
+FILTER_NOHDR = "grep -vE '%s|%s'" % (HEADER_RE, NOISE_RE)       # --no-headers
+FILTER_NOHDR_ERRPIPE = "grep -vE '%s'" % HEADER_RE              # --no-headers 2>&1: the row asked for stderr in the pipe, so only the header goes
+FILTER_SHOWN = "grep -vE <header/notice lines>"                  # the record's table cannot carry the regex's pipes
+# ABSENCE_WHY lands in the record: it must match none of the role guard's attended-attribution tokens (test_verify_kread pins that against role-guard.py's ATT_RE)
+ABSENCE_WHY = ("CHECK: absence expected via kread - kread redacts credential-shaped text, caps output at 200 KB and folds stderr into stdout, "
+               "so an empty/zero result cannot be trusted; confirm with an unroled kubectl run")
+KREAD_PIPES = frozenset(("grep", "head", "tail", "wc"))   # the trailing filters that may follow the rewritten command
+RE_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+RE_SEL = re.compile(r"[A-Za-z0-9._/=,-]{1,200}")
+RE_TARGET = re.compile(r"((deploy|deployment|job|statefulset|daemonset)/)?[a-z0-9][a-z0-9.-]{0,252}")
+RE_TAIL = re.compile(r"[1-9][0-9]{0,2}")
+RE_SINCE = re.compile(r"[1-9][0-9]{0,3}[smh]")
+KV_FLAGS = {"-n": "ns", "--namespace": "ns", "-l": "sel", "--selector": "sel", "-o": "out", "--output": "out",
+            "--tail": "tail", "--since": "since", "-c": "ctr", "--container": "ctr"}
+BOOL_FLAGS = {"-A": "all", "--all-namespaces": "all", "--no-headers": "nohdr", "--previous": "prev", "-p": "prev"}
+
+def absence_expected(expected):
+    """True when the Expected cell asks for nothing / zero: `no output`, empty, none, `0`, `~0`, `0 matches` ..."""
+    e = re.sub(r"^(?:~|contains:)\s*", "", expected.strip().strip("`").strip(), flags=re.I).strip().strip("`").strip()
+    return bool(NO_OUTPUT.match(e)) or re.match(r"(?:0|zero)(?:\s.*)?$", e, re.I) is not None
+
+def pipe_stages(cmd):
+    """Split a one-line command at its unquoted single pipes. None if anything else shell-active shows up outside quotes (; & < > ( ) { } $ ` \\,
+    a newline, `||`) - except a `2>/dev/null` / `2>&1` token - or if a double-quoted part expands ($ ` \\)."""
+    stages, cur, q, i = [], [], None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if q:
+            if c == q: q = None
+            elif q == '"' and c in "$`\\": return None
+            cur.append(c)
+        elif c in "'\"": q = c; cur.append(c)
+        elif c == "|":
+            if cmd[i + 1:i + 2] == "|": return None
+            stages.append("".join(cur)); cur = []
+        elif c == "2" and (i == 0 or cmd[i - 1].isspace()) and re.match(r"2>(/dev/null|&1)(\s|\||$)", cmd[i:]):
+            tok = re.match(r"2>(/dev/null|&1)", cmd[i:]).group(0); cur.append(tok); i += len(tok); continue
+        elif c in ";&<>(){}$`\\\n\r": return None
+        else: cur.append(c)
+        i += 1
+    if q: return None
+    stages.append("".join(cur))
+    return stages
+
+class KreadRow(NamedTuple):
+    run: str        # the whole rewritten command (what the role guard judges)
+    shown: str      # the same for the record (short kread path, filter abbreviated)
+    first: str      # the kread stage on its own (run by itself so its exit status is seen)
+    post: str       # the rest of the pipeline ('' if none), fed the kread stage's output
+    errpipe: bool   # the row said `2>&1`: its author wants stderr in the pipe, so a failing kubectl is data, not a failed row
+
+def kubectl_to_kread(cmd, kread):
+    """A KreadRow for a read-only kubectl row that kread serves; else None."""
+    stages = pipe_stages(cmd.strip())
+    if not stages: return None
+    first, rest = stages[0].strip(), [x.strip() for x in stages[1:]]
+    m = re.search(r"\s(2>/dev/null|2>&1)$", first)   # dropped: kread already folds stderr into stdout, and the guard's parser reads the redirect as a stray argument
+    errpipe = bool(m) and m.group(1) == "2>&1"
+    if m: first = first[:m.start()].rstrip()
+    try:
+        toks = shlex.split(first)
+        for x in rest:
+            w = shlex.split(x)
+            if not w or w[0] not in KREAD_PIPES: return None
+    except ValueError:
+        return None
+    if not toks or toks[0] != "kubectl": return None
+    args, i, pos, one, flag = toks[1:], 0, [], {}, set()
+    while i < len(args):
+        a = args[i]; i += 1
+        if a in BOOL_FLAGS:
+            if BOOL_FLAGS[a] in flag: return None
+            flag.add(BOOL_FLAGS[a]); continue
+        if a in KV_FLAGS:
+            if i >= len(args): return None
+            key, val, i = KV_FLAGS[a], args[i], i + 1
+        elif a.startswith("--") and "=" in a and a.split("=", 1)[0] in KV_FLAGS:
+            k, val = a.split("=", 1); key = KV_FLAGS[k]
+        elif a == "-owide": key, val = "out", "wide"
+        elif a.startswith("-"): return None
+        else: pos.append(a); continue
+        if key in one: return None
+        one[key] = val
+    ns, sel, out, tail, since, ctr = (one.get(k) for k in ("ns", "sel", "out", "tail", "since", "ctr"))
+    allns, nohdr, prev = "all" in flag, "nohdr" in flag, "prev" in flag
+    if not pos or pos[0] not in ("get", "describe", "logs") or out not in (None, "wide"): return None
+    if any(v is not None and not RE_NAME.fullmatch(v) for v in (ns, ctr)) or (sel is not None and not RE_SEL.fullmatch(sel)): return None
+    if allns and ns is not None: return None
+    verb = pos[0]
+    if verb == "logs":
+        if len(pos) != 2 or not RE_TARGET.fullmatch(pos[1]) or allns or sel is not None or out is not None or nohdr: return None
+        if tail is None or not RE_TAIL.fullmatch(tail) or int(tail) > 500: return None   # no --tail: kubectl prints the whole log, kread's default is 200 lines
+        if since is not None and not RE_SINCE.fullmatch(since): return None
+        argv = ["logs", pos[1]] + (["-n", ns] if ns else []) + ["--tail", tail] + (["--since", since] if since else []) + (["-c", ctr] if ctr else []) + (["--previous"] if prev else [])
+    else:
+        if len(pos) not in (2, 3) or pos[1] not in KREAD_RES or tail or since or ctr or prev: return None
+        name = pos[2] if len(pos) == 3 else None
+        if name is not None and (not RE_NAME.fullmatch(name) or allns or sel is not None): return None
+        if verb == "describe" and (pos[1] in KREAD_NO_DESCRIBE or allns or out is not None or nohdr): return None
+        argv = [verb, pos[1]] + ([name] if name else []) + (["-n", ns] if ns else []) + (["-A"] if allns else []) + (["-l", sel] if sel else []) + (["--wide"] if out else [])
+    head = " ".join([shlex.quote(kread)] + argv)
+    flt = (FILTER_NOHDR_ERRPIPE if errpipe else FILTER_NOHDR) if nohdr else ""
+    post = " | ".join(([flt] if flt else []) + rest)
+    run = head + (" | " + post if post else "")
+    shown = run.replace(shlex.quote(kread), "agents/bin/kread", 1).replace(flt, FILTER_SHOWN, 1) if flt else run.replace(shlex.quote(kread), "agents/bin/kread", 1)
+    return KreadRow(run, shown, head, post, errpipe)
+
+class Staged(NamedTuple):
+    kind: str          # "kubectl" or "kread"
+    first: str         # the first stage on its own
+    post: str          # the rest of the pipeline ('' if none), fed the first stage's stdout
+    errpipe: bool      # `2>&1` on the first stage: the row wants stderr in the pipe, so a failing kubectl is data
+    drop_notices: bool # kread get/describe output folds stderr in: kubectl's stderr-only lines are not data for the next stage
+
+NOTICE_LINE = re.compile(r"^(?:No resources found|Warning:)")
+
+def staged_of(cmd, kr=None):
+    """R4 #23: the first stage of ANY row whose first word is kubectl or kread (bare, relative or absolute path), roled or not - run on its own, so its exit
+    status is seen (a shell pipeline's status is its last stage's). `kr` is the KreadRow of a rewritten row. None -> run the whole command as before."""
+    if kr:
+        kind, first, post, errpipe = "kread", kr.first, kr.post, kr.errpipe
+    else:
+        st = pipe_stages(cmd.strip())
+        if not st: return None
+        try: w = shlex.split(st[0])
+        except ValueError: return None
+        if not w: return None
+        if os.path.basename(w[0]) == "kubectl": kind = "kubectl"
+        elif w[0] == "kread" or w[0].endswith("agents/bin/kread"): kind = "kread"
+        else: return None
+        first, post = st[0].strip(), " | ".join(x.strip() for x in st[1:])
+        errpipe = re.search(r"\s2>&1$", first) is not None
+    try: toks = shlex.split(first)
+    except ValueError: return None
+    user_post = post.replace(FILTER_NOHDR, "").replace(FILTER_NOHDR_ERRPIPE, "")
+    drop = kind == "kread" and len(toks) > 1 and toks[1] in ("get", "describe") and bool(post) and not errpipe and not re.search(r"No resources|Warning", user_post)
+    return Staged(kind, first, post, errpipe, drop)
+
+def expected_texts(expected):
+    """(mode, [text]) - what an Expected cell asks to SEE: `~text` / `contains:` parts, backticked literals, or a short plain cell."""
+    e = expected.strip()
+    m = re.match(r"^(?:~|contains:)\s*(.*)$", e.lstrip("`"), re.S | re.I)
+    if m: return "contains", [p.strip() for p in re.findall(r"`~?(?:contains:)?\s*([^`]+)`", expected)] or [m.group(1).strip().strip("`")]
+    plain = e.strip("`").strip()
+    if re.fullmatch(r"\d+", plain): return "literal", []   # a bare number is a RESULT, not text to find (`0` is "in" `20s`)
+    return "literal", re.findall(r"`([^`]+)`", expected) or ([plain] if plain and len(plain) <= 40 else [])
+
+def stage_output_shows(expected, stage_out):
+    """R4 #24: a failed first stage is excused only when the Expected's own text appears in THAT stage's output - not because the cell uses a failure word
+    in passing (`1 (no errors)` must not excuse a NotFound)."""
+    mode, texts = expected_texts(expected)
+    texts = [t for t in texts if t]
+    if not texts: return False
+    if mode == "contains":
+        norm = lambda t: re.sub(r"\s+", " ", t).lower()
+        return all(norm(t) in norm(stage_out) for t in texts)
+    return all(t in stage_out for t in texts)
+
+ATT_TOKENS = re.compile(r"by\s+hand\b|by\s+the\s+adjutant\b|caller:\s*(?:adjutant|interactive)\b|waiver:", re.I)
+def neutralise(t):
+    """R4 #29a: command output and report text can carry the role guard's attended-attribution tokens (a `git log` subject saying "adjutant by hand"); in a ROLED
+    record they would make it an "attended" one the coordinator can neither edit nor commit. `by hand` -> `by·hand`, `caller: adjutant` -> `caller:·adjutant`."""
+    def one(m):
+        x = m.group(0)
+        if x[:6].lower() == "waiver": return x[:6] + "\u00b7:"
+        return re.sub(r"\s+|(?<=:)(?=[A-Za-z])", "\u00b7", x)
+    return ATT_TOKENS.sub(one, t)
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"): print(__doc__); return 0
     report = pathlib.Path(argv[0]).resolve(); wt = None; timeout = 120
@@ -113,28 +382,55 @@ def main(argv):
     if not table: print(f"verify: no Attestations table in {report}", file=sys.stderr); return 1
     cwd = wt if wt and wt.exists() else REPO
     rg = guard() if roled() else None
-    head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    kread = os.path.join(rg.RP, "agents/bin/kread") if rg else None   # the guard's own repo: its bin_rule accepts kread only from RP/agents/bin
+    if kread and not os.access(kread, os.X_OK): kread = None
+    head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True, errors="replace").stdout.strip()
     lines = [f"# Verifier record — {report.stem} — {datetime.datetime.now().isoformat(timespec='seconds')}",
+             f"caller: {caller()} · {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}",   # agents/bin/merge: who ran this (review 13)
              f"Run by `agents/bin/verify` (cwd `{cwd}`; CHECK rows are the overlord's to resolve by editing this file).", "",
              "| Claim | Result | Actual output (trimmed) |", "|---|---|---|"]
     if re.fullmatch(r"[0-9a-f]{40}", head): lines.insert(1, f"commit: {head}")   # merge binds the record to this sha (r3 read 7 #3)
     counts = {}
     for claim, verify, expected in table:
+        row_timeout = LONG_TIMEOUT if LONG_RE.search(claim + " " + verify) else timeout   # a row may declare (long): 15 min
         cmd = command_of(verify)
         if wt: cmd = cmd.replace("<wt>", str(wt))
         if not cmd: res, actual = "SKIP", "no command"
-        elif PLACEHOLDER.search(cmd): res, actual = "SKIP", f"unresolved placeholder {PLACEHOLDER.search(cmd).group(0)}"
+        elif placeholder_in(cmd): res, actual = "SKIP", f"unresolved placeholder {placeholder_in(cmd).group(0)}"
         elif WRITES.search(cmd): res, actual = "REFUSED", "would write/mutate: " + WRITES.search(cmd).group(0).strip()
-        elif rg and guard_refusal(rg, cmd, cwd): res, actual = "REFUSED", "roled caller, outside the read allowlist: " + guard_refusal(rg, cmd, cwd)[:200]
         else:
-            try:
-                cp = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, cwd=cwd,
-                                    env={**__import__("os").environ, "AGENT_EVAL": "1"})
-                res = judge(cmd, expected, cp)
-                actual = ((cp.stdout or "") + (cp.stderr or "")).strip().replace("\n", " ⏎ ")
-                actual = (actual[:400] + "…") if len(actual) > 400 else (actual or f"(no output, rc={cp.returncode})")
-            except subprocess.TimeoutExpired:
-                res, actual = "FAIL", f"timeout after {timeout}s"
+            via = kr = None
+            if kread and (t := kubectl_to_kread(cmd, kread)): cmd, via, kr = t.run, t.shown, t   # roled: a read-only kubectl row -> kread, then the same guard
+            why = guard_refusal(rg, cmd, cwd) if rg else None
+            if why: res, actual = "REFUSED", "roled caller, outside the read allowlist: " + why[:200] + (f" [tried via kread: {via[:200]}]" if via else "")
+            else:
+                env = {**__import__("os").environ, "AGENT_EVAL": "1"}
+                st = staged_of(cmd, kr)
+                try:
+                    if st:   # R3 #13 / R4 #23: the first stage (kubectl or kread, rewritten or written so, roled or not) runs ON ITS OWN: a failed read must not vanish into `wc -l`
+                        c1 = subprocess.run(st.first, shell=True, capture_output=True, text=True, errors="replace", timeout=row_timeout, cwd=cwd, env=env)
+                        rc1, out1 = c1.returncode, (c1.stdout or "") + (c1.stderr or "")
+                        feed = c1.stdout or ""
+                        if st.drop_notices: feed = "".join(l for l in feed.splitlines(True) if not NOTICE_LINE.match(l))
+                        cp = c1 if not st.post else subprocess.run(st.post, shell=True, input=feed, capture_output=True, text=True, errors="replace", timeout=row_timeout, cwd=cwd, env=env)
+                        if cp is not c1: cp.stderr = (c1.stderr or "") + (cp.stderr or "")
+                        excused = rc1 != 0 and stage_output_shows(expected, out1)   # R4 #24: the failure IS what the row asks to see (its own text is in the stage's output)
+                        if excused and cp is c1: cp.returncode = 0
+                    else:
+                        cp = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace", timeout=row_timeout, cwd=cwd, env=env)
+                    res = judge(cmd, expected, cp)
+                    actual = ((cp.stdout or "") + (cp.stderr or "")).strip().replace("\n", " ⏎ ")
+                    actual = (actual[:400] + "…") if len(actual) > 400 else (actual or f"(no output, rc={cp.returncode})")
+                    if cp.returncode != 0 and res == "PASS": actual += f" ⏎ (rc={cp.returncode}; Expected matched)"
+                    if st and rc1 != 0 and not st.errpipe and not excused:
+                        first_line = out1.strip().splitlines()[:1]
+                        res, actual = "FAIL", f"{actual} ⏎ FAIL: {st.kind} exited {rc1}: {first_line[0][:160] if first_line else '(no output)'} (the read failed; the pipe after it hides that)"
+                except subprocess.TimeoutExpired:
+                    res, actual = "TIMEOUT", f"timeout after {row_timeout}s (not a FAIL: rerun with (long) in the claim or Verify cell)"
+                if via or (st and st.kind == "kread"):
+                    if res == "PASS" and absence_expected(expected): res, actual = "CHECK", f"{actual} ⏎ {ABSENCE_WHY}"   # review 13 R2 (security finding 4)
+                if via: actual = f"via kread: {via[:300]} ⏎ {actual}"
+        if rg: claim, actual = neutralise(claim), neutralise(actual)   # R4 #29a (the claim is report text, the actual is command output: neither may make a roled record "attended")
         counts[res] = counts.get(res, 0) + 1
         lines.append(f"| {claim[:120].replace('|', '/')} | {res} | {actual.replace('|', '/')} |")
         print(f"{res:8} {claim[:70]}")

@@ -61,21 +61,41 @@ def square_for(topics, text):
     return ""
 
 
+# Function words of 4+ letters: they never make a match on their own (shorter words are ignored by the 4-letter rule anyway).
+STOP = frozenset("""about after again also another because been before being cant could didnt does doing done dont each even from going
+gonna have here hows into isnt just like lets make many more most much need only other over please same should some still such take
+thanks that their them then there these they thing things this those very want wasnt were what whats when where which while will with
+would yeah your yours""".split())
+
+
+def tokens(s):
+    """Lowercase alphanumeric runs: `40-restore-check` -> 40, restore, check."""
+    return re.findall(r"[a-z0-9]+", s.lower())
+
+
+def meaningful(tok):
+    """A query token that can make a match: at least 4 letters, not a stopword."""
+    return len(re.sub(r"[^a-z]", "", tok)) >= 4 and tok not in STOP
+
+
 def resolve(topics, words):
-    """Best topic name for an unnamed turn: topics whose id or name words appear score; ties → `tie: a,b`; no match → most recent."""
+    """Best topic name for an unnamed turn, `tie: a,b` on a tie, None when nothing in the words belongs to any open topic, '' when none is open.
+    A topic matches when a whole id appears in the words (+2 each), or when a meaningful word (4+ letters, no stopword) equals a token of the
+    topic's name or of one of its ids (+1 each, distinct words). No match is no match: the most recent topic is not a guess (review 13)."""
     if not topics:
         return ""
     txt = " ".join(words).lower()
+    q = {w for w in tokens(txt) if meaningful(w)}
     def score(t):
         s = sum(2 for i in t["ids"] if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(i.lower()), txt))
-        toks = [w for w in re.split(r"[^a-z0-9]+", t["topic"].lower()) if len(w) > 2]
-        return s + sum(1 for w in toks if w in txt)
+        have = set(tokens(t["topic"])) | {x for i in t["ids"] for x in tokens(i)}
+        return s + len(q & have)
     sc = [(score(t), t) for t in topics]
     best = max(s for s, _ in sc)
-    if best > 0:
-        top = [t["topic"] for s, t in sc if s == best]
-        return top[0] if len(top) == 1 else "tie: " + ",".join(top)
-    return max(enumerate(topics), key=lambda it: (it[1]["last"], it[0]))[1]["topic"]   # same-second ties → the later square
+    if best <= 0:
+        return None
+    top = [t["topic"] for s, t in sc if s == best]
+    return top[0] if len(top) == 1 else "tie: " + ",".join(top)
 
 
 if __name__ == "__main__":
@@ -87,6 +107,8 @@ if __name__ == "__main__":
             print(f)
     elif cmd == "resolve":
         r = resolve(read(repo), sys.argv[2:])
+        if r is None:
+            print("no match"); sys.exit(1)
         if not r:
             print("topics: no open topic", file=sys.stderr); sys.exit(1)
         print(r)

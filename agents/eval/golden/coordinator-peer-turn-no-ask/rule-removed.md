@@ -54,7 +54,7 @@ say so in the row.
 Per ROUTING §1–§3: reading → `scout` or your own View; incident → `on-call` first; building → an initiative (brief in
 `agents/state/briefs/`, a row via `agents/bin/row`, `agents/bin/dispatch <id> <brief> --handoff <path>`); executing fair
 game → one `worker` under the habits; a standalone one-off → a JOB session. Specialists: `security`, `design-review` (only
-when the handoff says `review: design` or the adjutant says `design-review: <path>`), `household-impact`, `optimization`,
+when the handoff says `review: design` or the adjutant says `design-review: <path>`),
 `researcher`. Over the WIP limit (≤5 initiatives, ≤4 asks) tell the adjutant as a `judgment:` line; never decide to
 exceed it. Over the spend cap (`agents/bin/ceiling --live` exit 1, or an error) finish what is running, dispatch nothing
 new, and tell the adjutant.

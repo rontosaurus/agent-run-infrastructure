@@ -33,7 +33,7 @@ record it and move on. Never send anything to anyone; never touch the cluster.
 
    If an archive call fails, note it in the summary and carry on.
 4. If an archived session's id appears in `agents/state/sessions/star-ADJ`, `star-LORD` or `star-MIND`, delete
-   that file. A stale `star-COORD` or `star-STRAT` (its session archived, missing, or idle > 12 h with nothing running) is deleted too, with a
+   that file with `agents/bin/star --clear-if <ROLE> <that id>` (exit 3 = a newer session took the star since you read it: leave it; F3). A stale `star-COORD` or `star-STRAT` (its session archived, missing, or idle > 12 h with nothing running) is deleted the same way, with a
    *Watching* line `cleared stale star-<ROLE> <date>: <id>`.
 5. *Watching* lines go under `## Watching` in `agents/state/overlord.md`, using the Edit tool.
 6. Append one line to `agents/state/sweep.log`:

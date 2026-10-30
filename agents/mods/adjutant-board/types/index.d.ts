@@ -27,6 +27,8 @@ export type Board = {
   brief: string // the morning brief's first lines
   tick: string // "10-21 06:04 propose success" or "none"
   ceiling: string // "$1.07/$25"
+  ceilingCell: { text: string; spent: boolean } | null // the binding ceiling (live when the live seats run): "live $11.11/$10 SPENT · 3 held"
+  oldestAsk: { n: string; ageDays: number; reply: string } | null // the longest-open Ask the owner row
   plan: string // "5h 0% · 7d 27%"
   arcAlarms: string[] // "30 DEAD STALE" per spec with an alarm
   threads: Thread[] // threads tagged owner: the world is waiting on him
@@ -39,7 +41,9 @@ export type Board = {
 }
 export type Sub = { type: string; label: string; state: 'working' | 'quiet' | 'blocked'; min: number }
 export type Who = {
-  id: string; title: string; role: string; model: string; busy: boolean; idleMin: number; ageMin: number
+  id: string; title: string // title as published, minus the `*` and backticks (a leading `✓` stays: it marks a closed session)
+  mark: '*' | '✓' | '' // the title's leading state mark: `*` a live tab, `✓` closed ("finished, do not reopen"), '' neither
+  role: string; model: string; busy: boolean; idleMin: number; ageMin: number
   usd: number; ctx: number; initiative: string; subs: Sub[]
 }
 export type Done = { parent: string; type: string; label: string; outcome: string; usd: number; finished: string }

@@ -5,14 +5,16 @@ import type { Agents, Board, Done, PipeGroup, PipeItem, PipeRow, Review, Row, Su
 
 // The adjutant board above the prompt, plus a /board pane (spec 80, ROUTING §10; 80-adjutant-mod) — the home counterpart
 // of an earlier kit's activity board. Same shape: it draws per role (the Adjutant board in an ADJ / LORD session, the
-// Overmind board in a MIND session, one dim line elsewhere), role rows first (Adjutant, Coordinator, Strategist, their
-// running subagents), then your three, pipelines, alerts (centred) and a foot. Unlike the earlier kit there is ONE data path
+// Overmind board in a MIND session, one dim line elsewhere). The Adjutant board (80-review13, 0.3.0): your three first
+// (the `next (who)` column), then the Adjutant, Coordinator and Strategist lines — always drawn, never cut by the row budget —
+// then alarms (centred; one line `▲ N alarms: …` under 12 rows) and a foot. Pipelines are on /board; the band shows a pipeline
+// row only when one is in a warn / failed state. Unlike the earlier kit there is ONE data path
 // on every host, all of it files agents/bin/board renders on node1 (docs/work-board.md): board.json every 60 s,
 // agents.json and pipelines.json every 30 s, fetched over the LAN by the engine ($.http.fetch — the mod has no network of
 // its own). All parsing of the state files lives in that script and its tests; this mod only distils the JSON into plain
-// data, composes rows (`compose`, pure, tested on fixtures) and draws them. Drawn in the terminal / Desktop / VS Code
-// surfaces only, never in a Remote Control client (on the phone the /band page is the same board). It reads and writes
-// nothing else. Away from the LAN the fetches fail and the band stays empty.
+// data, composes rows (`compose`, pure, tested on fixtures) and draws them. Drawn in the terminal, Desktop and VS Code
+// surfaces and — observed on the owner's phone 2026-10-28, this Claude Code version — in Remote Control sessions too (the /band
+// page stays as a fallback). It reads and writes nothing else. Away from the LAN the fetches fail and the band stays empty.
 const BOARD_URL = 'https://board.infra.example/board.json'
 const POLL_MS = 60_000 // board.json re-renders every 2 min; a minute keeps the band within one render of it
 const FAST_MS = 30_000 // agents.json / pipelines.json have their own 30 s timer on node1
@@ -23,6 +25,7 @@ const ROTATE_K = 150 // H6's WARN_AT (agents/hooks/context-watch.conf): the atte
 const WIP_INITIATIVES = 5 // ROUTING §7 WIP limits (agents/eval/config.json wip_initiatives / ask_backpressure)
 const WIP_ASKS = 4
 const PANE = 'adjutant-board'
+const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k) // never an inherited key (`__proto__`, `constructor`)
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const SLOT_COLOR: Record<string, 'success' | 'suggestion' | 'warning' | 'planMode' | 'claude'> = {
   tap: 'success', reply: 'suggestion', 'at-pc': 'warning', evening: 'planMode', decide: 'claude',
@@ -38,6 +41,13 @@ const STYLE: Record<string, { color?: string; dimColor?: boolean; bold?: boolean
   adjsub: { color: '#f0906a' }, coordsub: { color: '#c4d4ff' }, stratsub: { color: '#f2d98a' },
 }
 const SPIN_STYLE: Record<string, string> = { adjutant: 'claude', coordinator: 'suggestion', strategist: 'warning', overseer: 'planMode', agent: 'merged' }
+// a seg's style token → Text props; only OWN keys count, so a slot or style word that is an inherited name draws plain
+export const styleOf = (st: string): { color?: string; dimColor?: boolean; bold?: boolean } => {
+  if (own(STYLE, st)) return STYLE[st] ?? {}
+  if (st.startsWith('slot:')) return own(SLOT_COLOR, st.slice(5)) ? { color: SLOT_COLOR[st.slice(5)] as string } : {}
+  if (st.startsWith('topic:') && /^(#[0-9a-f]{6}|[a-zA-Z]+)$/.test(st.slice(6))) return { color: st.slice(6) }
+  return {}
+}
 
 const board = atom({ plugin: 'adjutant-board', key: 'board' } as const, null as Board | null)
 const agentsAtom = atom({ plugin: 'adjutant-board', key: 'agents' } as const, null as Agents | null)
@@ -54,7 +64,16 @@ const pct = (v: unknown): string => `${Math.round((Number(v) || 0) * 100)}%`
 const usd = (n: number): string => `$${n.toFixed(n >= 100 ? 0 : 2)}`
 const tasks = (n: number): string => `${n} task${n === 1 ? '' : 's'}`
 const hhmm = (iso: string): string => (/T\d\d:\d\d/.test(iso) ? iso.slice(11, 16) : '—')
-const topicOf = (t: string): string => clean(t.replace(/^\W*(ADJ|LORD|MIND|COORD)\b\W*/i, ''))
+const topicOf = (t: string): string => clean(t.replace(/^\W*(ADJ|LORD|MIND|COORD(?:INATOR)?|STRAT(?:EGIST)?)\b\W*/i, ''))
+
+// The ceiling cell: board.json `ceiling_binding` (live when the live seats run, else unattended; the older `ceiling` if the renderer is behind).
+const ceilingCell = (d: any): { text: string; spent: boolean } | null => {
+  const bd = d?.ceiling_binding && typeof d.ceiling_binding === 'object' ? d.ceiling_binding : d?.ceiling
+  if (!bd || typeof bd !== 'object') return null
+  const held = num(d?.held_handoffs)
+  const spent = !!bd.spent
+  return { spent, text: `${bd.which === 'live' ? 'live ' : ''}$${num(bd.usd_used).toFixed(2)}/$${text(bd.usd_ceiling)}${spent ? ' SPENT' : ''}${held ? ` · ${held} held` : ''}` }
+}
 
 // board.json → Board: the few fields the band and pane draw, nothing else kept in state. Every new key is optional:
 // absent or malformed gives null / [] / 0, never a throw (a half-deployed renderer must not blank the band).
@@ -69,6 +88,7 @@ export const distil = (d: any): Board => {
   const fs = d?.framework?.strategist
   const fc = d?.framework?.coordinator
   const rv = d?.review
+  const oa = d?.oldest_ask
   return {
     renderedEpoch: num(d?.rendered_epoch),
     lastWake: clean(text(d?.last_wake)),
@@ -88,6 +108,8 @@ export const distil = (d: any): Board => {
     brief: brief ? clean(text(brief.excerpt)).slice(0, 600) : '',
     tick: t ? `${text(t.finished).slice(5, 16).replace('T', ' ')} ${text(t.mode)} ${text(t.subtype)}`.trim() : 'none',
     ceiling: c ? `$${num(c.usd_used).toFixed(2)}/$${text(c.usd_ceiling)}${c.spent ? ' SPENT' : ''}` : '',
+    ceilingCell: ceilingCell(d),
+    oldestAsk: oa && typeof oa === 'object' ? { n: text(oa.n), ageDays: num(oa.age_days), reply: clean(text(oa.reply)) } : null,
     plan: p ? `5h ${pct(p.five_hour)} · 7d ${pct(p.seven_day)}` : '',
     arcAlarms: list(s.arc).filter((a: any) => a.alarms && a.alarms !== '—').map((a: any) => `${text(a.spec)} ${text(a.alarms)}`),
     threads: list(s.threads).filter((x: any) => text(x.tag) === 'the owner').map((x: any) => ({
@@ -138,8 +160,9 @@ export const distilAgents = (d: any): Agents | null => {
         if (text(e.parent_id) === text(w.id) && Number.isFinite(fin) && epoch * 1000 - fin <= QUIET_MIN * 60_000)
           subs.push({ type: clean(text(e.type)), label: clean(text(e.label)), min: 0, state: 'blocked' })
       }
+      const raw = text(w.title)
       return {
-        id: text(w.id).slice(0, 8), title: clean(text(w.title)), role: text(w.role), model: text(w.model), busy: w.state === 'busy',
+        id: text(w.id).slice(0, 8), title: clean(raw), mark: /^\s*\*/.test(raw) ? '*' : /^\s*✓/.test(raw) ? '✓' : '', role: text(w.role), model: text(w.model), busy: w.state === 'busy',
         idleMin, ageMin: num(w.age_min), usd: num(w.usd), ctx: num(w.context), initiative: clean(text(w.initiative)), subs,
       }
     }),
@@ -178,6 +201,7 @@ export const alarms = (b: Board, now: number): Array<['block' | 'warn', string]>
   const out: Array<['block' | 'warn', string]> = []
   const renderedAge = now - b.renderedEpoch * 1000
   if (b.renderedEpoch && renderedAge > STALE_MS) out.push(['block', `✖ board stale ${age(renderedAge)} — the render timer on node1 is not running`])
+  if (b.ceilingCell?.spent) out.push(['block', `✖ ceiling ${b.ceilingCell.text} — dispatches are held`])
   if (b.errors) out.push(['warn', `▲ board could not parse ${b.errors} row(s) of overlord.md`])
   if (b.open > WIP_INITIATIVES || b.asksOpen > WIP_ASKS) out.push(['warn', `▲ WIP ${b.open}/${WIP_INITIATIVES} initiatives · ${b.asksOpen}/${WIP_ASKS} asks`])
   if (b.arcAlarms.length) out.push(['warn', `▲ arc · ${b.arcAlarms.join(' · ')}`])
@@ -200,8 +224,30 @@ export const roleOf = (who: Who[], sid: string): { role: Role; row?: Who } => {
   return { role: r === 'ADJ' || r === 'LORD' ? 'adjutant' : r === 'MIND' ? 'overmind' : 'other', row }
 }
 
-const isCoord = (w: Who): boolean => /^\W*COORD\b/i.test(w.title) // the live coordinator tab (80-coordinator-live, M1) titles itself `* COORD`
+// ---- the roster: which agents.json row stands for the adjutant / coordinator / strategist ----
+// agents.json spells the roles STRAT / COORD (the older STRATEGIST / COORDINATOR are accepted too) and its titles carry a
+// state mark: `* ` a live tab, `✓ ` a closed one ("finished, do not reopen", ROUTING §9). A closed row never stands for a
+// role while a live one exists, and no closed row counts toward a sum or the "another MIND" alarm.
+const isAdj = (w: Who): boolean => /^\W*(ADJ|LORD)\b/i.test(w.title) || /^(ADJ|LORD)$/i.test(w.role)
+const isCoord = (w: Who): boolean => /^\W*COORD(INATOR)?\b/i.test(w.title) || /^COORD(INATOR)?$/i.test(w.role)
+const isStrat = (w: Who): boolean => /^\W*STRAT(EGIST)?\b/i.test(w.title) || /^STRAT(EGIST)?$/i.test(w.role)
+const isMind = (w: Who): boolean => /^\W*MIND\b/i.test(w.title) || /^MIND$/i.test(w.role)
+const isClosed = (w: Who): boolean => w.mark === '✓'
 const wrongModel = (model: string, want: RegExp): boolean => model !== '' && model !== '?' && !want.test(model)
+
+export type RolePick = { row?: Who; state: 'busy' | 'idle' | 'closed' | 'absent' | 'unknown'; label: string }
+// busy beats idle, a `* ` title beats an untitled one, then the most recently active; `closed` = only `✓` rows exist (row = the most
+// recent of them, for display only), `absent` = no row at all, `unknown` = agents.json could not be read
+export const pickRole = (who: Who[] | null, is: (w: Who) => boolean): RolePick => {
+  if (!who) return { state: 'unknown', label: '?' }
+  const all = who.filter(is)
+  const rank = (x: Who, y: Who): number => Number(y.busy) - Number(x.busy) || Number(y.mark === '*') - Number(x.mark === '*') || x.idleMin - y.idleMin
+  const row = all.filter(w => !isClosed(w)).sort(rank)[0]
+  if (row) return { row, state: row.busy ? 'busy' : 'idle', label: row.busy ? 'busy' : `idle ${age(row.idleMin * 60_000)}` }
+  const last = [...all].sort((x, y) => x.idleMin - y.idleMin)[0]
+  return last ? { row: last, state: 'closed', label: 'closed' } : { state: 'absent', label: 'absent' }
+}
+const stateSeg = (p: RolePick): Seg => [p.state === 'busy' ? 'ok' : p.state === 'idle' ? 'plain' : 'dim', p.label]
 
 const subLines = (rows: Who[], pre: string): Line[] => {
   const subs = rows.flatMap(w => w.subs)
@@ -217,46 +263,27 @@ const subLines = (rows: Who[], pre: string): Line[] => {
   return [{ segs }]
 }
 
-const stratLines = (b: Board, who: Who[], frameGlyph: string): Line[] => {
-  const s = b.strategist
-  const live = who.find(w => w.role === 'STRATEGIST' && w.busy)
-  const head: Seg[] = [['strategist', (live ? frameGlyph + ' ' : '  ') + 'strategist']]
-  if (s) {
-    head.push(['dim', ' · '], ['plain', s.mode || '?'], ['plain', ' '])
-    head.push(s.rc === 0 ? ['ok', 'ok'] : ['bad', `✖ rc ${s.rc ?? '?'}`])
-    head.push(['dim', ` · ${hhmm(s.lastRun)}`])
-  } else head.push(['dim', ' · no run recorded'])
-  if (b.nextAgeHours > 4) head.push(['warn', `  next.md ${Math.round(b.nextAgeHours)}h old`])
-  const out: Line[] = [{ segs: head, spin: !!live }]
-  if (b.deck || b.week) out.push(L(['stratsub', '    on deck: '], ['plain', b.deck || '—'], ['stratsub', '  week: '], ['plain', b.week || '—']))
-  return out
+// strategist · <state> · <mode> ok|✖ rc N · last HH:MM · on deck: …   (the run is board.json's framework.strategist, the state the live STRAT row's)
+const stratLine = (b: Board, s: RolePick, glyph: string): Line => {
+  const st = b.strategist
+  const segs: Seg[] = [['strategist', (s.state === 'busy' ? glyph : ' ') + ' strategist'], ['dim', ' · '], stateSeg(s), ['dim', ' · ']]
+  if (st) segs.push(['plain', `${st.mode || '?'} `], st.rc === 0 ? ['ok', 'ok'] : ['bad', `✖ rc ${st.rc ?? '?'}`], ['dim', ` · last ${hhmm(st.lastRun)}`])
+  else segs.push(['dim', 'no run recorded'])
+  segs.push(['dim', ' · '], ['stratsub', 'on deck: '], ['plain', b.deck || '—'])
+  if (b.nextAgeHours > 4) segs.push(['warn', ` · next.md ${Math.round(b.nextAgeHours)}h old`])
+  return { segs, spin: s.state === 'busy' }
 }
 
-const coordLines = (b: Board, who: Who[], glyph: string, now: number): { lines: Line[]; warn: Line[] } => {
-  const live = who.find(isCoord)
-  const headless = who.find(w => w.role === 'COORDINATOR' && w.busy)
-  const warn: Line[] = []
-  if (live) {
-    const sp = live.busy
-    if (wrongModel(live.model, /sonnet/i)) warn.push({ segs: [['warn', `▲ the Coordinator is on ${live.model} — it is meant to be Sonnet`]], center: true })
-    return {
-      lines: [
-        { segs: [['coordinator', (sp ? glyph : ' ') + ' coordinator'], ['dim', ' · '], ['plain', topicOf(live.title) || '—'], ['dim', ` · ${tasks(live.subs.length)} · `],
-          ['plain', `${Math.round(live.ctx / 1000)}K`], ['dim', ` · ${age(live.ageMin * 60_000)}`]], spin: sp },
-        ...subLines([live], '    '),
-      ],
-      warn,
-    }
-  }
-  // TODO(80-coordinator-live, M1): once the coordinator has a role folder and the adjutant opens it, a missing `* COORD`
-  // row becomes a warn row here ("Coordinator not open — the adjutant opens it"). Until then it is headless by design:
-  // coordinate-* runs, so no block row.
-  const c = b.coordinator
-  const last = c && c.lastEpoch ? hhmm(new Date(c.lastEpoch * 1000).toISOString().slice(0, 19)) : '—'
-  void now
+// coordinator · <state> · <topic or —> · <N tasks> · <ctx>K · <age>
+const coordLine = (c: RolePick, glyph: string): Line => {
+  const head: Seg = ['coordinator', (c.state === 'busy' ? glyph : ' ') + ' coordinator']
+  if (c.state === 'unknown') return { segs: [head, ['dim', ' · state ? (agents.json unreachable)']] }
+  const r = c.row
+  if (!r) return { segs: [head, ['dim', ' · '], stateSeg(c), ['dim', ' · open it on the first handoff']] }
   return {
-    lines: [{ segs: [['coordinator', (headless ? glyph : ' ') + ' coordinator'], ['dim', ` · headless · ${c ? c.pending : 0} awaiting a view · last ${last}`]], spin: !!headless }],
-    warn,
+    segs: [head, ['dim', ' · '], stateSeg(c), ['dim', ' · '], ['plain', topicOf(r.title) || '—'], ['dim', ` · ${tasks(r.subs.length)} · `],
+      ['plain', `${Math.round(r.ctx / 1000)}K`], ['dim', ` · ${age(r.ageMin * 60_000)}`]],
+    spin: c.state === 'busy',
   }
 }
 
@@ -265,43 +292,75 @@ const topicSeg = (topics: Map<string, string>, hay: string): Seg[] => {
   for (const [id, color] of topics) if (hay.includes(id)) return [[`topic:${color}`, '■ ']]
   return []
 }
+// <#> <slot> · <next (who)> — the column that says what to do; the hover card keeps the whole row. A slot word that is not one of
+// ours (`__proto__`, `constructor`, anything inherited) draws plain, never as a colour.
+const slotStyle = (slot: string): string => (own(SLOT_COLOR, slot) ? `slot:${slot}` : 'plain')
 const threeLines = (b: Board, topics: Map<string, string>): Line[] =>
   b.priorities.slice(0, 3).map(r => ({
-    segs: [['dim', `${r.n} `], [`slot:${r.slot}`, r.slot], ['dim', ' · '], ...topicSeg(topics, `${r.what} ${r.next}`), ['plain', r.what]],
+    segs: [['dim', `${r.n} `], [slotStyle(r.slot), r.slot], ['dim', ' · '], ...topicSeg(topics, `${r.what} ${r.next}`), ['plain', r.next || r.what]],
+    full: `${r.n} ${r.slot} · ${r.what}${r.next ? ` → ${r.next}` : ''}`,
   }))
 
-// ---- blocks: a heading row, then one item per line; the band collapses each block to its heading + the most important lines ----
-export type Block = { head: Line; lines: Line[] }
 const rule = (title: string, style: string, width: number): Line => ({
   segs: [['dim', '── '], [style, title], ['dim', ` ${'─'.repeat(Math.max(2, Math.min(width, 72) - title.length - 4))}`]],
 })
 const KIND_LABEL: Record<string, string> = { downloads: 'Downloads', convert: 'Conversion', library: 'Library', scan: 'Scan', jobs: 'Jobs' }
-const KIND_ORDER = ['convert', 'downloads', 'scan', 'library']          // band importance: conversion beats downloads at 100%
+const KIND_ORDER = ['convert', 'downloads', 'scan', 'library']          // conversion beats downloads at 100%
 const idleRow = (r: PipeRow): boolean => /^(scan: idle|no )/.test(r.text)
-const rowSegs = (r: PipeRow, lead: string): Seg[] => [['dim', lead], ...(r.bare ? [] : [[r.tone === 'warn' ? 'warn' : r.tone === 'ok' ? 'ok' : 'dim', `${bar(r.pct)} ${String(Math.round(r.pct)).padStart(3)}% `] as Seg]), ['plain', r.text]]
 
-const pipeBlocks = (g: PipeGroup[], width: number): Block[] =>
-  g.map(grp => {
-    const lines: Line[] = []
-    for (const kind of KIND_ORDER) {
+// Pipelines live on /board. The band draws one row per group only when something in it is wrong — a warn-toned row or an
+// unavailable item — with the count and the most important one (conversion, downloads, scan, library).
+const pipeWarn = (g: PipeGroup[]): Line[] =>
+  g.flatMap((grp): Line[] => {
+    const hits: Array<{ kind: string; text: string }> = []
+    for (const kind of KIND_ORDER)
       for (const it of grp.items.filter(x => x.kind === kind)) {
-        const lead = `  ${(KIND_LABEL[kind] ?? kind).padEnd(11)}`
-        if (it.error) { lines.push({ segs: [['dim', lead], ['warn', `▲ ${it.title || kind} unavailable (${it.error})`]] }); continue }
-        // a row is worth a band line while it is moving or wrong; 100% ok rows and idle placeholders stay in /board
-        const live = it.rows.filter(r => !idleRow(r) && (r.bare || r.pct < 100 || r.tone === 'warn') && !(kind === 'library' && r.tone === 'ok'))
-        live.forEach((r, k) => lines.push({ segs: rowSegs(r, k ? ' '.repeat(lead.length) : lead) }))
+        if (it.error) hits.push({ kind, text: `${it.title || kind} unavailable (${it.error})` })
+        else for (const r of it.rows) if (r.tone === 'warn' && !idleRow(r)) hits.push({ kind, text: r.text })
       }
-    }
-    if (!lines.length) lines.push({ segs: [['dim', `  nothing in flight · ${grp.rows.length} row(s) on /board`]] })
-    return { head: rule(`Pipelines · ${grp.title}`, 'h:pipes', width), lines }
+    const first = hits[0]
+    if (!first) return []
+    return [{ segs: [['warn', '▲ '], ['plain', `${grp.title} · ${hits.length} warn · `], ['dim', `${KIND_LABEL[first.kind] ?? first.kind} `], ['plain', first.text]] }]
   })
 
-// blocks → band lines within `budget` rows: whole if they fit, else every block keeps its heading + the first N lines (largest N that fits)
-export const flatten = (blocks: Block[], budget: number): Line[] => {
-  const size = (n: number): number => blocks.reduce((s, b) => s + 1 + Math.min(b.lines.length, n), 0)
-  let n = Math.max(...blocks.map(b => b.lines.length), 0)
-  while (n > 1 && size(n) > budget) n--
-  return blocks.flatMap(b => [b.head, ...b.lines.slice(0, n)])
+// alarm rows → the one-line form for a short band: ▲ N alarm(s): <first words of each> (the hover card keeps the rows whole)
+const ALARM_SHORT: Array<[RegExp, (m: RegExpExecArray) => string]> = [
+  [/^✖ board stale (\S+)/, m => `board stale ${m[1]}`],
+  [/^▲ board could not parse (\d+)/, m => `${m[1]} parse error(s)`],
+  [/^▲ WIP (\d+\/\d+) initiatives · (\d+\/\d+) asks/, m => `WIP ${m[1]}, ${m[2]} asks`],
+  [/^▲ arc · (.*)$/, m => `arc ×${(m[1] ?? '').split(' · ').length}`],
+  [/^▲ next\.md is (\d+) h old/, m => `next.md ${m[1]}h old`],
+  [/^▲ (\d+) guard deny/, m => `${m[1]} guard deny(s)`],
+  [/^▲ the Adjutant is on (\S+)/, m => `Adjutant on ${m[1]}`],
+  [/^▲ the Coordinator is on (\S+)/, m => `Coordinator on ${m[1]}`],
+  [/^▲ another MIND session is live/, () => 'another MIND live'],
+]
+export const shortAlarm = (t: string): string => {
+  for (const [re, f] of ALARM_SHORT) {
+    const m = re.exec(t)
+    if (m) return f(m)
+  }
+  return (t.replace(/^[▲✖]\s*/, '').split(/\s+—\s+/)[0] ?? '').split(/\s+/).filter(x => x !== '·').slice(0, 3).join(' ')
+}
+type Alarm = ['block' | 'warn', string]
+const alarmLine = (rows: Alarm[], width: number): Line => {
+  const block = rows.some(r => r[0] === 'block')
+  const text = `${block ? '✖' : '▲'} ${rows.length} alarm${rows.length === 1 ? '' : 's'}: ${rows.map(r => shortAlarm(r[1])).join(' · ')}`
+  return cut({ segs: [[block ? 'block' : 'warn', text]], center: true, full: rows.map(r => r[1]).join('\n') }, width)
+}
+
+// a band item and its price: p0 is never cut (the three, the three role lines), p1 the separate `now ·` line, p2 running subagents,
+// p3 heading rules (all or none), p4 pipeline rows. Over budget, the highest p goes first, last line first; `three` rows go only after every extra.
+type Item = { line: Line; p: number; three?: boolean }
+const trim = (items: Item[], budget: number): Line[] => {
+  let keep = [...items]
+  let over = keep.length - budget
+  for (const p of [4, 3, 2, 1]) {
+    if (p === 3 && over > 0) { const n = keep.length; keep = keep.filter(x => x.p !== 3); over -= n - keep.length; continue } // heading rules: all or none
+    for (let k = keep.length - 1; k >= 0 && over > 0; k--) if (keep[k]?.p === p) { keep.splice(k, 1); over-- }
+  }
+  for (let k = keep.length - 1; k >= 0 && over > 0; k--) if (keep[k]?.three) { keep.splice(k, 1); over-- }
+  return keep.map(x => x.line)
 }
 
 const cut = (line: Line, width: number): Line => {
@@ -319,72 +378,93 @@ const cut = (line: Line, width: number): Line => {
 }
 
 export type Inputs = { rows?: number; b: Board; a: Agents | null; p: PipeGroup[]; sid: string; now: number; ctxK: number | null; sinceMs: number; fr: number; width: number }
+const TALL = 12 // from this many rows the band draws heading rules, the separate `now ·` line and whole alarm rows
 
-// the whole band as lines, in the earlier mod's order: role rows, your three, pipelines, then centred alerts, then the foot
+// The whole band as lines. ADJ: your three, the adjutant / coordinator / strategist lines, [pipelines in trouble], then centred alarms,
+// then the foot. The three role lines are never cut by the row budget; under TALL rows the headings go, `now ·` folds into the
+// ADJUTANT line and the alarms become one line.
 export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line } => {
   const { b, a, p, sid, now, ctxK } = i
   const g = FRAMES[i.fr % FRAMES.length] as string
   const who = a?.who ?? []
+  const roster = a ? who : null
   const { role, row } = roleOf(who, sid)
+  const w = Math.max(30, i.width)
+  const rows = Number.isFinite(i.rows) ? (i.rows as number) : 99
   const topics = new Map<string, string>()
   for (const t of b.topics) for (const id of t.ids) topics.set(id, t.color)
-  const body: Line[] = []
-  let three: Line[] = []
-  let pblocks: Block[] = []
-  let head: [string, string] | null = null
-  const w0 = Math.max(30, i.width)
-  const alerts: Line[] = alarms(b, now).map(([st, t]) => ({ segs: [[st, t]] as Seg[], center: true }))
+  const raw: Alarm[] = alarms(b, now)
   const ctx = ctxK == null ? 'ctx ?' : `ctx ${ctxK}K/${ROTATE_K}K`
   const ctxSeg: Seg = [ctxK != null && ctxK >= ROTATE_K ? 'warn' : 'dim', ctx]
-  const today = a ? `today ≈${usd(a.usd.attended)}` : ''
+  const items: Item[] = []
+  const put = (line: Line, pr: number, three?: boolean): void => { items.push({ line, p: pr, ...(three ? { three } : {}) }) }
+  // whole alarm rows only when the band is tall AND they leave room for the core lines; otherwise one alarms line
+  const plan = (core: number): { whole: boolean; budget: number; tall: boolean } => {
+    const whole = rows >= TALL && (raw.length === 0 || rows - 2 - raw.length >= core)
+    return { whole, budget: rows - 1 - (raw.length ? (whole ? raw.length + 1 : 1) : 0), tall: rows >= TALL }
+  }
+  let budget = rows - 1
+  let whole = false
   // agents.json unreachable (a == null): the role is unknowable, so degrade to the adjutant board without its own row rather than blank the band
   if ((role === 'adjutant' && row) || !a) {
-    const r0: Who = row ?? { id: '', title: '', role: '', model: '', busy: false, idleMin: 0, ageMin: 0, usd: 0, ctx: 0, initiative: '', subs: [] }
+    const r0: Who = row ?? { id: '', title: '', role: '', mark: '', model: '', busy: false, idleMin: 0, ageMin: 0, usd: 0, ctx: 0, initiative: '', subs: [] }
+    const coord = pickRole(roster, isCoord)
+    const strat = pickRole(roster, isStrat)
+    if (wrongModel(r0.model, /opus|fable/i)) raw.push(['warn', `▲ the Adjutant is on ${r0.model} — meant for Opus or Fable`])
+    if (coord.row && coord.state !== 'closed' && wrongModel(coord.row.model, /sonnet/i)) raw.push(['warn', `▲ the Coordinator is on ${coord.row.model} — it is meant to be Sonnet`])
+    const three = threeLines(b, topics)
+    const core = three.length + 3
+    const pl = plan(core)
+    budget = pl.budget; whole = pl.whole
+    const fold = !(pl.tall && budget >= core + 1) // the `now ·` line is its own row only where there is room for it
     const link = r0.initiative && b.openIds.includes(r0.initiative)
-    body.push({
+    const nowSeg = (b.now || '—')
+    if (pl.tall) put(rule('Your three', 'h:three', w), 3)
+    three.forEach(l => put(l, 0, true))
+    if (pl.tall) put(rule('Agents', 'h:agents', w), 3)
+    put({
       segs: [['adjutant', (r0.busy ? g : ' ') + ' ADJUTANT'], ['dim', ' · '], ['plain', topicOf(r0.title) || '—'], ['dim', ` · ${tasks(r0.subs.length)} · `], ctxSeg,
-        ['dim', ` · ${age(i.sinceMs)}${today ? ' · ' + today : ''}`], ...(link ? [['dim', ` · #${r0.initiative}`] as Seg] : [])],
+        ['dim', ` · ${age(i.sinceMs)}`], ...(link ? [['dim', ` · #${r0.initiative}`] as Seg] : []), ...(fold ? [['adjsub', ' · now · '] as Seg, ['plain', nowSeg] as Seg] : [])],
       spin: r0.busy, link: link ? `${BOARD_PAGE}/#card-${r0.initiative.replace(/[^A-Za-z0-9_-]/g, '_')}` : undefined,
-    })
-    body.push(L(['adjsub', '    now · '], ['plain', b.now || '—']))
-    if (wrongModel(r0.model, /opus|fable/i)) alerts.push({ segs: [['warn', `▲ the Adjutant is on ${r0.model} — meant for Opus or Fable`]], center: true })
-    body.push(...subLines([r0], '    '))
-    const co = coordLines(b, who, g, now)
-    body.push(...co.lines)
-    alerts.push(...co.warn)
-    body.push(...stratLines(b, who, g))
-    head = ['Agents', 'h:agents']
-    three = threeLines(b, topics)
-    pblocks = pipeBlocks(p, w0)
+    }, 0)
+    if (!fold) put(L(['adjsub', '    now · '], ['plain', nowSeg]), 1)
+    subLines([r0], '    ').forEach(l => put(l, 2))
+    put(coordLine(coord, g), 0)
+    if (coord.row && coord.state !== 'closed') subLines([coord.row], '    ').forEach(l => put(l, 2))
+    put(stratLine(b, strat, g), 0)
+    pipeWarn(p).forEach(l => put(l, 4))
   } else if (role === 'overmind' && row) {
-    head = ['Overmind', 'h:overmind']
-    const state = (rows: Who[]): string => (rows.some(w => w.busy) ? 'busy' : rows.length ? 'idle' : '—')
-    const adj = who.filter(w => /^\W*(ADJ|LORD)\b/i.test(w.title) || w.role === 'ADJ')
-    const crd = who.filter(w => isCoord(w) || w.role === 'COORDINATOR')
-    const str = who.filter(w => w.role === 'STRATEGIST')
+    const adjP = pickRole(roster, isAdj)
+    const crd = pickRole(roster, isCoord)
+    const str = pickRole(roster, isStrat)
+    const adjUsd = who.filter(x => isAdj(x) && !isClosed(x)).reduce((s, x) => s + x.usd, 0)
     const r = b.review
-    body.push(L(['overseer', (row.busy ? g : ' ') + ' OVERMIND'], ['dim', ' · '], ['plain', topicOf(row.title) || '—'], ['dim', ' · '], ctxSeg, ['dim', ` · ${age(i.sinceMs)}${today ? ' · ' + today : ''}`]))
-    body.push(L(['dim', '    '], ['adjutant', 'adjutant '], ['plain', `${state(adj)} ${usd(adj.reduce((s, w) => s + w.usd, 0))}`], ['dim', ' · '],
-      ['coordinator', 'coordinator '], ['plain', `${state(crd)} ${usd(a?.usd.coordinator ?? 0)}`], ['dim', ' · '],
-      ['strategist', 'strategist '], ['plain', `${state(str)} ${usd(a?.usd.strategist ?? 0)}`]))
-    body.push(L(['dim', '    '], ['plain', `gates ${r?.gates || '—'}`], ['dim', ' · '],
-      ['plain', r?.golden ? `golden ${r.golden.caught}/${r.golden.total} at ${hhmm(r.golden.ts)}` : 'golden —']))
-    body.push(L(['dim', '    review: '], ['plain', `last ${r?.lastMarker || '—'} · debriefs since ${r?.debriefsSince ?? 0}`],
-      ['dim', ' · drift since: '], ['plain', r ? `hook-ask ${r.drift.hookAsk} · hook-block ${r.drift.hookBlock} · classifier-deny ${r.drift.classifierDeny} · waived ${r.drift.waived}` : '—']))
-    // "another MIND session live": a second MIND row that is not stale (idle under two hours)
-    if (who.some(w => w.id !== row.id && /^\W*MIND\b/i.test(w.title) && w.idleMin < 120)) alerts.push({ segs: [['warn', '▲ another MIND session is live — two overminds editing agents/** will collide']], center: true })
+    // "another MIND session live": a second MIND row that is not closed and not stale (idle under two hours)
+    if (who.some(x => x.id !== row.id && isMind(x) && !isClosed(x) && x.idleMin < 120)) raw.push(['warn', '▲ another MIND session is live — two overminds editing agents/** will collide'])
+    const pl = plan(2)
+    budget = pl.budget; whole = pl.whole
+    if (pl.tall) put(rule('Overmind', 'h:overmind', w), 3)
+    put(L(['overseer', (row.busy ? g : ' ') + ' OVERMIND'], ['dim', ' · '], ['plain', topicOf(row.title) || '—'], ['dim', ' · '], ctxSeg, ['dim', ` · ${age(i.sinceMs)}`]), 0)
+    put(L(['dim', '    '], ['adjutant', 'adjutant '], stateSeg(adjP), ['plain', ` ${usd(adjUsd)}`], ['dim', ' · '],
+      ['coordinator', 'coordinator '], stateSeg(crd), ['plain', ` ${usd(a?.usd.coordinator ?? 0)}`], ['dim', ' · '],
+      ['strategist', 'strategist '], stateSeg(str), ['plain', ` ${usd(a?.usd.strategist ?? 0)}`]), 0)
+    // `gates` is shown only when something wrote it (agents/state/evals/gates.last); a standing `gates —` was a dead column
+    put(L(['dim', '    '], ...(r?.gates ? [['plain', `gates ${r.gates}`] as Seg, ['dim', ' · '] as Seg] : []),
+      ['plain', r?.golden ? `golden ${r.golden.caught}/${r.golden.total} at ${hhmm(r.golden.ts)}` : 'golden —']), 1)
+    put(L(['dim', '    review: '], ['plain', `last ${r?.lastMarker || '—'} · debriefs since ${r?.debriefsSince ?? 0}`],
+      ['dim', ' · drift since: '], ['plain', r ? `hook-ask ${r.drift.hookAsk} · hook-block ${r.drift.hookBlock} · classifier-deny ${r.drift.classifierDeny} · waived ${r.drift.waived}` : '—']), 1)
   } else {
-    body.push(L(['dim', role === 'other' && row ? `adjutant board · this is a ${row.role.toLowerCase()} session — the board is drawn in ADJ and MIND sessions` : 'adjutant board · this session is not in the agents list yet']))
+    const pl = plan(1)
+    budget = pl.budget; whole = pl.whole
+    put(L(['dim', role === 'other' && row ? `adjutant board · this is a ${row.role.toLowerCase()} session — the board is drawn in ADJ and MIND sessions` : 'adjutant board · this session is not in the agents list yet']), 0)
   }
-  const foot = L(['dim', `tick · ${b.tick} · ran ${b.acts.length} · asks ${b.asksOpen} · open ${b.open} · ${b.ceiling} · ${b.plan}${a ? ` · subagents ${usd(a.usd.subagents)} · all ${usd(a.usd.total)}` : ''} `])
-  const w = Math.max(30, i.width)
-  if (alerts.length) alerts.unshift({ segs: [['h:alarms', 'Alarms']], center: true })
-  const blocks: Block[] = []
-  if (head) blocks.push({ head: rule(head[0], head[1], w), lines: body })
-  if (three.length) blocks.push({ head: rule('Your three', 'h:three', w), lines: three })
-  blocks.push(...pblocks)
-  const lines = head ? flatten(blocks, (i.rows ?? 99) - 1 - alerts.length) : body
-  return { body: lines.map(l => cut(l, w)), alerts, foot: cut(foot, w - 8) }
+  // asks N · open N · today ≈$ · tick HH:MM — the spend and plan numbers live on /board; a SPENT ceiling is a red ✖ alarm row (the foot is one dim line)
+  const tickAt = /\d\d:\d\d/.exec(b.tick)?.[0] ?? '—'
+  const foot = L(['dim', `asks ${b.asksOpen} · open ${b.open}${a ? ` · today ≈${usd(a.usd.attended)}` : ''} · tick ${tickAt} `])
+  const alerts: Line[] = !raw.length ? []
+    : whole ? [{ segs: [['h:alarms', 'Alarms']], center: true }, ...raw.map(([st, t]): Line => ({ segs: [[st, t]], center: true }))]
+    : [alarmLine(raw, w)]
+  return { body: trim(items, budget).map(l => cut(l, w)), alerts, foot: cut(foot, w - 8) }
 }
 
 let tick: { cancel: () => void } | undefined
@@ -450,17 +530,17 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const u = await $.session.usage().catch(() => null)
     const ctxK = u?.context.tokens != null ? Math.round(u.context.tokens / 1000) : null
-    const w = Math.max(30, e.props.bodyColumns)
+    const w = Math.max(30, Number.isFinite(e.props.bodyColumns) ? e.props.bodyColumns : 80)
+    // compose fits the body to the rows it is given (maxRows less the alerts and the foot); it is drawn whole, so a role line is never cut
     const { body, alerts, foot } = compose({
       b, a: await read($, agentsAtom), p: await read($, pipes), sid: await read($, me), now, ctxK,
-      sinceMs: u ? now - u.startedAt : 0, fr: await read($, frame), width: w, rows: e.props.maxRows,
+      sinceMs: u ? now - u.startedAt : 0, fr: await read($, frame), width: w, rows: Number.isFinite(e.props.maxRows) ? e.props.maxRows : undefined,
     })
     if (!body.length && !alerts.length) return next(e)
     const { Box, Text, Link, Button } = $.ui.resolve(e)
     const open = () => { void $.ui.open({ id: PANE, title: 'Adjutant' }) }
     const f = FRAMES[(await read($, frame)) % FRAMES.length] as string
-    const rows = Math.max(1, e.props.maxRows - 1 - alerts.length)
-    const total = Math.min(body.length, rows) + alerts.length + 1
+    const total = body.length + alerts.length + 1
     // Hover (earlier kit, 2026-10-09): a row cut to the width keeps its uncut text; the row becomes a keyed Box whose hidden
     // absolute card shows that text while the pointer is on the row — no hook runs, nothing redraws. Rows in the top half
     // grow the card down, the rest up.
@@ -468,8 +548,8 @@ export const register: Register = on => {
       const row = (
         <Text key={String(i)} wrap="truncate">
           {l.segs.map(([st, t], j) => {
-            const style = STYLE[st] ?? (st.startsWith('slot:') ? { color: SLOT_COLOR[st.slice(5)] } : st.startsWith('topic:') && /^(#[0-9a-f]{6}|[a-zA-Z]+)$/.test(st.slice(6)) ? { color: st.slice(6) } : {})
-            const isSpin = l.spin && j === 0 && SPIN_STYLE[st]
+            const style = styleOf(st)
+            const isSpin = l.spin && j === 0 && own(SPIN_STYLE, st)
             const shown = isSpin ? t.replace(/^\S/, f) : t
             return j === 0 && l.link
               ? <Text key={String(j)} {...style}><Link href={l.link}>{shown}</Link></Text>
@@ -491,7 +571,7 @@ export const register: Register = on => {
     }
     return (
       <Box flexDirection="column">
-        <Box flexDirection="column">{body.slice(0, rows).map(draw(0))}</Box>
+        <Box flexDirection="column">{body.map(draw(0))}</Box>
         {alerts.length ? <Box flexDirection="column" alignItems="center">{alerts.map(draw(total))}</Box> : null}
         <Box flexDirection="row">
           <Text wrap="truncate" dimColor>{foot.segs.map(s => s[1]).join('')}</Text>
@@ -535,13 +615,14 @@ export const register: Register = on => {
         {b.priorities.map((r, i) => (
           <Box key={`p${i}`} flexDirection="column">
             <Text wrap="wrap">
-              <Text dimColor>{r.n} </Text><Text color={SLOT_COLOR[r.slot]}>{r.slot}</Text><Text dimColor> · </Text>{r.what}
+              <Text dimColor>{r.n} </Text><Text color={own(SLOT_COLOR, r.slot) ? SLOT_COLOR[r.slot] : undefined}>{r.slot}</Text><Text dimColor> · </Text>{r.what}
             </Text>
             <Text wrap="wrap" dimColor>    {r.next}</Text>
           </Box>
         ))}
         {H(`Waiting on you (${b.threads.length})`)}
         {b.threads.length === 0 && <Text dimColor>nothing</Text>}
+        {b.oldestAsk && <Text wrap="wrap">oldest ask #{b.oldestAsk.n}<Text dimColor> · {b.oldestAsk.ageDays}d{b.oldestAsk.reply ? ` · ${b.oldestAsk.reply}` : ''}</Text></Text>}
         {b.threads.map((t, i) => (
           <Box key={`t${i}`}>
             <Text wrap="wrap">{t.thread}<Text dimColor> · {t.on} · since {t.since}</Text></Text>
@@ -598,7 +679,7 @@ export const register: Register = on => {
         {H('Morning brief')}
         <Text wrap="wrap" dimColor>{b.brief || 'no brief on the board'}</Text>
         {H('Spend', 'h:spend')}
-        <Text wrap="wrap"><Text dimColor>tick · </Text>{b.tick}<Text dimColor> · ceiling · </Text>{b.ceiling || '—'}<Text dimColor> · plan · </Text>{b.plan || '—'}{a ? <Text dimColor> · subagents {usd(a.usd.subagents)} · all {usd(a.usd.total)}</Text> : null}</Text>
+        <Text wrap="wrap"><Text dimColor>tick · </Text>{b.tick}<Text dimColor> · ceiling · </Text>{b.ceilingCell ? <Text color={b.ceilingCell.spent ? 'red' : undefined}>{b.ceilingCell.text}</Text> : (b.ceiling || '—')}<Text dimColor> · plan · </Text>{b.plan || '—'}{a ? <Text dimColor> · subagents {usd(a.usd.subagents)} · all {usd(a.usd.total)}</Text> : null}</Text>
       </Box>
     )
   })

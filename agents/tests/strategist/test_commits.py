@@ -180,7 +180,23 @@ class Commits(unittest.TestCase):
         rc, out = self.strat("archive-ask", "8", "--evidence", "e", "--rule", "override")
         self.assertEqual(rc, 1)
         self.assertIn("no answer", out)
+        rc, out = self.strat("archive-ask", "8", "--evidence", "e", "--rule", "routine")
+        self.assertEqual(rc, 1)
         self.assertEqual(self.subject(), "seed")
+
+    def test_archive_ask_closes_an_unanswered_row_on_owners_words(self):   # the weekly's `close #8`: nobody could record the words in the cell (ask #63, 10-28)
+        rc, out = self.strat("archive-ask", "8", "--evidence", "weekly: close #8", "--rule", 'owner:"close 8 | not wanted"')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.files(), ["agents/state/archive/asks-2026-10.md", "agents/state/overlord.md", "agents/state/status.log"])
+        self.assertNotIn("| 8 |", self.read("agents/state/overlord.md"))
+        self.assertIn('| 8 | 2026-10-21 | 40-x | later | here | owner: "close 8 / not wanted" (recorded at archive) |', self.read("agents/state/archive/asks-2026-10.md"))
+        self.assertIn('\tthe owner:"close 8 | not wanted"\n', self.read("agents/state/status.log"))
+        self.assertIn("| 7 |", self.read("agents/state/overlord.md"))   # the other ask is untouched
+
+    def test_archive_ask_on_owners_words_leaves_a_filled_answer_verbatim(self):
+        rc, out = self.strat("archive-ask", "7", "--evidence", "e", "--rule", 'owner:"yes close it"')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('| 7 | 2026-10-20 | 40-x | do it | here | owner: "done, applied" |\n', self.read("agents/state/archive/asks-2026-10.md"))
 
 
 if __name__ == "__main__":

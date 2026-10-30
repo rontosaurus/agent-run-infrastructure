@@ -32,7 +32,8 @@ a JOB uses `agents/state/carry/job-<first 8 of its session id>.md` because sever
    `rotation-failed` with the error and tell the owner.
 5. **Move the star and record the close**, in one command:
    `agents/bin/rotate record --role <ROLE> --old <this id> --new <successor id> --carry <carry> --title "✓ <ROLE> - <what>" --star-title "* <ROLE> - <what> (cont.)"`
-   It writes `agents/state/sessions/star-<ROLE>` (`<successor id>\t<title>`) and the `closed.tsv` row `eval carry`
+   It writes `agents/state/sessions/star-<ROLE>` (`<successor id>\t<title>`; only while it still names this session — else it says
+   `NOT moved` and the successor's first turn settles it; COORD/STRAT: the row only, the successor writes the star) and the `closed.tsv` row `eval carry`
    audits. (A JOB has no star in the session list, but `star-JOB` still names the latest successor so a stale
    predecessor can find it.) Then one `agents/bin/act` line per rotation: what · undo (`unarchive the predecessor,
    restore the previous star-<ROLE>`) · proof (the `closed.tsv` row).
@@ -43,11 +44,11 @@ a JOB uses `agents/state/carry/job-<first 8 of its session id>.md` because sever
 
 ## The successor's first turn
 
-Read the carry, run `agents/bin/rehydrate`, confirm `agents/state/sessions/star-<ROLE>` names this session (if it
-does not, write it), and say in **one line** what you picked up and which `lost on clear` items you re-checked. Do
+Read the carry, run `agents/bin/rehydrate`, run `session-title.md` On start steps 2–4 (always — `rotate record` writes no
+field 3, and a start may have taken the star meanwhile; `--expect` settles it), and say in **one line** what you picked up and which `lost on clear` items you re-checked. Do
 not reread the predecessor's transcript. Delete nothing from the carry; the next rotation replaces it.
 
 ## Close without continuing
 
 A close-out where nothing continues writes no carry: `agents/bin/rotate record --kind done --role <ROLE> --old <id>
---carry - --title "✓ <ROLE> - <what>"`, then retitle `✓` and (ADJ/MIND) delete `star-<ROLE>` as `session-title.md` says.
+--carry - --title "✓ <ROLE> - <what>"`, then retitle `✓` and (ADJ/MIND) `agents/bin/star --clear-if <ROLE> <id>` as `session-title.md` says.

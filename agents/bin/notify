@@ -18,6 +18,7 @@ export LC_ALL=C   # the URL regex below is the security check: ASCII ranges only
 # headless callers (recipes-daily.timer) have no KUBECONFIG, so kubectl fell back to root's k3s.yaml and the
 # token read failed — recipes digests 10-21 and 10-22 never pushed (same fix as agents/bin/tick, 10-19)
 export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
+. "$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh"; agent_kube_env force   # 80-fv-rbac: only needs get secret/example-secret → the restricted identity for every caller
 usage() { echo "usage: notify [--channel asks|alerts|info] [--dry-run] <title> <message> [<https-url>]" >&2; exit 2; }
 chan="" dry=0 pos=()
 while [ $# -gt 0 ]; do
@@ -71,7 +72,8 @@ if [ "$chan" != alerts ] && [ "$n" -ge "$budget" ]; then
   exit 0
 fi
 HA=http://192.0.2.235:8123
-tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' | base64 -d | tr -d '[:space:]')
+kerr=$(mktemp); trap 'rm -f "$kerr"' EXIT
+tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' 2>"$kerr" | base64 -d | tr -d '[:space:]') || { cat "$kerr" | agent_rbac_hint >&2; echo "notify: cannot read monitoring/example-secret" >&2; exit 1; }
 [ -n "$tok" ] || { echo "notify: no token in monitoring/example-secret" >&2; exit 1; }
 code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
   -H @<(printf 'Authorization: Bearer %s\n' "$tok") -H 'Content-Type: application/json' \

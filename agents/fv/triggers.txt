@@ -1,0 +1,18 @@
+# agents/fv/triggers.txt — the files whose change makes `merge` run `eval tla` (80-fv-merge-gate). One shell glob per line (a * crosses /).
+# = the Source column of the README's "Traceability" table + the model files themselves. A change here is a change the TLA+ model describes.
+agents/bin/star
+agents/bin/rotate
+agents/bin/dispatch
+agents/bin/ceiling
+agents/bin/row
+agents/bin/status-lock
+agents/bin/commit-push
+agents/bin/strategist
+agents/bin/tick
+agents/lib/ledger.sh
+agents/prompts/session-title.md
+agents/prompts/rotation.md
+agents/prompts/sweep.md
+agents/fv/*.tla
+agents/fv/*.cfg
+agents/fv/triggers.txt

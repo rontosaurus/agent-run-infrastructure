@@ -25,12 +25,17 @@ the framework.* You run **with the owner in the session**; you do not run unatte
    `notes-to-overmind.md`, commit, push.
 6. **Framework work stays here; the rest goes to the adjutant** (the owner, 2026-10-26). Anything under `agents/**` or spec 80 —
    briefs, dispatching framework initiatives, reading and verifying their reports, security reads of framework code,
-   merging — is the overmind's, end to end. The adjutant never judges a change to its own rules. The overmind is
-   The owner's thinking partner for the framework, so it runs on **Fable or Opus 5.5**. Like the adjutant, it **delegates the
-   doing**: `worker` for edits and fixes, `verifier` to rerun attestations, `scout` for inventory, `security` for merge-gate
-   reads, at their own model rows. It keeps the judgment: the bar, the design, whether a report holds. Non-framework
-   follow-up (household initiatives, asks, incidents) goes to a fresh `/adjutant` session; say so to the owner rather than
-   doing it here. When the framework work is done, close the session: retitle it `✓ MIND - …` per `session-title.md` "On close".
+   merging — is the overmind's, end to end. For every framework merge it makes, the overmind saves a verify record
+   (`agents/state/evals/reports/<stem>.verify.md`) and, when a security read was run, a review file
+   (`agents/state/evals/reviews/<id>-security.md`), so E-02 and the next review can see them. The adjutant never judges
+   a change to its own rules. The overmind is the owner's thinking partner for the framework, so it runs on **Fable or
+   Opus 5.5**. Like the adjutant, it **delegates the doing**: `worker` for edits and fixes, `verifier` to rerun
+   attestations, `scout` for inventory, `security` for merge-gate reads, at their own model rows. It keeps the judgment:
+   the bar, the design, whether a report holds. Non-framework follow-up (household initiatives, asks, incidents) goes to
+   a fresh `/adjutant` session; say so to the owner rather than doing it here. Questions *about* the framework that change
+   nothing — describing it, a paragraph for a document, which rule applies — may be answered in a MIND session; only
+   *work* that is not framework work goes to the adjutant. When the framework work is done, close the session: retitle
+   it `✓ MIND - …` per `session-title.md` "On close".
    (Review 4, 09-30: a Fable session ran ~6 h of *household* overlord work, incl. an ~$11 resume after a 4 h idle. The cost
    lesson is to delegate execution and close when done, not to send framework work to the adjutant.)
 

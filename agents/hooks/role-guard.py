@@ -22,7 +22,7 @@ DEADLINE = time.monotonic() + 9   # ONE budget shared by every subprocess this h
 WORDS = {"coordinator": "coordinator", "strategist": "strategist", "adjutant": "adjutant", "overlord": "adjutant", "overmind": "overmind"}
 SCOPED = ("coordinator", "strategist")
 SCRATCH = "/tmp/claude-agent/"
-SPAWN_OK = {"scout", "worker", "verifier", "on-call", "security", "design-review", "optimization", "household-impact", "researcher"}
+SPAWN_OK = {"scout", "worker", "verifier", "on-call", "security", "design-review", "researcher"}   # optimization + household-impact retired (proposal 9, review 13)
 S = RP + "/agents/state"
 COORD_WRITE = [S + p for p in ("/asks", "/briefs", "/status-requests.md", "/carry/coordinator.md", "/debriefs", "/sessions/topics.tsv",
                                "/sessions/held", "/scratch", "/evals/reviews", "/evals/reports")]
@@ -35,10 +35,11 @@ SECRET_RE = re.compile(r"(?:~|/home/agent|\$HOME|\$\{HOME\})/\.(?:claude|config|
 SECRET_PATHS = ["/var/lib/rancher", HOME + "/.claude-code.env", HOME + "/.bash_history", HOME + "/.bws.env", HOME + "/.ssh", HOME + "/.claude", HOME + "/.claude.json", HOME + "/.kube", HOME + "/.config", HOME + "/.git-credentials",
                 "/etc/rancher", "/run/user/1000/cc-socks"]
 SUB_DENY = [RP + "/agents/" + d for d in ("hooks", "bin", "lib", "eval")] + [RP + "/.claude", HOME + "/.claude", HOME + "/.jq", HOME + "/.config/git", RP + "/.git", HOME + "/.gitconfig",
-            S + "/handoffs", S + "/ceiling.json", S + "/sessions", S + "/evals/reviews", ROLES_DIR, RSP,
+            S + "/handoffs", S + "/ceiling.json", S + "/idle-guard.json", S + "/sessions", S + "/evals/reviews", ROLES_DIR, RSP,
             RP + "/hosts/node1/roles", RP + "/CLAUDE.md", "/home/agent/sessions/CLAUDE.md", "/home/agent/CLAUDE.md"]   # + the coordinator's context (read 5 G)
-SUB_CP_DENY = [S + "/sessions", S + "/handoffs", S + "/ceiling.json", S + "/evals/reviews"]   # a subagent's commit-push: agents/state/** minus these
+SUB_CP_DENY = [S + "/sessions", S + "/handoffs", S + "/ceiling.json", S + "/idle-guard.json", S + "/evals/reviews"]   # a subagent's commit-push: agents/state/** minus these
 SESSION_TOOLS = {"mcp__ccd_session__start_session", "mcp__claude-code-remote__create_session"}
+SEND_MCP = {"mcp__ccd_session_mgmt__send_message", "mcp__claude-code-remote__send_message"}   # the two session-to-session send tools (not a connector); every other mcp__* send stays denied
 MCP_OK = {"mcp__ccd_session_mgmt__get_session", "mcp__ccd_session_mgmt__set_session_title", "mcp__ccd_turn__update_plan", "mcp__ccd_turn__wrap_up"}
 MAIN_AGENTS = {"coordinator-tab", "strategist-tab"}   # agent_type of the main thread itself, not a subagent
 STRAT_BIN = {"kread", "strategist", "rehydrate", "archive-state", "usage", "row", "commit-push", "strategist-heartbeat", "push", "drift", "act", "note-to-overmind", "star", "topics"}   # the live strategist's agents/bin tools (by path or bare name); everything else in agents/bin is denied to it (status-lock runs anything)
@@ -62,8 +63,8 @@ ARGV = {   # read 6 #4 (2026-10-26): the coordinator's agents/bin tools, each an
     "dispatch": ["<id> <brief> --handoff <handoff> [--model sonnet|opus] [--turns <n>] [--budget <n>]"],
     "topics": ["list", "open <text> [<id>+] [--force]", "close|lock|unlock|digest <text>", "tag <id>", "hold <text> <text> <text>"],
     "row": ["add-initiative <id> <text> <text> sonnet|opus <text> <text>", "add-ask <n> <id> <text> <text>", "append <id> <text>"],
-    "star": ["COORD <sid> <text>"],
-    "act": ["<idd> <text> [--undo <text>] [--proof <text>]"],
+    "star": ["COORD <sid> <text>", "--clear COORD"],   # --clear: the tool itself refuses unless field 3 of star-COORD is the caller's sid (review 13)
+    "act":["<idd> <text> [--undo <text>] [--proof <text>]"],
     "drift": ["<kword> <idd> <text>"],
     "note-to-overmind": ["<text>"],
     "commit-push": ["[-C <repo>] -m <text> <state>+", "[-C <repo>] <state>+ -m <text>"],
@@ -183,7 +184,7 @@ def writable(role, p):
         return any(is_in(p, x) for x in COORD_WRITE)
     rel = p[len(S) + 1:] if is_in(p, S) else None
     top = (rel or "").split("/")[0]
-    if rel is None or rel in ("ceiling.json", "overlord.md") or top in ("briefs", "sessions", "handoffs") or is_in(p, S + "/evals/reviews"): return False
+    if rel is None or rel in ("ceiling.json", "idle-guard.json", "overlord.md") or top in ("briefs", "sessions", "handoffs") or is_in(p, S + "/evals/reviews"): return False
     return rel == "carry/strategist.md" if top == "carry" else True
 
 def check_path(role, p, cwd, what):
@@ -199,6 +200,62 @@ def check_path(role, p, cwd, what):
             " Use agents/bin/row (the one writer of overlord.md)." if rp == S + "/overlord.md" else
             " Handoffs are the adjutant's: it cannot author what it acts on." if is_in(rp, S + "/handoffs") else "")
     deny(f"{role} may not {what} {rp} (outside its write scope).{hint}")
+
+# review 13: `merge` trusts these tokens in a verify record as attended attribution (agents/lib/merge_attended.py); evals/reports/ is inside the coordinator's write
+# scope, so the tokens are the adjutant's to write. WAIVER_LINE is the start of merge_attended.WAIVER_RE (a test pins the prefix): any line SHAPED like a waiver, matched
+# per splitlines() line exactly as merge does (so \r, \x0b, \u2028 cannot hide one); the rest of the tokens are matched anywhere, a superset of merge's.
+WAIVER_LINE = r"^\s*(?:[-*>]\s*)?waiver:"
+WAIVER_RE = re.compile(WAIVER_LINE, re.I)
+ATT_RE = re.compile(r"by\s+hand\b|by\s+the\s+adjutant\b|caller:\s*(?:adjutant|interactive)\b", re.I)
+SCOPE_ATT = ("coordinator", "strategist", "sub", "ro")   # the live strategist (and a headless one: AGENT_ROLE=strategist) is scoped like the coordinator
+def attended(t): return ATT_RE.search(t) is not None or any(WAIVER_RE.match(l) for l in t.splitlines())
+def in_reports(p): return "/agents/state/evals/reports/" in p + "/" and (is_in(p, RP) or is_in(p, HOME + "/framework-wt"))
+def attended_deny(): deny("verify-record attribution lines (`by hand`, `by the adjutant`, `caller: adjutant|interactive`, a `waiver:` line, bulleted or not) are the adjutant's to write; the coordinator, the strategist and their subagents record `caller: coordinator`")
+def rec_text(p):   # a record's current text ("" when it does not exist); one too big to scan is denied
+    if not os.path.isfile(p): return ""
+    if os.path.getsize(p) > 2 ** 21: deny(f"{p} is too large to scan for attended attribution")
+    return Path(p).read_text(errors="replace")
+def owned_deny(p): deny(f"{p} carries attended attribution (by hand / by the adjutant / caller: adjutant|interactive / a waiver: line): an attended record belongs to the adjutant; re-run agents/bin/verify to get your own record")
+def edit_result(cur, tin):   # the text an Edit / MultiEdit leaves behind, plus the new text itself (a token split over two edits is caught by the first term)
+    eds = [tin] if tin.get("old_string") is not None or tin.get("new_string") is not None else [e for e in tin.get("edits") or [] if isinstance(e, dict)]
+    new = []
+    for e in eds:
+        o, n = str(e.get("old_string") or ""), str(e.get("new_string") or "")
+        cur = (cur.replace(o, n) if e.get("replace_all") else cur.replace(o, n, 1)) if o and o in cur else cur + "\n" + n
+        new.append(n)
+    return cur + "\n" + "\n".join(new)
+
+EMBED_RE = re.compile(r"(?:^|[^\w\s])\s*(?:[-*>]\s*)?waiver:", re.I)   # a waiver line the command builds itself: sed 's/^/waiver: …/', awk "waiver: …"
+def _esc(m):
+    g = m.group(1)
+    return {"n": "\n", "r": "\r", "v": "\x0b", "f": "\x0c"}[g] if g in "nrvf" else chr(int(g[1:], 16)) if g[0] in "xu" else chr(int(g, 8))
+def unesc(w): return re.sub(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[0-7]{3}|[nrvf])", _esc, w)   # what printf / echo -e / $'…' turn a word into
+def attended_words(words):   # `echo 'waiver: …' >> record`, `printf 'ok\nwaiver: …' >> record`: the line is INSIDE a word, never at the start of the command text
+    return any(attended(x) or EMBED_RE.search(x) for w in words for x in (w, unesc(w)))
+
+def attended_write(cmd, segs, cwd, reps):   # the command text or any of its words, or a file it names (cp / cat src > dst, git show rev:path), carries a token: files in reps (the targets) are not sources
+    if attended_words([w for seg in segs for w in seg]): return True
+    texts = [cmd]
+    for w in {w for seg in segs for w in seg}:
+        if re.fullmatch(r"[A-Za-z0-9_.^~@{}/-]+:agents/state/evals/reports/[^\s]+", w):   # `git show <rev>:<record> > <record>`: the blob is the source
+            r = subprocess.run(["git", "-C", RP, "cat-file", "-p", w], capture_output=True, text=True, errors="replace", timeout=left())
+            texts.append(r.stdout[:2 ** 21])
+            continue
+        try: p = os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(w)))
+        except (ValueError, OSError): continue
+        if p not in reps and not p.startswith(("/proc/", "/sys/", "/dev/")) and os.path.isfile(p) and os.path.getsize(p) <= 262144: texts.append(Path(p).read_text(errors="replace"))
+    return any(attended(t) for t in texts)
+
+def unattended_commit(base):   # commit-push, any roled caller: a record that carries a token and differs from main's blob is the adjutant's to commit
+    fs = [base] if os.path.isfile(base) else [os.path.join(d, f) for d, _, fn in os.walk(base) for f in fn] if os.path.isdir(base) else []
+    for f in fs[:2000]:
+        if not in_reports(f) or not f.endswith(".md") or not is_in(f, RP): continue
+        cur = rec_text(f)
+        if not attended(cur): continue
+        r = subprocess.run(["git", "-C", RP, "show", "main:" + os.path.relpath(f, RP)], capture_output=True, text=True, errors="replace", timeout=left())
+        if r.returncode != 0 or r.stdout != cur:
+            deny(f"commit-push of {f}: it carries attended attribution and differs from main's copy; an attended record is the adjutant's to commit (re-run agents/bin/verify for your own record)")
+
 def split_unquoted_newlines(cmd):
     out, q, esc = [], None, False
     for ch in cmd:
@@ -345,14 +402,15 @@ def commit_push_check(args, cwd, coord):   # coord: True = coordinator, "strateg
         if coord == "strategist" and (any(c in p for c in "*?[{") or any(is_in(x, base) for x in SUB_CP_DENY + [S + "/briefs", S + "/overlord.md"]) or (is_in(S + "/carry", base) and base != S + "/carry/strategist.md")):
             deny(f"commit-push path {p!r}: no glob characters, and no directory that contains handoffs/sessions/ceiling/reviews/briefs/other carry - name the files")
         if is_in(base, S + "/handoffs"): deny("commit-push of a path under agents/state/handoffs is the adjutant's")
+        unattended_commit(base)   # review 13: coordinator, strategist and subagents alike
         if coord == "strategist":
             if not writable("strategist", base) or not is_in(base, S) or base == S or is_in(base, S + "/evals/reviews"):
-                deny(f"commit-push path {base} is outside the strategist's write scope (agents/state/** minus overlord.md, ceiling.json, briefs/, sessions/, handoffs/, reviews, other carry)")
+                deny(f"commit-push path {base} is outside the strategist's write scope (agents/state/** minus overlord.md, ceiling.json, idle-guard.json, briefs/, sessions/, handoffs/, reviews, other carry)")
         elif coord and not writable("coordinator", base): deny(f"commit-push path {base} is outside the coordinator's write scope")
         if coord is True and is_in(base, S + "/evals/reviews") and (len(paths) != 1 or not msg.startswith("review:")):
             deny("a review file is committed alone with a `review:` subject (merge checks that attribution)")
         if not coord and (not is_in(base, S) or base == S or any(is_in(base, x) or is_in(x, base) for x in SUB_CP_DENY)):
-            deny(f"a subagent's commit-push is agents/state/** only (not sessions/, handoffs/, ceiling.json, evals/reviews/): {base} — code reaches main through dispatch + merge")
+            deny(f"a subagent's commit-push is agents/state/** only (not sessions/, handoffs/, ceiling.json, idle-guard.json, evals/reviews/): {base} — code reaches main through dispatch + merge")
     if not coord:   # no piggy-back: a subagent never pushes commits already waiting on local main
         r = subprocess.run(["git", "-C", RP, "rev-list", "--count", "origin/main..main"], capture_output=True, text=True, timeout=left())
         if r.returncode != 0 or r.stdout.strip() != "0":
@@ -456,14 +514,45 @@ def expansion_check(cmd):   # read 5 A: a literal-path rule is blind to `${U}`, 
         elif ch == "$" or (ch in "{}" and q is None):
             deny("parameter / brace expansion ($, { }) outside single quotes is denied for the coordinator and its read-only subagents")
 
+LOG_BIN = {"drift", "act", "note-to-overmind"}   # review 13 #7: log tools whose message arguments are text, not commands
+
+def log_msgs(name, a):   # -> the indexes of a log call's free-text arguments; None when the argv is not a plain call of it
+    if name == "drift": return set(range(2, len(a))) if len(a) >= 3 else None
+    if name == "note-to-overmind": return set(range(len(a))) if a else None
+    if name != "act" or len(a) < 2: return None
+    m = {1}
+    for i in range(2, len(a), 2):
+        if a[i] not in ("--undo", "--proof") or i + 1 >= len(a): return None
+        m.add(i + 1)
+    return m
+
+def mask_log_calls(cmd, cwd):
+    """(segments, text) with each message argument replaced by MSG when the WHOLE command is plain agents/bin/{drift,act,note-to-overmind}
+    calls (no redirect, no heredoc; every message non-empty, not dash-led, inert: no $ ` \\); else None and every check reads the raw command.
+    The substitution / expansion checks always read the raw text; only the pattern checks that would read a log message AS a command are skipped."""
+    if "<<" in cmd: return None
+    out = []
+    for seg in segments(cmd):
+        try: d = os.path.dirname(resolve(seg[0], cwd))
+        except Deny: return None
+        m = log_msgs(os.path.basename(seg[0]), seg[1:]) if os.path.basename(seg[0]) in LOG_BIN and "/" in seg[0] and not any(t in REDIR or t in NOREAD for t in seg) else None
+        if m is None or not (d == RP + "/agents/bin" or (d.endswith("/agents/bin") and os.path.dirname(os.path.dirname(os.path.dirname(d))) == HOME + "/framework-wt")): return None
+        if any(not seg[1 + i] or seg[1 + i].startswith("-") or re.search(r"[$`\\]", seg[1 + i]) for i in m): return None
+        out.append([seg[0]] + ["MSG" if i in m else a for i, a in enumerate(seg[1:])])
+    return (out, " ; ".join(" ".join(s) for s in out)) if out else None
+
 def bash_checks(role, cmd, cwd, ro=False):
-    if role != "other" and secret_text(cmd): deny("the command names a credential path (.bws.env, .ssh, .credentials.json, .kube/config, /proc/*/environ)")
-    if role in ("sub", "ro") and "handoffs" in cmd: deny("a subagent's Bash may not name agents/state/handoffs")
-    if role in ("sub", "ro") and re.search(r"\bgit\b[^;&|]*\bcommit\b", cmd): deny("a subagent commits only through agents/bin/commit-push")
-    if role != "other" and re.search(r"DISPATCH_ROLE|MERGE_HANDOFF_PY", cmd): deny("DISPATCH_ROLE / MERGE_HANDOFF_PY are the dispatcher's and merge's own environment: denied here")
+    try: masked = mask_log_calls(cmd, cwd)
+    except ValueError: masked = None   # unparseable: the segment loop below raises it as before
+    text = masked[1] if masked else cmd
+    if role != "other" and secret_text(text): deny("the command names a credential path (.bws.env, .ssh, .credentials.json, .kube/config, /proc/*/environ)")
+    if role in ("sub", "ro") and "handoffs" in text: deny("a subagent's Bash may not name agents/state/handoffs")
+    if role in ("sub", "ro") and re.search(r"\bgit\b[^;&|]*\bcommit\b", text): deny("a subagent commits only through agents/bin/commit-push")
+    if role != "other" and re.search(r"DISPATCH_ROLE|MERGE_HANDOFF_PY", text): deny("DISPATCH_ROLE / MERGE_HANDOFF_PY are the dispatcher's and merge's own environment: denied here")
     if (role == "coordinator" or ro) and re.search(r"\$\(|`|[<>]\(", cmd): deny("command substitution and process substitution are denied for the coordinator")
     if role == "coordinator" or ro: expansion_check(cmd)
-    for seg in segments(cmd):
+    segl, reps = (masked[0] if masked else segments(cmd)), set()
+    for seg in segl:
         if role != "other":   # read 7 #1: every word and redirect source, resolved (symlinks, ./, //, /proc/self/root) — not only the text
             pw = unwrap(split_redirects(seg)[0])
             recur = bool(pw) and os.path.basename(pw[0]) in ("diff", "grep", "rg")   # read 8 #2: tools that read a whole directory
@@ -484,7 +573,8 @@ def bash_checks(role, cmd, cwd, ro=False):
         words, redirs = split_redirects(seg)
         for t in redirs:
             if not t.startswith("/dev/"):
-                check_path(role, t, cwd, "redirect into")
+                rp = check_path(role, t, cwd, "redirect into")
+                if rp and in_reports(rp): reps.add(rp)
         if (role == "coordinator" or ro) and words:
             if any(secret_text(w) for w in words): deny("an argument names a credential path")
             coord_cmd(words, cwd, ro)
@@ -537,7 +627,12 @@ def bash_checks(role, cmd, cwd, ro=False):
             targets = [args[j + 1] for j, a in enumerate(args[:-1]) if a in ("-o", "-O", "--output", "--output-document")]
         for t in targets:
             if t != "-" and not t.startswith("/dev/"):
-                check_path(role, t, cwd, f"{name} into")
+                rp = check_path(role, t, cwd, f"{name} into")
+                if rp and in_reports(rp): reps.add(rp)
+    if reps and role in SCOPE_ATT:
+        for t in sorted(reps):
+            if attended(rec_text(t)): owned_deny(t)   # every write shape, mv/rename and `git show rev:… > …` included: the target's CURRENT text decides
+        if attended_write(cmd, segl, cwd, reps): attended_deny()
 
 def dispatch_check(args):
     if spent(): deny(CAP)
@@ -631,17 +726,19 @@ def spawned(tp, to):   # an agent id this session spawned: <transcript dir>/<sid
     t = Path(str(tp))
     return (t.parent / t.stem / "subagents" / f"agent-{to}.jsonl").is_file()
 
-def message_checks(role, sid, tin, tp=None):
-    to = str(tin.get("to") or tin.get("recipient") or "").strip()
+def message_checks(role, sid, tin, tp=None, tool="SendMessage"):
+    mcp = tool != "SendMessage"   # the connector send_message tools (review 13): same recipient rule, session ids only (no subagent ids), the recipient is `session_id`
+    tos = [t for t in (str(tin.get(k) or "").strip() for k in (("session_id", "to", "recipient") if mcp else ("to", "recipient"))) if t] or [""]   # every recipient field must pass
     body = tin.get("message", tin.get("content", tin.get("text", "")))
     body = body if isinstance(body, str) else json.dumps(body)
-    up = {x for n in ("star-ADJ", "star-LORD", "star-MIND") for x in (star(n) or [])[:3] if x}
+    up = {x for n in ("star-ADJ", "star-LORD", "star-MIND") for x in (star(n) or [])[0:3:2] if x}   # fields 1 and 3 = session ids; field 2 is a free-text title any session can set
     peer = {"strategist": "star-COORD", "coordinator": "star-STRAT"}.get(role)
-    known = up | {x for x in (star(peer) or [])[:3] if x} if peer else up
-    is_agent = role != "strategist" and (re.fullmatch(r"a[0-9a-f]{16}", to) is not None or spawned(tp, to))
-    if to not in known and not is_agent:
-        deny(f"SendMessage recipient {to!r} is not the adjutant (star-ADJ/star-LORD), the overmind (star-MIND), the {'coordinator (star-COORD)' if role == 'strategist' else 'strategist (star-STRAT)'} or a subagent id")
-    if role == "coordinator" and to in up and not body.lstrip().startswith("topic:"):
+    known = up | {x for x in (star(peer) or [])[0:3:2] if x} if peer else up
+    for to in tos:
+        is_agent = not mcp and role != "strategist" and (re.fullmatch(r"a[0-9a-f]{16}", to) is not None or spawned(tp, to))
+        if to not in known and not is_agent:
+            deny(f"{tool} recipient {to!r} is not the adjutant (star-ADJ/star-LORD), the overmind (star-MIND), the {'coordinator (star-COORD)' if role == 'strategist' else 'strategist (star-STRAT)'}{'' if mcp else ' or a subagent id'}")
+    if role == "coordinator" and any(to in up for to in tos) and not body.lstrip().startswith("topic:"):
         f = ROLES / f"{sid}.topicmiss"
         try:
             ROLES.mkdir(parents=True, exist_ok=True)
@@ -701,7 +798,12 @@ def on_tool(payload, sid, role, sub=False):
         fp = str(tin.get("file_path") or "")
         if secret_text(fp) or secret_text(os.path.realpath(os.path.expanduser(fp))): deny("reading a credential path is denied")
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        check_path(wr, tin.get("file_path") or tin.get("notebook_path") or "", cwd, "write")
+        rp = check_path(wr, tin.get("file_path") or tin.get("notebook_path") or "", cwd, "write")
+        if wr in SCOPE_ATT and rp and in_reports(rp):
+            cur = rec_text(rp)
+            if attended(cur): owned_deny(rp)   # an attended record belongs to the adjutant, whatever the edit says
+            res = tin.get("content") if tool == "Write" else tin.get("new_source") if tool == "NotebookEdit" else edit_result(cur, tin)
+            if attended(str(res or "")): attended_deny()
     elif tool in ("Grep", "Glob"):
         vals = [str(tin.get(k) or "") for k in (("path", "glob") if tool == "Grep" else ("path", "pattern"))]
         if any(secret_text(v) or (v and secret_text(os.path.realpath(os.path.expanduser(v)))) for v in vals): deny(f"{tool} naming a credential path is denied")
@@ -721,6 +823,9 @@ def on_tool(payload, sid, role, sub=False):
             deny(f"unparseable command ({e}); the {role} runs only commands this guard can read")
     elif tool in ("WebFetch", "WebSearch") and payload.get("agent_type") != "researcher":
         deny(f"{tool} is the researcher's only (a URL is a send path)")
+    elif tool in SEND_MCP:   # review 13: the reply path to the adjutant / peer, under SendMessage's recipient rule; never a subagent's
+        if sub: deny(f"{tool} is the live session's only: a subagent reports to its parent, not to another session")
+        message_checks(role, sid, tin, None, tool)
     elif tool.startswith("mcp__") and tool not in MCP_OK:
         deny(f"{tool} is not on the coordinator's MCP allowlist (connectors are send paths)")
     elif sub:

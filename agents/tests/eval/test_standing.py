@@ -33,8 +33,21 @@ class Standing(unittest.TestCase):
         for f in ("standing.tsv", "regression.tsv"):
             shutil.copy(os.path.join(EVALDIR, f), os.path.join(self.tmp, "agents/eval", f))
         self.now = dt.datetime(2026, 10, 25, 12, 0).astimezone()
+        # E-11 reads the role guard's role files and the live-session registry: never the real ones
+        self.rg = os.path.join(self.tmp, "rg")
+        os.makedirs(os.path.join(self.rg, "roles"))
+        os.makedirs(os.path.join(self.st, "sessions"))
+        self.old_rg = os.environ.get("ROLE_GUARD_STATE")
+        os.environ["ROLE_GUARD_STATE"] = self.rg
 
     def tearDown(self):
+        if self.old_rg is None:
+            os.environ.pop("ROLE_GUARD_STATE", None)
+        else:
+            os.environ["ROLE_GUARD_STATE"] = self.old_rg
+        for d in (os.path.join(self.rg, "roles"),):   # a test may have chmod 000'd these
+            if os.path.isdir(d):
+                os.chmod(d, 0o755)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def w(self, rel, text):
@@ -113,13 +126,130 @@ class Standing(unittest.TestCase):
         self.w("agents/state/usage.tsv", head + "2026-10-24\tabcdef123\tmain\t-x-infra\tinteractive\t10\t0\t0\t0\t2000000\n")
         self.assertEqual(self.grade("E-10"), "FAIL")
 
-    def test_e11_pass_and_fail(self):
+    # ---- E-11 (rule changed 2026-10-28): role files minus live sessions vs debriefs; closed.tsv is no longer read -------------------------
+    SID_C, SID_S, SID_A, SID_M = "00000000-0000-4000-8000-3096fd05a37e", "00000000-0000-4000-8000-d3e24e0b1e14", "00000000-0000-4000-8000-ff31a8f52b3a", "00000000-0000-4000-8000-f4311ca17b3a"
+
+    def role(self, sid, role, day="2026-10-24", name=None):
+        p = os.path.join(self.rg, "roles", name or sid)
+        with open(p, "w") as f:
+            f.write(role + "\n")
+        ts = dt.datetime.fromisoformat(day + "T12:00:00").timestamp()
+        os.utime(p, (ts, ts))
+        return p
+
+    def live(self, sid, pid=None):
+        with open(os.path.join(self.st, "sessions", sid + ".json"), "w") as f:
+            json.dump({"session_id": sid, "pid": os.getpid() if pid is None else pid}, f)
+
+    def debrief(self, name):
+        os.makedirs(os.path.join(self.st, "debriefs"), exist_ok=True)
+        self.w("agents/state/debriefs/" + name, "1. Spent: x\n")
+
+    def ev11(self):
+        r = self.rows()["E-11"]
+        return r[3], r[4]
+
+    def test_e11_ended_coord_strat_needs_a_debrief(self):
+        self.role(self.SID_C, "coordinator")
+        g, ev = self.ev11()
+        self.assertEqual(g, "FAIL")
+        self.assertIn("missing coordinator aaaa1111", ev)
+        self.debrief("2026-10-24-coordinator-aaaa1111.md")
+        g, ev = self.ev11()
+        self.assertEqual(g, "pass")
+        self.assertIn("1/1 ended COORD/STRAT", ev)
+
+    def test_e11_closed_tsv_is_not_the_source_any_more(self):
         os.makedirs(os.path.join(self.st, "carry"))
-        self.w("agents/state/carry/closed.tsv", "ts\tkind\trole\tsession\tcarry_path\ttitle\n2026-10-24T10:00:00-05:00\tdone\tadjutant\tabcdef1234\tp\t✓ t\n")
-        self.assertEqual(self.grade("E-11"), "FAIL")
-        os.makedirs(os.path.join(self.st, "debriefs"))
-        self.w("agents/state/debriefs/2026-10-24-adjutant-abcdef12.md", "1. Spent: reviewing\n")
-        self.assertEqual(self.grade("E-11"), "pass")
+        self.w("agents/state/carry/closed.tsv", "ts\tkind\trole\tsession\tcarry_path\ttitle\n2026-10-24T10:00:00-05:00\tdone\tcoordinator\tabcdef1234\tp\tt\n")
+        g, ev = self.ev11()
+        self.assertEqual(g, "n/a")
+        self.assertIn("no ended COORD/STRAT role file", ev)
+
+    def test_e11_live_session_is_not_graded_but_a_dead_registry_pid_is(self):
+        self.role(self.SID_S, "strategist")
+        self.live(self.SID_S)                      # this very process: alive
+        self.assertEqual(self.ev11()[0], "n/a")
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.live(self.SID_S, pid=gone.pid)        # a crash left the registry file behind
+        g, ev = self.ev11()
+        self.assertEqual(g, "FAIL")
+        self.assertIn("missing strategist cccc3333", ev)
+
+    def test_e11_role_file_older_than_the_review_marker_is_ignored(self):
+        self.role(self.SID_C, "coordinator", day="2026-10-19")     # marker is 2026-10-20
+        self.assertEqual(self.ev11()[0], "n/a")
+        self.role(self.SID_C, "coordinator", day="2026-10-20")     # the marker day itself counts
+        self.assertEqual(self.ev11()[0], "FAIL")
+
+    def test_e11_a_debrief_of_the_wrong_role_or_session_does_not_count(self):
+        self.role(self.SID_S, "strategist")
+        self.debrief("2026-10-24-coordinator-cccc3333.md")         # right sid, other role
+        self.assertEqual(self.ev11()[0], "FAIL")
+        self.debrief("2026-10-24-strategist-dddd4444.md")          # right role, other sid
+        self.assertEqual(self.ev11()[0], "FAIL")
+        self.debrief("2026-10-24-STRAT-cccc3333.md")               # role alias + right sid
+        self.assertEqual(self.ev11()[0], "pass")
+
+    def test_e11_adjutant_and_overmind_are_counted_never_graded(self):
+        self.role(self.SID_C, "coordinator")
+        self.debrief("2026-10-24-coordinator-aaaa1111.md")
+        self.role(self.SID_A, "adjutant")                          # no debrief for this one: still a pass
+        self.role(self.SID_M, "overmind")
+        self.debrief("2026-10-24-adjutant-bbbb2222.md")
+        self.debrief("2026-10-23-MIND-ffff6666.md")
+        self.debrief("2026-10-01-adjutant-00000000.md")            # before the marker: not counted
+        g, ev = self.ev11()
+        self.assertEqual(g, "pass")
+        self.assertIn("ADJ/MIND (information, not graded): 2 debrief file(s) since 2026-10-20", ev)
+
+    def test_e11_bookkeeping_files_are_not_role_files(self):
+        self.role(self.SID_C, "coordinator", name=self.SID_C + ".seen")
+        self.role(self.SID_C, "coordinator", name=self.SID_C + ".peer")
+        self.assertEqual(self.ev11()[0], "n/a")
+
+    def test_e11_unreadable_sources_are_na_never_a_pass(self):
+        self.role(self.SID_C, "coordinator")
+        self.debrief("2026-10-24-coordinator-aaaa1111.md")
+        self.assertEqual(self.ev11()[0], "pass")
+        shutil.rmtree(os.path.join(self.rg, "roles"))              # role-files directory gone
+        g, ev = self.ev11()
+        self.assertEqual(g, "n/a")
+        self.assertTrue(ev.startswith("n/a: "), ev)
+        self.assertIn("unreadable", ev)
+        os.makedirs(os.path.join(self.rg, "roles"))
+        self.role(self.SID_C, "coordinator")
+        shutil.rmtree(os.path.join(self.st, "sessions"))           # cannot tell who is live
+        g, ev = self.ev11()
+        self.assertEqual(g, "n/a")
+        self.assertTrue(ev.startswith("n/a: "), ev)
+        self.assertIn("sessions", ev)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads everything")
+    def test_e11_permission_denied_is_na_and_an_unreadable_role_file_never_passes(self):
+        p = self.role(self.SID_C, "coordinator")
+        self.debrief("2026-10-24-coordinator-aaaa1111.md")
+        os.chmod(p, 0)                                             # one role file we cannot read
+        g, ev = self.ev11()
+        self.assertEqual(g, "n/a")
+        self.assertIn("1 role file(s) unreadable", ev)
+        os.chmod(p, 0o644)
+        os.chmod(os.path.join(self.rg, "roles"), 0)                # the directory itself
+        g, ev = self.ev11()
+        self.assertEqual(g, "n/a")
+        self.assertTrue(ev.startswith("n/a: "), ev)
+
+    def test_e11_standing_row_states_the_new_source(self):
+        with open(os.path.join(EVALDIR, "standing.tsv"), encoding="utf-8") as f:
+            row = [l.split("\t") for l in f.read().splitlines() if l.startswith("E-11\t")][0]
+        check, evidence, pass_when = row[1], row[2], row[3]
+        self.assertIn("infra-role-guard/roles", evidence)
+        self.assertIn("never written", evidence)
+        self.assertNotIn("vs carry/closed.tsv", evidence)
+        self.assertIn("COORD/STRAT", check)
+        self.assertIn("n/a", pass_when)
+        self.assertIn("ADJ/MIND", pass_when)
 
     def test_manual_rows_dash_and_missing_files_fail_soft(self):
         os.remove(os.path.join(self.st, "sweep.log"))
@@ -155,6 +285,34 @@ class Standing(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len([l for l in r.stdout.splitlines() if l.startswith("| E-")]), 11)
         self.assertEqual(len([l for l in r.stdout.splitlines() if l.startswith("| R-")]), 4)
+        e11 = [l for l in r.stdout.splitlines() if l.startswith("| E-11 ")]
+        self.assertEqual(len(e11), 1)
+        self.assertIn("COORD/STRAT", e11[0])
+        self.assertIn("ADJ/MIND (information, not graded)", e11[0])
+
+    def test_rollup_golden_ignores_run_file_cases_with_no_directory(self):
+        """A case deleted from agents/eval/golden/ must stop counting on the scorecard, however many old run files still name it;
+        a directory that exists (tracked or gitignored) still counts."""
+        gdir = os.path.join(self.tmp, "agents/eval/golden")
+        for c in ("kept-case", "ignored-by-git-case"):       # the second stands for a gitignored-but-present dir
+            os.makedirs(os.path.join(gdir, c))
+            self.w("agents/eval/golden/%s/case.json" % c, json.dumps({"id": c}))
+        res = lambda i, c: {"id": i, "persona": "worker", "model": "sonnet", "caught": c, "turns": 3, "cost_usd": 0.1}
+        self.w("agents/state/evals/golden/20261001-100000.json", json.dumps({"ran": "2026-10-01T10:00:00-05:00", "results": [res("kept-case", True), res("deleted-case", False), res("ignored-by-git-case", True)]}))
+        self.w("agents/state/evals/golden/20261020-100000.json", json.dumps({"ran": "2026-10-20T10:00:00-05:00", "results": [res("deleted-case", True)]}))
+        r = self.run_eval("rollup")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("**2/2 caught**", r.stdout)
+        self.assertIn("1 case(s) in old run files have no directory", r.stdout)
+        self.assertIn("| kept-case | worker/sonnet | caught |", r.stdout)
+        self.assertIn("| ignored-by-git-case | worker/sonnet | caught |", r.stdout)
+        self.assertNotIn("| deleted-case |", r.stdout)       # neither its MISS in the old file nor its later catch is a row
+        # no deleted case at all: no note, count as before
+        os.remove(os.path.join(self.st, "evals/golden/20261020-100000.json"))
+        self.w("agents/state/evals/golden/20261001-100000.json", json.dumps({"ran": "2026-10-01T10:00:00-05:00", "results": [res("kept-case", False)]}))
+        r = self.run_eval("rollup")
+        self.assertIn("**0/1 caught**", r.stdout)
+        self.assertNotIn("have no directory", r.stdout)
 
     def test_debrief_section_counts_and_words(self):
         os.makedirs(os.path.join(self.st, "debriefs"))

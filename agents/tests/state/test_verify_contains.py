@@ -26,8 +26,9 @@ class Contains(unittest.TestCase):
     def test_absent_text_fails(self):
         self.assertEqual(self.run_row("echo 229/230", "~230/230"), "FAIL")
 
-    def test_nonzero_exit_still_fails(self):
-        self.assertEqual(self.run_row("echo 230/230; exit 1", "~230/230"), "FAIL")
+    def test_nonzero_exit_with_the_expected_text_passes_and_without_it_fails(self):   # 2026-10-29: exit status is not the verdict
+        self.assertEqual(self.run_row("echo 230/230; exit 1", "~230/230"), "PASS")
+        self.assertEqual(self.run_row("echo 229/230; exit 1", "~230/230"), "FAIL")
 
     def test_multiple_backticked_parts_all_required(self):
         self.assertEqual(self.run_row("echo alpha beta", "`~alpha` `~beta`"), "PASS")
