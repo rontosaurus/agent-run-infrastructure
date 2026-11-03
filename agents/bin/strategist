@@ -35,7 +35,7 @@ overlord.md (`close`), ONE spec's `Status:` line + one Log bullet (`spec-status`
   strategist heartbeat <mode>                          record last_ok/mode in agents/state/strategist.json as a successful run does, then call
                                                        agents/bin/strategist-heartbeat (env STRATEGIST_HEARTBEAT_BIN; failure non-fatal) — the live session runs it after every mode
   strategist run <daily|reconcile|weekly|attended|apply> [--to-live|--headless] [--path PATH] [--budget USD] [--debounce MIN] [--origin attended|unattended] [--no-push] [--detach] [--once-per-day]
-                                                       ROUTING (80-strategist-live): with --to-live (the default) a LIVE strategist session — agents/state/sessions/star-STRAT
+                                                       ROUTING (80-strategist-live): with --to-live (the default; reconcile/attended/apply only — daily and weekly always run headless) a LIVE strategist session — agents/state/sessions/star-STRAT
                                                        (TSV: session id, title, caller CLI sid) whose id matches a sessions/*.json registry file
                                                        whose pid is alive (read-only: nothing is pruned) — gets the message
                                                        `strategist: <mode> · <path> · origin <attended|unattended>` and NO claude run starts: stdout `to-live: <title>`,
@@ -1362,7 +1362,7 @@ def _spec_paths(repo, new_rows):
 
 
 # ---------- run: the headless wrapper ----------
-RUN_LIMITS = {"daily": (20, 2.0), "weekly": (20, 2.0), "reconcile": (20, 1.5), "attended": (20, 1.5), "apply": (20, 1.5), "probe": (8, 0.5)}
+RUN_LIMITS = {"daily": (30, 2.0), "weekly": (20, 2.0), "reconcile": (20, 1.5), "attended": (20, 1.5), "apply": (20, 1.5), "probe": (8, 0.5)}
 # Scope by permission rules, not a hook (the classifier refuses agent edits to guard-bash.sh / settings.json): dontAsk denies
 # anything not allowed. Writes only under agents/state/** (minus the files that are not status); the shell is read-only plus the
 # framework's own helpers. `agents/bin/push` is allowed in daily/weekly only (they push the brief); the reconcile never pushes.
@@ -1550,7 +1550,7 @@ def cmd_run(a):
     mode = a.mode
     probe = mode == "probe"
     id_ = "strategist-%s" % mode
-    if not probe and not a.headless:
+    if not probe and not a.headless and mode not in ("daily", "weekly"):   # scheduled runs (timers) never route to a live seat: a line nobody reads is a silent miss (review 15)
         lv = live_strategist(repo)
         if lv:
             return _to_live(a, repo, mode, id_, *lv)

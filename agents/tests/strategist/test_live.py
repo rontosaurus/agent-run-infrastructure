@@ -57,6 +57,31 @@ class Live(Fixture):
         self.assertIn("strategist: reconcile · agents/state/runs/x.findings.md · origin attended", log)
         self.assertFalse(os.path.exists(os.path.join(self.state, "strategist.json")))
 
+    def test_daily_and_weekly_never_route_to_live(self):
+        # review 15: a scheduled run found a live-but-idle seat on 2026-10-30, queued a line nobody read and wrote no brief
+        for mode in ("daily", "weekly"):
+            self.star(pid=os.getpid())
+            if os.path.exists(os.path.join(self.state, "strategist.json")):
+                os.remove(os.path.join(self.state, "strategist.json"))
+            before = self.ledger()
+            rc, out = self.go(mode=mode)
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("to-live", out, mode)
+            self.assertNotIn("skipped-to-live", self.ledger()[len(before):], mode)
+            self.assertFalse(os.path.exists(os.path.join(self.state, "runs/strategist-to-live.log")), mode)
+            self.assertTrue(os.path.exists(os.path.join(self.state, "strategist.json")), mode)  # the headless run happened
+            rc, dry = self.go("--dry", mode=mode)
+            self.assertNotIn("to-live", dry, mode)
+            self.assertIn("--permission-mode dontAsk", dry, mode)
+        self.assertIn("--max-turns 30", self.go("--dry", mode="daily")[1])
+        self.assertIn("--max-turns 20", self.go("--dry", mode="weekly")[1])
+
+    def test_reconcile_attended_apply_still_route_to_live(self):
+        self.star(pid=os.getpid())
+        for mode in ("reconcile", "attended", "apply"):
+            rc, out = self.go("--dry", "--path", "agents/state/brief/2026-10-25-weekly.md", mode=mode)
+            self.assertEqual(out.strip(), "to-live: * STRAT - 10-26", mode)
+
     def test_path_with_control_char_rejected(self):
         self.star(pid=os.getpid())
         for bad in ("a\tb", "a\nb", "a\rb"):

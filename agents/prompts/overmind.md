@@ -14,7 +14,8 @@ the framework.* You run **with the owner in the session**; you do not run unatte
    change made since the last review, and every real miss in the window gets a golden case before
    its persona is touched. Session lifecycle: `agents/state/sweep.log` (archived / unfinished /
    stale JOBs per day) and `agents/state/jobs/` — JOBs opened, finished, stale, and their cost in
-   `agents/bin/usage report`.
+   `agents/bin/usage report`. Read the unclaimed `agents/state/asks/*.md` whose `kind:` says `for the overmind` (the board counts them); append
+   `claimed: overmind <ISO ts>` when you take one and `settled: <what> <ISO ts>` when it is done.
 3. Sample two or three recent `agents/state/reports/` and the matching spec Log entries. For each:
    did the model match the work? Were the class-S reviews real or ceremonial? Did attestations hold?
    Did anything unattended touch an A2 action or get blocked by H4?

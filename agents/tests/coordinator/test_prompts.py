@@ -24,7 +24,7 @@ def headless(text):
 
 class Prompts(unittest.TestCase):
     def test_adjutant_size(self):
-        self.assertLessEqual(os.path.getsize(os.path.join(AG, "prompts/adjutant.md")), 6656)
+        self.assertLessEqual(os.path.getsize(os.path.join(AG, "prompts/adjutant.md")), 6800)   # was 6656; review 15 added the inbox clause to wake step 6 (+155 B) — the overmind may cut instead
 
     def test_adjutant_keeps_handoff_and_topics(self):
         t = read("prompts/adjutant.md")

@@ -200,7 +200,7 @@ class RunDry(unittest.TestCase):
             self.assertIn(want, r.stdout)
         self.assertNotIn("dangerously", r.stdout)
         d = subprocess.run([sys.executable, BIN, "run", "daily", "--dry", "--budget", "1.5"], capture_output=True, text=True).stdout
-        self.assertIn("--max-turns 20", d); self.assertIn("--max-budget-usd 1.5", d)
+        self.assertIn("--max-turns 30", d); self.assertIn("--max-budget-usd 1.5", d)
 
 
 if __name__ == "__main__":

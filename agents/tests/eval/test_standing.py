@@ -88,6 +88,27 @@ class Standing(unittest.TestCase):
         self.w("agents/state/overlord.md", ASKS + "| 1 | 2026-09-01 | a | w | s | |\n")
         self.assertEqual(self.grade("E-04"), "FAIL")
 
+    def test_e04_inbox_asks(self):
+        """review 15: asks for the adjutant/overmind that nobody has claimed/settled are counted; one older than 3 d fails E-04."""
+        ak = lambda n, t: self.w("agents/state/asks/" + n, t)
+        os.makedirs(os.path.join(self.tmp, "agents/state/asks"))
+        self.w("agents/state/overlord.md", ASKS + "| 1 | 2026-10-24 | a | w | s | |\n")
+        ak("2026-10-24-1-x.md", "# f\nkind: CONCERN for the overmind/adjutant (channel)\n- fact\n")             # 1 d old, unclaimed: counted, still pass
+        ak("2026-10-20-2-y.md", "# f\nkind: CONCERN for the overmind\n- fact\nclaimed: overmind 2026-10-21T09:00:00-05:00\n")   # old but claimed
+        ak("2026-10-20-3-z.md", "# f\nkind: FACTS - read-only\n\n## View 2026-10-20T09:00\n- fact\n")                      # an ask TO the coordinator
+        row = self.rows()["E-04"]
+        self.assertEqual(row[3], "pass")
+        self.assertIn("inbox 1 unclaimed (oldest 1 d", row[4])
+        self.assertIn("1 open ask(s), oldest 1 d (limits 4 / 14)", row[4])
+        ak("2026-10-20-4-w.md", "# f\nkind: DECISION for the Adjutant\n- fact\n")                                  # 5 d old, unclaimed -> FAIL
+        row = self.rows()["E-04"]
+        self.assertEqual(row[3], "FAIL")
+        self.assertIn("inbox 2 unclaimed (oldest 5 d", row[4])
+        ak("2026-10-20-4-w.md", "# f\nkind: DECISION for the Adjutant\n- fact\nsettled: done 2026-10-25T09:00:00-05:00\n")
+        row = self.rows()["E-04"]
+        self.assertEqual(row[3], "pass")
+        self.assertIn("inbox 1 unclaimed (oldest 1 d", row[4])
+
     def test_e04_agrees_with_rehydrate(self):
         """E-04 and `rehydrate` count the same open asks: a row with text in `answer` (a status note, not a close) is still open,
         and an escaped pipe (`\\|`) inside a cell does not split it."""

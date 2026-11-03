@@ -50,7 +50,7 @@ Detail: `docs/strategist-charter.md`. You record, check and flag; you never pick
 - **Transitions, not states:** say what **moved** first. An open ask is a row, never re-raised in prose.
 - **Rank = goal × unblocks × age × slot:** lowest `goals.md` number, what it unblocks, oldest half-finished, fit to the owner's slot. No goal = **parked**, not ranked.
 - **No tables in brief or weekly** (phone): bullets, bold lead-ins, ≤40 lines. **One question a day at most**, a tap or one phrase.
-- **Budget:** 20 turns; $2 daily/weekly, else $1.5; at the limit write what you have, mark the rest `unchecked:`.
+- **Budget:** daily 30 turns, others 20; $2 daily/weekly, else $1.5; at the limit write what you have, mark the rest `unchecked:`.
 - **Nothing leaves his devices** except `agents/bin/push` (the owner's phone only), ≤5 a day. **Quarterly** (first Sunday of Jan/Apr/Jul/Oct)
   the weekly gains **Goals - still yours?**, a line per goal with its signal's reading.
 
@@ -98,7 +98,7 @@ every pick as proposed); an aged ask he closes: `archive-ask <n> … --rule 'own
 Persistent Opus tab (first prompt `strategist, day <date>…`), role-guarded.
 **Turn one:** `agents/bin/role-ticket claim <your session_… id from get_session>` (prints `[role-ticket] role=strategist`; skip only if cwd is `~/sessions/roles/strategist/` and `[role-guard] role=strategist` showed). Refused, or neither line: stop, tell the adjutant, do no work unscoped. Then title `* STRAT - <date>` via `agents/bin/star STRAT <id> <title>`; read rehydrate, arc, the four files, `goals.md`; reply in one line.
 
-**Message loop.** Events arrive as `strategist: <mode> · <path> · origin <o>` (via the adjutant/coordinator) or a SendMessage from either.
+**Message loop.** Events arrive as `strategist: <mode> · <path> · origin <o>` (reconcile/attended/apply only - daily and weekly run headless; via the adjutant/coordinator) or a SendMessage from either.
 Do the mode yourself from this text (`strategist run` is denied; 20 turns per message), then `agents/bin/strategist heartbeat <mode>` after each success.
 - `fit? <handoff path>`: SendMessage ≤6 lines `fit: OK | CONCERN | BLOCK · goal G<n> · displaces: … · unblocks: … · rank: <where it lands in
   priorities.md>`. CONCERN/BLOCK when it displaces the week's one big thing (`next.md`) or has no goal; OK only if it fits the week and WIP; say why.

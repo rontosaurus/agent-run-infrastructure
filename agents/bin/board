@@ -23,6 +23,7 @@ import agents_view  # noqa: E402  (agents/lib/agents_view.py — the Agents view
 import pipelines_romm  # noqa: E402
 import topics_reg  # noqa: E402  (agents/lib/topics_reg.py — the topic register; squares on cards, asks and agent rows)
 import pipelines  # noqa: E402  (agents/lib/pipelines.py + pipelines_romm.py — the Pipelines block; every source read-only)
+import inbox  # noqa: E402  (agents/lib/inbox.py — asks addressed to the adjutant/overmind, reused with `eval` E-04)
 
 DEFAULT_REPO = "/home/agent/framework"
 EXPECTED = {
@@ -389,7 +390,8 @@ def read_tick(path):
 def read_framework(st, now, h3):
     """The headless framework roles for the band (80-band-adjutant, 2026-10-25). Never raises; every string is scanned.
     strategist: agents/state/strategist.json (git-ignored, written by agents/bin/strategist) -> last run, rc, mode, last ok.
-    coordinator: agents/state/asks/*.md -> asks with no `## View` yet (pending) and the newest ask's mtime."""
+    coordinator: agents/state/asks/*.md -> asks with no `## View` yet (pending), the newest ask's mtime, and the inbox asks
+    (kind: `for the adjutant|overmind`) nobody has `claimed:` / `settled:` yet -> inbox_unclaimed, inbox_oldest_days (review 15)."""
     out = {"strategist": None, "coordinator": None}
 
     def regular(path):   # O_NOFOLLOW + O_NONBLOCK + S_ISREG, as publish(): no symlink, FIFO or device is ever read
@@ -418,7 +420,7 @@ def read_framework(st, now, h3):
         d = os.path.join(st, "asks")
         if os.path.islink(d):
             raise OSError("asks is a symlink")
-        pend, n, newest = 0, 0, 0.0
+        pend, n, newest, ib = 0, 0, 0.0, []
         for name in sorted(os.listdir(d)):
             if not name.endswith(".md"):
                 continue
@@ -431,7 +433,9 @@ def read_framework(st, now, h3):
             n += 1
             newest = max(newest, os.lstat(os.path.join(d, name)).st_mtime)
             pend += 0 if "\n## View" in "\n" + body else 1
-        out["coordinator"] = {"pending": pend, "asks": n, "last_epoch": int(newest)}
+            ib.append(inbox.parse(name, body))
+        iu, io = inbox.summarize(ib, now.date())
+        out["coordinator"] = {"pending": pend, "asks": n, "last_epoch": int(newest), "inbox_unclaimed": iu, "inbox_oldest_days": io}
     except OSError:
         pass
     return scrub_any(out, h3)
@@ -1509,7 +1513,7 @@ function distil(d){
   plan:p&&typeof p==='object'?'5h '+pct(p.five_hour)+' · 7d '+pct(p.seven_day):'',
   arc:arr(s.arc).filter(function(a){return a&&typeof a==='object'&&a.alarms&&a.alarms!=='—'}).map(function(a){return txt(a.spec)+' '+txt(a.alarms)}),
   strat:sg?{run:txt(sg.last_run),ok:txt(sg.last_ok),rc:typeof sg.rc==='number'?sg.rc:null,mode:txt(sg.mode).replace(/[^a-z-]/g,'')}:null,
-  coord:co?{pend:num(co.pending),asks:num(co.asks),at:num(co.last_epoch)}:null,
+  coord:co?{pend:num(co.pending),asks:num(co.asks),at:num(co.last_epoch),ibn:num(co.inbox_unclaimed),ibd:num(co.inbox_oldest_days)}:null,
   foot:tx(d.foot),errors:arr(d.errors).length}}
 function alarms(b,nowS){var o=[],ra=nowS-b.epoch;
  if(b.epoch&&ra>STALE)o.push(['error','✖ board stale '+age(ra)+' — the render timer on node1 is not running']);
@@ -1536,7 +1540,7 @@ function drawFw(root,b,nowS){
  full(d);
  d=row(root,'coord');sp(d,'coordinator','c-plan');
  if(!b.coord)sp(d,' · no asks dir','d');
- else{sp(d,' · ','d');sp(d,b.coord.pend+' awaiting a view',b.coord.pend?'c-warning':'d');sp(d,' · '+b.coord.asks+' asks','d');if(b.coord.at)sp(d,' · last '+ago(nowS-b.coord.at)+' ago','d')}
+ else{sp(d,' · ','d');sp(d,b.coord.pend+' awaiting a view',b.coord.pend?'c-warning':'d');sp(d,' · '+b.coord.asks+' asks','d');if(b.coord.at)sp(d,' · last '+ago(nowS-b.coord.at)+' ago','d');sp(d,' · inbox: '+b.coord.ibn+' unclaimed (oldest '+b.coord.ibd+' d)',b.coord.ibn?'c-warning':'d')}
  full(d)}
 function drawAg(root,nowS){
  var h=el('div','h','agents');root.appendChild(h);

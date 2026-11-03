@@ -25,6 +25,9 @@ Exit status: state-size → 1 on any FAIL; gates → 1 on any mismatch; report �
 import json, os, re, subprocess, sys, tempfile, shutil, datetime as dt
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import inbox  # noqa: E402  (agents/lib/inbox.py — asks addressed to the adjutant/overmind; reused with agents/bin/board)
+
 REPO = Path(os.environ.get("EVAL_REPO", "/home/agent/framework")).resolve()
 AG = REPO / "agents"
 CFG_PATH = Path(os.environ.get("EVAL_CONFIG", AG / "eval" / "config.json"))
@@ -519,8 +522,9 @@ def open_asks(now):
 
 def ev_04(since, now):
     o = open_asks(now); ages = [a for _, a in o if a is not None]; oldest = max(ages) if ages else 0
-    ok = len(o) <= 4 and oldest <= 14
-    return ("pass" if ok else "FAIL"), f"{len(o)} open ask(s), oldest {oldest} d (limits 4 / 14)"
+    iu, io = inbox.scan(str(STATE / "asks"), now.date())   # asks addressed to the adjutant/overmind that nobody has claimed/settled (review 15)
+    ok = len(o) <= 4 and oldest <= 14 and not (iu and io > 3)
+    return ("pass" if ok else "FAIL"), f"{len(o)} open ask(s), oldest {oldest} d (limits 4 / 14); inbox {iu} unclaimed (oldest {io} d; limit 3 d)"
 
 def ev_05(since, now):
     g = sorted((EVALS / "golden").glob("*.json"))

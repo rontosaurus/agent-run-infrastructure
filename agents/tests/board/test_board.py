@@ -584,6 +584,27 @@ class Band(Base):
         self.assertEqual((m["framework"]["coordinator"]["pending"], m["framework"]["coordinator"]["asks"]), (1, 2))
         self.assertEqual(m["framework"]["strategist"]["last_run"], "")                 # only an ISO timestamp is published
 
+    def test_inbox_asks_counted_in_coordinator_block(self):
+        """review 15: asks addressed to the adjutant/overmind that nobody has claimed or settled are counted, with the oldest one's age."""
+        st = os.path.join(self.repo, "agents/state")
+        os.makedirs(os.path.join(st, "asks"), exist_ok=True)
+        w = lambda n, t: open(os.path.join(st, "asks", n), "w").write(t)
+        w("2026-09-25-1-unclaimed.md", "# Finish notice\ntopic: x\nkind: CONCERN for the overmind/adjutant (its session is unreachable)\n\n- fact\n")        # 6 d old, unclaimed
+        w("2026-09-29-2-claimed.md", "# f\ntopic: x\nkind: FACTS + DECISION for the Adjutant\n\n- fact\nclaimed: adjutant 2026-09-30T08:00:00-05:00\n")   # taken
+        w("2026-09-27-3-settled.md", "# f\ntopic: x\nkind: CONCERN for the overmind\n\n- fact\nsettled: merged 2026-09-28T08:00:00-05:00\n")     # done
+        w("2026-09-26-4-view.md", "# q\ntopic: x\nkind: FACTS - read-only\n\n## View 2026-09-26T09:00\n- fact\n")                           # an ask TO the coordinator
+        w("2026-09-30-5-unclaimed.md", "# f\ntopic: x\nkind: CONCERN for the overmind\n\n- fact\n")                                           # 1 d old, unclaimed
+        w("2026-09-20-6-late-kind.md", "# f\n1\n2\n3\n4\n5\nkind: for the overmind\n")                                                          # kind: past line 6 is not a kind line
+        _, _, m = self.run_board()
+        co = m["framework"]["coordinator"]
+        self.assertEqual((co["inbox_unclaimed"], co["inbox_oldest_days"]), (2, 6))
+        self.assertEqual(co["asks"], 6)                                                  # existing numbers untouched
+        self.assertIn("inbox: '+b.coord.ibn+' unclaimed (oldest '+b.coord.ibd+' d)", board.BAND_JS)
+        w("2026-09-25-1-unclaimed.md", "# f\nkind: CONCERN for the overmind\nclaimed: overmind 2026-10-01T08:00:00-05:00\n")
+        _, _, m = self.run_board()
+        co = m["framework"]["coordinator"]
+        self.assertEqual((co["inbox_unclaimed"], co["inbox_oldest_days"]), (1, 1))
+
     def test_band_survives_missing_or_malformed_keys(self):
         js = board.BAND_JS
         # distil() guards every nested read with a type check or default; a throw lands in .catch (banner, not blank)

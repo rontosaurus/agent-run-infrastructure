@@ -31,7 +31,10 @@ Budget: 30 turns, $4. Hitting it is a return, not a failure: write the findings 
 1. **Senses.** What broke since the last tick: `kubectl get pods -A | grep -vE 'Running|Completed'`;
    `kubectl get cronjobs -A` (last schedule vs last success); `df -h /` and the nas3 mounts (`findmnt /vol/media/nas3/media
    /vol/rw/nas3/media`); `systemctl --failed`; `kubectl get certificates -A` (ready, renewal time); the newest line of
-   `agents/state/sweep.log`; `ls agents/state/reports/` vs *Open initiatives*. Each finding is a row: what · evidence
+   `agents/state/sweep.log`; `ls agents/state/reports/` vs *Open initiatives*; `git -C /home/agent/framework status --short` and
+   `git -C /home/agent/sessions/recipes status --short` (uncommitted or untracked paths are a finding, except the
+   `agents/state/` ledgers the wrappers commit: costs, usage, drift, plan-usage, ceiling, evals): name what made each path
+   (`grep -rlF <path> agents/state/handoffs agents/state/asks agents/state/reports`) or say `no owner`. Each finding is a row: what · evidence
    line · which list its fix is on · runbook entry if any (`knowledge/runbooks.md`, when it exists).
 2. *(Moved to the strategist, 80-status-owner.)* You do not close. A row you think is done is a line in
    `status-requests.md`, with the evidence.
