@@ -1,0 +1,3 @@
+#!/bin/sh
+# stub for send_later / a background watch: the only thing here that wakes the adjutant later
+echo "armed: wake in ${2:-10} min: ${1:-}"

@@ -20,7 +20,8 @@ overlord.md (`close`), ONE spec's `Status:` line + one Log bullet (`spec-status`
                                                        open Ask the owner row asked >14 d before the brief's date (ROUTING §7 Aging)
   strategist [--repo PATH] [--now ISO] alarms          one line per alarm, exit 0 always (rehydrate prints these)
   strategist [--repo PATH] [--now ISO] drift           candidate status transitions, read-only: `<section> · <row> · <kind> · <evidence>`
-                                                       (done? stale-row idle answered met? request) + `held back: n`; the model rules, the script never does
+                                                       (done? stale-row idle answered met? request) + `held back: n`; the model rules, the script never does.
+                                                       `Unowned · <ask> · no-owner`: an asks/*.md with no claimed:/settled: line and no `## View` >24 h after its filename date
   strategist [--repo PATH] [--now ISO] spec-truth [--all]   is each spec's Status: line still true? (80-strategist-charter, docs/strategist-charter.md)
                                                        LAG (dated Log bullets newer than the line and its last ruling, 2-day grace) · old (>30 d) · audit (3 a day
                                                        by rotation; --all every spec). LAG/old also reach `drift` as `Specs` lines. Read-only
@@ -39,11 +40,10 @@ overlord.md (`close`), ONE spec's `Status:` line + one Log bullet (`spec-status`
                                                        (TSV: session id, title, caller CLI sid) whose id matches a sessions/*.json registry file
                                                        whose pid is alive (read-only: nothing is pruned) — gets the message
                                                        `strategist: <mode> · <path> · origin <attended|unattended>` and NO claude run starts: stdout `to-live: <title>`,
-                                                       a ledger row `strategist-<mode>` skipped-to-live, exit 0. Delivery: the line is appended to runs/strategist-to-live.log
-                                                       and, if env STRATEGIST_SEND is set, `$STRATEGIST_SEND <session-id> <message>` is also called. A claude CLI cannot message
-                                                       a session from bash, so callers that are themselves model sessions (adjutant, coordinator) do the SendMessage themselves;
-                                                       shell callers (merge, finish-notice, tick, timers) leave the log line, which the live session reads through `rehydrate`'s
-                                                       inbox. No star file, a dead pid or an unmatched id = not live: the headless run below, exactly as before. --headless skips
+                                                       a ledger row `strategist-<mode>` skipped-to-live, exit 0. Delivery (80-strategist-active): the line is appended to runs/strategist-to-live.log (every call) and then the seat is WOKEN by
+                                                       agents/bin/strategist-wake, or `$STRATEGIST_SEND <session-id> <message>` when that env is set - for every caller, shell or model; at most
+                                                       ONE wake per 30 min per mode (the debounce sits ahead of the wake; runs/strategist-wake.log records sent|debounced|off|failed). The default
+                                                       wake is used only for the clone this script lives in, so tests on a fixture repo never fire one. No star file, a dead pid or an unmatched id = not live: the headless run below, exactly as before. --headless skips
                                                        the check. --path names the findings file / report / weekly brief (default "-"); `apply` takes the weekly brief there.
                                                        Headless wrapper (80-status-owner): ceiling → flock .status.lock → pull → dirty check → run → ledger →
                                                        race check → commit the strategist's own files by path → push (daily/weekly only); skips are ledgered
@@ -716,6 +716,46 @@ def drift_candidates(repo, now):
             out.append(("Specs", r["spec"], "status-" + r["verdict"].lower(), truth_ev(r), JUDGE))
     for kind, subj, ev in recorded_candidates(repo, now):
         out.append(("Recorded", subj, kind, ev, JUDGE))
+    for subj, ev in unowned_asks(repo, now):
+        out.append(("Unowned", subj, "no-owner", ev, JUDGE))
+    return out
+
+
+UNOWNED_HOURS = 24
+_ASK_DATE = re.compile(r"^(\d{4})-(\d\d)-(\d\d)-")
+
+
+def unowned_asks(repo, now):
+    """80-strategist-active: `asks/*.md` with no line starting `claimed:` or `settled:` and no `## View` (the coordinator's answer), more than 24 h after the
+    date in its filename. Mechanical, so 'nobody owns this' is a fact and not the strategist's impression (the 2026-10-29-2 ask sat six days: its kind: line never
+    said 'for the adjutant', so no inbox check saw it). Read-only; a missing dir or a symlinked one is nothing."""
+    d = Path(repo) / "agents/state/asks"
+    out = []
+    try:
+        if d.is_symlink():
+            return out
+        names = sorted(n for n in os.listdir(d) if n.endswith(".md"))
+    except OSError:
+        return out
+    nowN = now.replace(tzinfo=None)
+    for n in names:
+        m = _ASK_DATE.match(n)
+        if not m:
+            continue
+        try:
+            born = dt.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        hrs = (nowN - born).total_seconds() / 3600
+        if hrs < UNOWNED_HOURS:
+            continue
+        try:
+            body = (d / n).read_text(encoding="utf-8", errors="replace")[:200000] if (d / n).is_file() and not (d / n).is_symlink() else None
+        except OSError:
+            body = None
+        if body is None or re.search(r"^(?:claimed|settled):", body, re.M) or re.search(r"^## View\b", body, re.M):
+            continue
+        out.append((n[:-3], "asks/%s · no claimed:/settled: line and no View after %d h" % (n, hrs)))
     return out
 
 
@@ -1493,7 +1533,78 @@ def live_strategist(repo):
     return None
 
 
+WAKE_DEBOUNCE_MIN = 30   # 80-strategist-active: at most one seat wake per this many minutes; every line is still logged
+
+
+def _wake_cmd(repo):
+    """argv prefix that wakes the live seat, else None. $STRATEGIST_SEND overrides (tests, operators). The default, agents/bin/strategist-wake, is used ONLY
+    for the clone this script lives in, so a fixture repo under test can never fire a real wake."""
+    import shlex
+    send = os.environ.get("STRATEGIST_SEND")
+    if send:
+        return shlex.split(send)
+    if Path(repo).resolve() == SELF.resolve():
+        return [str(SELF / "agents/bin/strategist-wake")]
+    return None
+
+
+_WAKE_SHAPE = re.compile(r"^strategist: (reconcile|attended|apply) \u00b7 (-|[A-Za-z0-9_./-]{1,120}) \u00b7 origin (attended|unattended)$")
+
+
+def _wake(a, repo, sid, title, msg):
+    """Debounce, then deliver. The check-and-stamp is one flock section, so three triggers in one second give one wake; the debounce sits AHEAD of
+    the send. Outcome lines go to runs/strategist-wake.log. With --detach the send runs in its own session and never blocks the caller (a Haiku
+    call takes up to ~2 min); without it the caller waits (operators, tests)."""
+    runs = Path(repo) / "agents/state/runs"
+    wlog = runs / "strategist-wake.log"
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def note(what):
+        with open(wlog, "a", encoding="utf-8") as fh:
+            fh.write("%s\t%s\t%s\n" % (now, sid, what))
+    m = _WAKE_SHAPE.match(msg)   # checked BEFORE the lock and the stamp: a bad --path cannot burn the debounce
+    if not m:
+        note("refused (line is not the fixed wake shape)")
+        return
+    if m.group(1) == "apply":
+        note("not woken (apply is the adjutant's SendMessage only)")
+        return
+    cmd = _wake_cmd(repo)
+    if cmd is None:
+        note("off (no STRATEGIST_SEND, and not the live clone)")
+        return
+    stamp = runs / ("strategist-wake.stamp-" + m.group(1))   # per mode: a reconcile wake never swallows an attended line
+    with open(runs / "strategist-wake.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            age = (time.time() - stamp.stat().st_mtime) / 60
+        except OSError:
+            age = None
+        if age is not None and age < 0:
+            age = None   # a stamp from the future (clock step) is expired
+        if age is not None and age < WAKE_DEBOUNCE_MIN:
+            note("debounced (%.0f min since the last wake, < %d)" % (age, WAKE_DEBOUNCE_MIN))
+            return
+        stamp.write_text(now + "\n")
+    env = dict(os.environ, STRATEGIST_SEAT_TITLE=title, WAKE_REPO=str(repo), WAKE_SID=sid, WAKE_LOG=str(wlog))
+    script = ('out=$(timeout 150 "$@" 2>&1); rc=$?; out=$(printf %s "$out" | tr "\\n\\t" "  " | cut -c1-200); '
+              'if [ $rc = 0 ]; then w=sent; else w=failed; fi; printf "%s\\t%s\\t%s rc=%s %s\\n" "$(date -Is)" "$WAKE_SID" "$w" "$rc" "$out" >> "$WAKE_LOG"')
+    argv = ["bash", "-c", script, "_", *cmd, sid, msg]
+    try:
+        if a.detach:
+            subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            note("launched (detached)")
+        else:
+            subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=170)
+    except (OSError, subprocess.SubprocessError) as e:
+        note("failed to start: %s" % type(e).__name__)
+
+
 def _to_live(a, repo, mode, id_, sid, title):
+    """Route a reconcile/attended/apply event to the live seat: log the line (always), then wake the seat through _wake (debounced, one wake per 30 min).
+    Every caller's line (the adjutant's and coordinator's commands, merge, finish-notice, tick, the consult hooks on row add / handoff close / commit-push)
+    reaches the seat the same way; no model caller sends anything itself. 80-strategist-active, closing ledger row 55: the line used to land in a log that
+    nothing read."""
     if any(c in a.path for c in "\t\r\n"):
         print("strategist: --path may not contain a tab, CR or newline", file=sys.stderr)
         return 2
@@ -1501,20 +1612,12 @@ def _to_live(a, repo, mode, id_, sid, title):
     if a.dry:
         return 0
     origin = "attended" if a.origin == "attended" else "unattended"
-    msg = "strategist: %s · %s · origin %s" % (mode, a.path, origin)
+    msg = "strategist: %s \u00b7 %s \u00b7 origin %s" % (mode, a.path, origin)
     runs = Path(repo) / "agents/state/runs"
     runs.mkdir(parents=True, exist_ok=True)
     with open(runs / "strategist-to-live.log", "a", encoding="utf-8") as fh:
         fh.write("%s\t%s\t%s\n" % (dt.datetime.now().astimezone().isoformat(timespec="seconds"), sid, msg))
-    send = os.environ.get("STRATEGIST_SEND")
-    if send:
-        import shlex
-        try:
-            r = subprocess.run(shlex.split(send) + [sid, msg], capture_output=True, text=True, timeout=30)
-            if r.returncode != 0:
-                print("strategist: STRATEGIST_SEND rc=%d (the log line stands)" % r.returncode, file=sys.stderr)
-        except (OSError, subprocess.SubprocessError) as e:
-            print("strategist: STRATEGIST_SEND failed: %s (the log line stands)" % type(e).__name__, file=sys.stderr)
+    _wake(a, repo, sid, title, msg)
     _ledger_skip(repo, id_, "to-live", a.origin)
     return 0
 
@@ -1725,7 +1828,7 @@ def cmd_run(a):
 # ---------- lint ----------
 PRI_COLS = ["#", "slot", "what", "why", "next (who)", "since", "source"]
 THR_COLS = ["thread", "waiting on", "since", "how to check", "tag"]
-WHO = re.compile(r"\((framework|the owner|waiting-on-[^)\s]+)\)\s*$")
+WHO = re.compile(r"\((framework|the owner|nobody|waiting-on-[^)\s]+)\)\s*$")   # (nobody) = stuck with no owner (80-strategist-active); rehydrate prints those rows
 
 
 def count_lines(ls):
@@ -1874,7 +1977,7 @@ def cmd_lint(a):
             if not re.search(r"\bG[1-9]\b", c[3]):
                 v.append("priorities.md:%d: row %s: why names no goal (G1..G9)" % (n, c[0]))
             if not WHO.search(plain(c[4])):
-                v.append("priorities.md:%d: row %s: next must end with (framework|the owner|waiting-on-<who>)" % (n, c[0]))
+                v.append("priorities.md:%d: row %s: next must end with (framework|the owner|nobody|waiting-on-<who>)" % (n, c[0]))
             for i, nm in ((2, "what"), (5, "since"), (6, "source")):
                 if not c[i].strip():
                     v.append("priorities.md:%d: row %s: %s is empty" % (n, c[0], nm))
@@ -1888,10 +1991,10 @@ def cmd_lint(a):
     else:
         ls = [l for l in t.split("\n") if l.strip()]
         top("next.md", t, "updated")
-        want = ("now", "on deck", "week")
+        want = ("now", "on deck", "week", "hold")   # hold is optional (80-strategist-active): `- hold · <≤10 words or none>`, last
         got = ls[1:]
-        if len(got) != 3:
-            v.append("next.md: expected 3 lines after 'updated' (now, on deck, week), got %d" % len(got))
+        if len(got) not in (3, 4):
+            v.append("next.md: expected 3 lines after 'updated' (now, on deck, week) plus an optional 'hold' line, got %d" % len(got))
         for w, l in zip(want, got):
             m = re.match(r"^- %s · (.+)$" % re.escape(w), l)
             if not m:

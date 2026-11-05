@@ -96,7 +96,8 @@ test('the band draws your three (the next column), the alarms and the foot from 
     expect(await ui.find({ type: 'Text', text: /reply "clear the failed units"/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /arc · 00 STALE · 30 DEAD STALE/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /could not parse 1 row/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /asks 2 · open 2 · tick 06:04/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /asks 2\/4/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /open 2\/5/ })).toBeDefined()
     // a fresh board, WIP under the limits: no stale row, no WIP row; the 4th priority is not in the band
     expect(await ui.find({ type: 'Text', text: /board stale/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /WIP/ })).toBeUndefined()
@@ -123,7 +124,7 @@ test('the ceiling cell is the binding one: red with the held count when SPENT, a
   expect(distil(base).oldestAsk).toBeNull()
 })
 
-test('a failing fetch draws nothing, and a later good poll fills the band', async ($, on) => {
+test('a failing fetch draws one dim line, "board unreachable (VPN?)", and a later good poll fills the band', async ($, on) => {
   let body: string | null = null
   const clock = mock.clock(on)
   mock.env(on, {})
@@ -136,25 +137,28 @@ test('a failing fetch draws nothing, and a later good poll fills the band', asyn
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   let ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Text', text: /x · y|tick ·/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'board unreachable (VPN?)' })).toBeDefined()   // one dim line, not a blank band
   await ui.unmount()
   body = sample()
   await clock.advance(61_000)
   ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Text', text: /go #51/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'board unreachable (VPN?)' })).toBeUndefined()   // the line goes when the board answers
   await ui.unmount()
 })
 
-test('a stale board and WIP over the limits are alarms — whole rows in a tall band, one line in a short one; a survey hides the band', async ($, on) => {
+test('a stale board is an alarm — whole rows with no heading in a tall band, one line in a short one; WIP over the limits is the foot, never an alarm; a survey hides the band', async ($, on) => {
   const many = Array.from({ length: 6 }, (_, i) => ({ col: 'open', id: `i${i}`, title: `i${i}`, status: 'x' }))
   const w = world(on, sample({ rendered_epoch: 1, asks_open: 5, cards: many }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await w.clock.advance(11 * 60_000)
   let ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND, props: { ...BAND.props, maxRows: 14 } })
   expect(await ui.find({ type: 'Text', text: /^✖ board stale/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /WIP 6\/5 initiatives · 5\/4 asks/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /WIP/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Alarms$/ })).toBeUndefined()
   await ui.unmount()
-  ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND }) // 10 rows: the four alarms become one line
-  expect(await ui.find({ type: 'Text', text: /^✖ 4 alarms: board stale \S+ · 1 parse error\(s\) · WIP 6\/5, 5\/4 asks · arc ×2$/ })).toBeDefined()
+  ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND }) // 10 rows: the three alarms become one line
+  expect(await ui.find({ type: 'Text', text: /^✖ 3 alarms: board stale \S+ · 1 parse error\(s\) · arc ×2$/ })).toBeDefined()
   await ui.unmount()
   ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND, props: { ...BAND.props, hasSurvey: true } })
   expect(await ui.find({ type: 'Text', text: /ADJUTANT|WIP/ })).toBeUndefined()
@@ -278,7 +282,7 @@ test('compose, adjutant session: your three, the three role lines, subagent stat
   expect(body.some(l => l.segs.some(s => s[0] === 'topic:#3fb950'))).toBe(true)
   expect(t.some(l => /Downloads|HH1 set/.test(l))).toBe(false)                     // pipelines are on /board; none is in trouble here
   expect(alerts.map(flat).some(l => /2 guard deny\(s\)/.test(l))).toBe(true)
-  expect(flat(foot)).toBe('asks 2 · open 2 · today ≈$3.79 · tick 06:04 ')
+  expect(flat(foot)).toBe('asks 2/4 · open 2/5 · today ≈$3.79 · tick 06:04 ')
   expect(t.some(l => /overmind|OVERMIND/.test(l))).toBe(false)
 })
 
@@ -308,7 +312,7 @@ test('compose, overmind session: roles row, golden, review counters, another MIN
   ] }))!
   const { body, alerts } = compose(inputs('dddddddd', a))
   const t = body.map(flat)
-  expect(t[0]).toContain('OVERMIND · work alignment · ctx 169K/150K')
+  expect(t[0]).toContain('OVERMIND · work alignment · 0 tasks · ctx 169K/150K')
   expect(t[1]).toContain('adjutant idle 0m $2.00 · coordinator absent $0.56 · strategist absent $5.11')
   expect(t[2]).toContain('gates 230/230 gate cases match · golden 16/16 at 23:01')     // shown only when something wrote it
   expect(t[3]).toContain('last 2026-10-25 · debriefs since 2 · drift since: hook-ask 22 · hook-block 10 · classifier-deny 1 · waived 1')
@@ -332,19 +336,18 @@ test('compose: other role and unknown sid draw one dim line; no agents.json degr
   const noAgents = compose(inputs('c8e08fa2', null))
   expect(noAgents.body.map(flat).some(l => l.includes('ADJUTANT · — · 0 tasks · ctx 169K/150K'))).toBe(true)
   expect(noAgents.body.map(flat)).toContain('  coordinator · state ? (agents.json unreachable)')   // not "absent": nothing is known
-  expect(flat(noAgents.foot)).toBe('asks 2 · open 2 · tick 06:04 ')
+  expect(flat(noAgents.foot)).toBe('asks 2/4 · open 2/5 · tick 06:04 ')
 })
 
-test('compose: a row wider than the band is cut with an ellipsis and keeps the uncut text for the hover card', () => {
+test('compose: a row wider than the band is cut with an ellipsis and carries no hover text', () => {
   const { body } = compose(inputs('c8e08fa2', undefined, { width: 60, rows: 8 }))     // a short band folds `now ·` into the ADJUTANT line
   const adj = body.find((l: any) => flat(l).includes('ADJUTANT'))!
   expect(flat(adj).length).toBeLessThanOrEqual(61)
   expect(flat(adj).endsWith('…')).toBe(true)
-  expect(adj.full).toBe('⠋ ADJUTANT · tidy the media stack · 2 tasks · ctx 169K/150K · 28m · #40-drop-share · now · Jellyfin purge: reply "go #51", daytime')
+  expect('full' in adj).toBe(false)
   const co = body.find((l: any) => flat(l).includes('coordinator'))!
-  expect(co.full).toBeUndefined() // a short row has no hover card
-  // your three always carry the whole row (what + next) for the hover, cut or not
-  expect(body[0]?.full).toBe('1 reply · Jellyfin: purge four dangling nas1 roots (ask #51) → reply "go #51" in a daytime slot (the owner)')
+  expect('full' in co).toBe(false) // no row carries a hover card (removed 2026-11-04: tooltips never cleared)
+  expect('full' in body[0]!).toBe(false)
 })
 
 test('alarms: a guard deny count is a warn row', () => {
@@ -353,7 +356,7 @@ test('alarms: a guard deny count is a warn row', () => {
   expect(alarms({ ...b, recentDenies: 0 }, 4_000_000_000_000).map(a => a[1]).join()).not.toContain('guard deny')
 })
 
-test('mounted: an ADJ session draws the adjutant board with the hover card on a cut row, a MIND session the overmind board', async ($, on) => {
+test('mounted: an ADJ session draws the adjutant board with a cut row, a MIND session the overmind board', async ($, on) => {
   const w = world(on, sample({ review: reviewDoc, alarms: { recent_denies: 0 } }))
   extra.agents = JSON.stringify(agentsDoc())
   extra.pipes = JSON.stringify(pipesDoc)
@@ -363,7 +366,7 @@ test('mounted: an ADJ session draws the adjutant board with the hover card on a 
   expect(w.fetched.some(u => u.endsWith('/pipelines.json'))).toBe(true)
   let ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND, props: { ...BAND.props, bodyColumns: 50 } })
   expect(await ui.find({ type: 'Text', text: /ADJUTANT/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /now · Jellyfin purge/ })).toBeDefined() // the hover card holds the uncut ADJUTANT row
+  expect(await ui.find({ type: 'Text', text: /now · Jellyfin purge/ })).toBeUndefined() // the cut row is not repeated anywhere: no hover card
   expect(await ui.find({ type: 'Text', text: /OVERMIND/ })).toBeUndefined()
   await ui.unmount()
   extra.sid = 'dddddddd-1'
@@ -408,11 +411,11 @@ test('compose: pipelines are not in the band while they are healthy; a warn-tone
   expect(t.some(l => /Pipelines|scan: idle|Jobs|40-romm|Library/.test(l))).toBe(false)
 })
 
-test('compose: an unavailable pipeline item is one warn row; whole alarm rows get a heading of their own', () => {
+test('compose: an unavailable pipeline item is one warn row; whole alarm rows carry no heading', () => {
   const doc = { groups: [{ id: 'romm', title: 'RomM', items: [{ kind: 'scan', title: 'Scan · RomM', status: 'unavailable', error: 'timeout', rows: [] }] }] }
   const { body, alerts } = composeRaw(inputs('c8e08fa2', undefined, { width: 170, p: distilPipes(doc) }))
   expect(body.map(flat).some(l => /^▲ RomM · 1 warn · Scan Scan · RomM unavailable \(timeout\)$/.test(l))).toBe(true)
-  expect(flat(alerts[0]!)).toBe('Alarms')
+  expect(alerts.map(flat)).not.toContain('Alarms')
 })
 
 test('the /board pane draws pipelines as headed blocks with one sub-heading per item and the conversion rows', async ($, on) => {
@@ -580,12 +583,10 @@ test('ADJ band at 8 rows, 60 columns, from the live data: your three, ADJUTANT w
     '  ADJUTANT · open coord + strat · 0 tasks · ctx 200K/150K ·…',
     '  coordinator · idle 3m · 2026-10-28 (eve) · 0 tasks · 124K…',
     '  strategist · idle 3m · reconcile ok · last 20:06 · on dec…',
-    '▲ 3 alarms: WIP 8/5, 9/4 asks · arc ×5 · 2 guard deny(s)',
-    'asks 9 · open 8 · today ≈$33.91 · tick 06:04 [board]',
+    '▲ 2 alarms: arc ×5 · 2 guard deny(s)',
+    'asks 9/4 · open 8/5 · today ≈$33.91 · tick 06:04 [board]',
   ])                                                                          // no headings, no whole alarm rows, no pipeline row: it did not fit
-  expect(o.alerts[0]?.full).toBe('▲ WIP 8/5 initiatives · 9/4 asks\n▲ arc · 00 DEAD STALE · 10 STALE · 50 STALE · 60 DEAD STALE · 70 STALE\n▲ 2 guard deny(s) on attended sessions in the last 15 min — see drift.log')
-  expect(o.body[0]?.full).toContain('power recovery: R2 merged 10-25')                                         // the hover keeps the whole row
-  expect(o.body[3]?.full).toBe('  ADJUTANT · open coord + strat · 0 tasks · ctx 200K/150K · 28m · now · power recovery R3 DSM standby + M5 HA NUT')
+  expect('full' in o.alerts[0]!).toBe(false)
   // at 40 columns the state of both roles is still on screen
   const narrow = shown(composeRaw(live(ADJ, { width: 40 })))
   expect(narrow[4]).toBe('  coordinator · idle 3m · 2026-10-28 (e…')
@@ -595,7 +596,7 @@ test('ADJ band at 8 rows, 60 columns, from the live data: your three, ADJUTANT w
 test('ADJ band at 14 rows, 100 columns, from the live data: headings, the now line, whole alarm rows, the foot', () => {
   const t = shown(composeRaw(live(ADJ, { width: 100, rows: 14 })))
   const rules = (s: string) => s.replace(/ ─+$/, '')
-  expect(t.length).toBe(14)
+  expect(t.length).toBe(13)
   expect(rules(t[0]!)).toBe('── Your three')
   expect(t.slice(1, 4)).toEqual([
     '1 at-pc · the owner picks the day this week for R3 + M5 and does them (the owner)',
@@ -609,20 +610,20 @@ test('ADJ band at 14 rows, 100 columns, from the live data: headings, the now li
     '  coordinator · idle 3m · 2026-10-28 (eve) · 0 tasks · 124K · 22m',
     '  strategist · idle 3m · reconcile ok · last 20:06 · on deck: answer: kubectl verifies by hand, the…',
   ])
-  expect(t.slice(9)).toEqual([
-    'Alarms', '▲ WIP 8/5 initiatives · 9/4 asks', '▲ arc · 00 DEAD STALE · 10 STALE · 50 STALE · 60 DEAD STALE · 70 STALE',
-    '▲ 2 guard deny(s) on attended sessions in the last 15 min — see drift.log', 'asks 9 · open 8 · today ≈$33.91 · tick 06:04 [board]',
+  expect(t[9]).toMatch(/^▲ RomM · 5 warn /)                        // no alarm heading or WIP row any more: the pipeline row fits
+  expect(t.slice(10)).toEqual([
+    '▲ arc · 00 DEAD STALE · 10 STALE · 50 STALE · 60 DEAD STALE · 70 STALE',
+    '▲ 2 guard deny(s) on attended sessions in the last 15 min — see drift.log', 'asks 9/4 · open 8/5 · today ≈$33.91 · tick 06:04 [board]',
   ])
-  expect(t.some(l => /RomM|Pipelines/.test(l))).toBe(false)     // five warn rows live on /board; no room left on the band
 })
 
 test('the row budget: the role lines are never cut; extras go in order — pipeline row, headings, subagent line, the separate now line', () => {
   const withSub = (rows: number, width = 100) => shown(composeRaw(live(ADJ, {
-    rows, width, a: distilAgents(liveAgents({ working: [{ ...LIVE_ROWS[3], subagents: [{ type: 'worker', label: 'Guard rollout', running_min: 4 }] }, ...LIVE_ROWS.slice(4)] })),
+    rows, width, b: { ...distil(liveBoard()), errors: 2, nextAgeHours: 40 }, a: distilAgents(liveAgents({ working: [{ ...LIVE_ROWS[3], subagents: [{ type: 'worker', label: 'Guard rollout', running_min: 4 }] }, ...LIVE_ROWS.slice(4)] })),
   })))
   const has = (t: string[], ...re: RegExp[]) => re.every(r => t.some(l => r.test(l)))
   const none = (t: string[], ...re: RegExp[]) => re.every(r => !t.some(l => r.test(l)))
-  const HEAD = /^── (Your three|Agents)/, NOW = /^ {4}now · /, SUB = /^ {4}⠿ worker Guard rollout 4m/, PIPE = /^▲ RomM · 5 warn · Conversion C1/, ALARMS = /^Alarms$/
+  const HEAD = /^── (Your three|Agents)/, NOW = /^ {4}now · /, SUB = /^ {4}⠿ worker Guard rollout 4m/, PIPE = /^▲ RomM · 5 warn · Conversion C1/, ALARMS = /^▲ arc · 00 /
   // 16 rows: everything — both headings, the now line, the subagent line, the pipeline row
   const r16 = withSub(16)
   expect(r16.length).toBe(16)
@@ -639,44 +640,45 @@ test('the row budget: the role lines are never cut; extras go in order — pipel
   // 11 rows: no heading rules, `now ·` folded into the ADJUTANT line, one alarms line; the spare rows hold the subagent line and the pipeline row
   const r11 = withSub(11)
   expect(r11.length).toBe(10)                       // 3 + ADJUTANT + subagent + coordinator + strategist + pipeline + alarms line + foot: one row to spare
-  expect(has(r11, /^ {2}ADJUTANT .* · now · power recovery/, /^▲ 3 alarms: /, SUB, PIPE)).toBe(true)
+  expect(has(r11, /^ {2}ADJUTANT .* · now · power recovery/, /^▲ 4 alarms: /, SUB, PIPE)).toBe(true)
   expect(none(r11, ALARMS, HEAD, NOW)).toBe(true)
   // 4 rows: only the lines that may never be cut survive — the three role lines, the alarms line, the foot (your three give way from the bottom)
   const r4 = shown(composeRaw(live(ADJ, { rows: 4, width: 100 })))
-  expect(has(r4, /^ {2}ADJUTANT /, /^ {2}coordinator · idle 3m/, /^ {2}strategist · idle 3m/, /^▲ 3 alarms/, /^asks 9 /)).toBe(true)
+  expect(has(r4, /^ {2}ADJUTANT /, /^ {2}coordinator · idle 3m/, /^ {2}strategist · idle 3m/, /^▲ 2 alarms/, /^asks 9\/4 /)).toBe(true)
   expect(none(r4, /^1 at-pc/)).toBe(true)
   // no row count at all (an engine that gives none): the whole band, nothing cut
   expect(has(shown(composeRaw(live(ADJ, { rows: undefined, width: 100 }))), PIPE, HEAD, NOW, ALARMS)).toBe(true)
 })
 
-test('the alarms line: ▲ N alarm(s) with the first words of each, a block marker when one blocks, the whole rows in the hover', () => {
+test('the alarms line: ▲ N alarm(s) with the first words of each, a block marker when one blocks', () => {
   const one = composeRaw(live(ADJ, { b: { ...distil(liveBoard()), recentDenies: 0, arcAlarms: [], open: 2, asksOpen: 1 }, rows: 8 }))
   expect(one.alerts.length).toBe(0)
   const wip = composeRaw(live(ADJ, { b: { ...distil(liveBoard()), recentDenies: 0, arcAlarms: [] }, rows: 8 }))
-  expect(wip.alerts.map(flat)).toEqual(['▲ 1 alarm: WIP 8/5, 9/4 asks'])
+  expect(wip.alerts).toEqual([])   // over the WIP limits is the foot's warn colour, never an alarm
   const stale = composeRaw(live(ADJ, { now: ELEVEN_LATER, rows: 8, width: 100 }))
-  expect(flat(stale.alerts[0]!)).toBe('✖ 4 alarms: board stale 11m · WIP 8/5, 9/4 asks · arc ×5 · 2 guard deny(s)')
+  expect(flat(stale.alerts[0]!)).toBe('✖ 3 alarms: board stale 11m · arc ×5 · 2 guard deny(s)')
   expect(stale.alerts[0]?.segs[0]?.[0]).toBe('block')
   expect(stale.alerts[0]?.center).toBe(true)
-  expect(stale.alerts[0]?.full?.split('\n').length).toBe(4)
   // the MIND band takes the same line, with its own extra alarm
-  expect(flat(composeRaw(live(MIND, { rows: 8, width: 100 })).alerts[0]!)).toBe('▲ 3 alarms: WIP 8/5, 9/4 asks · arc ×5 · 2 guard deny(s)')
+  expect(flat(composeRaw(live(MIND, { rows: 8, width: 100 })).alerts[0]!)).toBe('▲ 2 alarms: arc ×5 · 2 guard deny(s)')
   // shortAlarm: the known rows by name, anything else by its first three words
   expect(['▲ the Adjutant is on sonnet-5-5 — meant for Opus or Fable', '▲ the Coordinator is on opus-5-5 — it is meant to be Sonnet', '▲ board could not parse 2 row(s) of overlord.md',
     '▲ next.md is 40 h old', '▲ another MIND session is live — two overminds editing agents/** will collide', '▲ something new happened here — and more'].map(shortAlarm))
     .toEqual(['Adjutant on sonnet-5-5', 'Coordinator on opus-5-5', '2 parse error(s)', 'next.md 40h old', 'another MIND live', 'something new happened'])
   // whole rows need room for the core lines: at 12 rows with six alarms the band falls back to the one line
-  const six = composeRaw(live(ADJ, { rows: 12, width: 100, b: { ...distil(liveBoard()), errors: 2, nextAgeHours: 40 }, now: ELEVEN_LATER }))
+  const six = composeRaw(live(ADJ, { rows: 12, width: 100, b: { ...distil(liveBoard()), errors: 2, nextAgeHours: 40, staleGuard: ['x'] }, now: ELEVEN_LATER }))
   expect(six.alerts.length).toBe(1)
-  expect(flat(six.alerts[0]!)).toMatch(/^✖ 6 alarms: board stale 11m · 2 parse error\(s\) · WIP/)
+  expect(flat(six.alerts[0]!)).toMatch(/^✖ 6 alarms: board stale 11m · 2 parse error\(s\) · arc/)
 })
 
 test('the foot: asks · open · today · tick, nothing else; the board button stays', async ($, on) => {
   const o = composeRaw(live(ADJ, { width: 100 }))
-  expect(flat(o.foot)).toMatch(/^asks \d+ · open \d+ · today ≈\$\d+\.\d\d · tick \d\d:\d\d $/)
+  expect(flat(o.foot)).toMatch(/^asks \d+\/\d+ · open \d+\/\d+ · today ≈\$\d+\.\d\d · tick \d\d:\d\d $/)
+  expect(o.foot.segs.slice(0, 3).map((x: any) => x[0])).toEqual(['warn', 'dim', 'warn'])   // over both WIP limits
+  expect(composeRaw(live(ADJ, { b: { ...distil(liveBoard()), open: 2, asksOpen: 1 } })).foot.segs.every((x: any) => x[0] === 'dim')).toBe(true)
   expect(flat(o.foot)).not.toMatch(/ran |5h |7d |subagents|all \$|\$1\.65/)
-  expect(flat(composeRaw(live(ADJ, { a: null })).foot)).toBe('asks 9 · open 8 · tick 06:04 ')
-  expect(flat(composeRaw(live(ADJ, { b: { ...distil(liveBoard()), tick: 'none' } })).foot)).toBe('asks 9 · open 8 · today ≈$33.91 · tick — ')
+  expect(flat(composeRaw(live(ADJ, { a: null })).foot)).toBe('asks 9/4 · open 8/5 · tick 06:04 ')
+  expect(flat(composeRaw(live(ADJ, { b: { ...distil(liveBoard()), tick: 'none' } })).foot)).toBe('asks 9/4 · open 8/5 · today ≈$33.91 · tick — ')
   world(on, JSON.stringify(liveBoard({ rendered_epoch: FRESH })))
   extra.agents = JSON.stringify(liveAgents())
   extra.pipes = JSON.stringify(livePipes)
@@ -684,29 +686,44 @@ test('the foot: asks · open · today · tick, nothing else; the board button st
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ plugin: 'adjutant-board', surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Button', label: 'board' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^asks 9 · open 8 · today ≈\$33\.91 · tick 06:04 $/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /asks 9\/4/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /open 8\/5/ })).toBeDefined()
   await ui.unmount()
   extra.agents = null; extra.pipes = null; extra.sid = 'c8e08fa2-0000'
+})
+
+test('compose, overmind session: its own workers draw under the OVERMIND line and outlast the review counters on a short band', () => {
+  const subs = [{ type: 'worker', label: 'build strategist active', age_min: 4 }, { type: 'scout', label: 'read the ledger', age_min: 1 }]
+  const a = distilAgents(agentsDoc({ working: [row({ id: 'dddddddd', title: '* MIND - strategist active', role: 'MIND', state: 'busy', subagents: subs })] }))
+  const t = compose(inputs('dddddddd', a)).body.map(flat)
+  expect(t[0]).toContain('OVERMIND · strategist active · 2 tasks · ctx')
+  expect(t[1]).toContain('build strategist active')
+  expect(t[1]).toContain('read the ledger')
+  const short = compose({ ...inputs('dddddddd', a), rows: 5 }).body.map(flat)
+  expect(short.some(l => l.includes('build strategist active'))).toBe(true)
+  expect(short.some(l => l.includes('review:'))).toBe(false)
+  const none = compose(inputs('dddddddd', distilAgents(agentsDoc({ working: [row({ id: 'dddddddd', title: '* MIND - x', role: 'MIND' })] })))).body.map(flat)
+  expect(none[0]).toContain('0 tasks')
 })
 
 test('MIND band from the live data: a closed MIND row is not "another MIND", the adjutant $ leaves out the closed row, the roles use the same pick, no gates column', () => {
   const o = composeRaw(live(MIND, { rows: 14, width: 140 }))
   const t = shown(o)
   expect(t.some(l => /another MIND/.test(l))).toBe(false)                     // ✓ MIND - docs pass (idle 13 m) is closed
-  expect(t).toContain('⠋ OVERMIND · review + public release · ctx 358K/150K · 44m')
+  expect(t).toContain('⠋ OVERMIND · review + public release · 1 task · ctx 358K/150K · 44m')
   expect(t).toContain('    adjutant idle 2m $7.57 · coordinator idle 3m $4.90 · strategist idle 3m $7.40')   // 7.57 = the live `* ADJ` only (the ✓ ADJ was 9.08)
   expect(t).toContain('    golden 29/29 at 19:32')
   expect(t.some(l => /gates/.test(l))).toBe(false)
   expect(t.some(l => /^ {4}review: last 2026-10-26 · debriefs since 23 · drift since: hook-ask 9 · hook-block 26 · classifier-deny 15 · waived 6/.test(l))).toBe(true)
   expect(t.some(l => /^── Overmind/.test(l))).toBe(true)
-  expect(t[t.length - 1]).toBe('asks 9 · open 8 · today ≈$33.91 · tick 06:04 [board]')
+  expect(t[t.length - 1]).toBe('asks 9/4 · open 8/5 · today ≈$33.91 · tick 06:04 [board]')
   // a second live MIND row still raises it; a closed one does not
   const live2 = distilAgents(liveAgents({ working: [LIVE_ROWS[0], lr('d0d0d0d0', '* MIND - second', 'MIND', 'fable-5-1', 'idle', 5, 10, 1, 1000)] }))
   expect(shown(composeRaw(live(MIND, { a: live2, rows: 14, width: 140 }))).some(l => /another MIND session is live/.test(l))).toBe(true)
-  // at 8 rows: the 4-line overmind body fits whole beside the alarms line and the foot, no heading
+  // at 8 rows: the 5-line overmind body (its worker included) fits whole beside the alarms line and the foot, no heading
   const eight = shown(composeRaw(live(MIND, { rows: 8, width: 100 })))
-  expect(eight.length).toBe(6)
-  expect([eight[0], eight[4]]).toEqual(['⠋ OVERMIND · review + public release · ctx 358K/150K · 44m', '▲ 3 alarms: WIP 8/5, 9/4 asks · arc ×5 · 2 guard deny(s)'])
+  expect(eight.length).toBe(7)
+  expect([eight[0], eight[5]]).toEqual(['⠋ OVERMIND · review + public release · 1 task · ctx 358K/150K · 44m', '▲ 2 alarms: arc ×5 · 2 guard deny(s)'])
 })
 
 test('a slot word that is an inherited name (`__proto__`, `constructor`) draws plain, in the band and in the pane', async ($, on) => {
@@ -750,8 +767,8 @@ test('mounted at 8 rows, 60 columns: the band that is drawn is the band compose 
   expect(rows[3]).toMatch(/^ {2}ADJUTANT · open coord \+ strat · 0 tasks · ctx 34K\/150K/)
   expect(rows[4]).toBe('  coordinator · idle 3m · 2026-10-28 (eve) · 0 tasks · 124K…')
   expect(rows[5]).toMatch(/^ {2}strategist · idle 3m · reconcile ok · last 20:06/)
-  expect(rows[6]).toMatch(/^▲ 3 alarms: WIP 8\/5, 9\/4 asks · arc ×5 · 2 guard deny\(s\)$/)
-  expect(rows[7]).toBe('asks 9 · open 8 · today ≈$33.91 · tick 06:04 ')
+  expect(rows[6]).toMatch(/^▲ 2 alarms: arc ×5 · 2 guard deny\(s\)$/)
+  expect(rows[7]).toBe('asks 9/4 · open 8/5 · today ≈$33.91 · tick 06:04 ')
   expect(rows.some(r => /Pipelines|RomM|^── /.test(r))).toBe(false)
   await ui.unmount()
   extra.agents = null; extra.pipes = null; extra.sid = 'c8e08fa2-0000'

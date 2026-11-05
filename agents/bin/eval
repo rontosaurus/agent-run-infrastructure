@@ -185,10 +185,14 @@ def cmd_role_gates(args):
     template.mkdir(); rg_commit(template, RG_HANDOFFS)
     bad = 0
     try:
-        for c in cases:
+        for n, c in enumerate(cases, 1):
             got, probs, out = rg_run(c, template, scratch)
             ok = got == c["expect"] and not probs
             bad += not ok
+            if n % 100 == 0:   # progress on stderr only (install parses the last stdout line); a dead stderr never stops the run
+                try:
+                    if sys.stderr is not None: print(f"[{n}/{len(cases)}] role cases", file=sys.stderr, flush=True)   # None = fd 2 closed: print(file=None) would hit stdout
+                except (BrokenPipeError, OSError, ValueError): pass
             if not ok:
                 print(f"FAIL {c['name']}: want {c['expect']} got {got}" + "".join(f"; {x}" for x in probs))
                 print("     " + out[:300].replace("\n", " "))

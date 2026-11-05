@@ -9,6 +9,8 @@
 # star --clear <ROLE>         remove star-<ROLE> only when its field 3 equals this caller's sid (else exit 1, nothing removed)
 # star --clear-if <ROLE> <id> remove star-<ROLE> only when its field 1 is <id> (F3/F4: the sweep's and an ADJ/MIND close's delete);
 #                             exit 3 if it names someone else (nothing removed), 0 when removed or absent
+# Replacing a star for ADJ (a different field 1) saves the old line + epoch seconds (line 2) to star-ADJ.prev beside it; agents/lib/handoff.py honours that
+#   `from:` for 12 h (a takeover must not orphan the replaced adjutant's open handoffs).
 # Every read-compare-write/delete runs under `flock agents/state/sessions/.star-<ROLE>.lock` (agents/bin/rotate takes the same lock).
 set -euo pipefail
 repo="${AGENTS_REPO:-/home/agent/framework}"; sd="$repo/agents/state/sessions"
@@ -50,5 +52,8 @@ if [ -n "$expect" ]; then
 fi
 gen=0; [ "$cur" != - ] && gen=${cur##*#}
 f="$sd/star-$1"
+if [ "$1" = ADJ ] && [ -s "$f" ] && [ "$(head -n1 "$f" | cut -f1)" != "$2" ]; then
+  { head -n1 "$f"; date +%s; } > "$f.prev.tmp.$$" && mv -f "$f.prev.tmp.$$" "$f.prev"
+fi
 printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$sid" "$((gen + 1))" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
 echo "star-$1 written ($2#$((gen + 1)))"

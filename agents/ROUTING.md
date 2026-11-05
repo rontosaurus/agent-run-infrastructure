@@ -5,7 +5,7 @@
 the spec disagree, this file is what runs and the spec gets corrected.*
 
 **Gate reform, 2026-10-17 (owner: "as long as we're not taking the internet down or nuking the hue settings, a lot of
-what's here is fair game").** §2–§3 are the two-list model (A1s and the mandatory class-S reviews retired); §7 is the governor loop; §10 is new.
+what's here is fair game").** §2–§3 are the two-list model (A1s and the mandatory class-S reviews retired).
 
 ## 1. Roles and models
 
@@ -14,7 +14,7 @@ what's here is fair game").** §2–§3 are the two-list model (A1s and the mand
 | **overmind** | interactive session **with the owner**, `/overmind` | Fable or Opus 5.5 — thinking partner; delegates the doing to personas | all | `agents/**`, spec 80, incl. verify + merge |
 | **adjutant** *(`/overlord` an alias until 2026-11-25)* | the one attended tab, `/adjutant`: a **thinking partner** — decides with the owner, writes handoffs (`agents/bin/handoff`), answers `judgment:` lines, runs your-hand workers, opens and keeps open the day's coordinator and strategist (`agents/bin/seats`; `agents/prompts/adjutant.md`); tick §7 | attended: the session's model; tick: Opus | read-only + verification + `agents/bin/*` | handoffs, `status-requests.md`, notes, drift; the tick also the §10 files. **Never** dispatches, merges or creates rows — the coordinator's |
 | **coordinator** | **live**: one persistent Sonnet session a day, `* COORD - <date>`, `star-COORD`, cwd `~/sessions/roles/coordinator/`, scoped by the role guard (`hooks/role-guard.py`), `prompts/coordinator.md`. Routes, dispatches (under an open handoff), tracks, verifies, merges when green (§5), creates rows (`bin/row`), reports up as `topic:` pointers. **Headless fallback** for facts when none is live: `agents/bin/coordinate <ask>` → `claude -p`, `AGENT_ROLE=coordinator`, detached, Sonnet · 15 turns · $0.75, read-only by permission rules: the ask file is the only write; Bash = `kread`, `git log·show·diff·status`, `rehydrate`, `board --band`, `strategist drift·alarms`, `usage`, `langet` (LAN GET) | Sonnet; live: $10/day cap for the live roles (`ceiling --live`) | live: `state/` asks, briefs, debriefs, own carry, held, topics, `status-requests.md`; `overlord.md` only via `row`; never `handoffs/` | the ask file's appended `## View <ts>` (≤5 sourced facts · `route:` · `judgment:` · `held back:`). **It never picks** on a what/whether/risk question. Specialists run at their own model row whatever the dispatcher's model, with no drift line. Ledger row `coordinate` |
-| **strategist** | **live**: one persistent Opus session/day, `* STRAT - <date>`, `star-STRAT`, cwd `~/sessions/roles/strategist/`, role-guard-scoped, `prompts/strategist.md` "Live session"; opened by the adjutant; messaged only by it and the coordinator. Same status writes plus `fit:` verdicts (`fit? <handoff>` from the coordinator; CONCERN/BLOCK go up; no answer in 10 min = proceed) and **`apply`** (the owner's words verbatim in the weekly brief's `## Decided`, then `strategist: apply <path>`). **Headless fallback** (`strategist run` sends reconcile/attended/apply to a live session first; daily/weekly never): `daily` (06:00 after the tick) · `reconcile` (`merge` / `finish-notice`, 30 min debounce) · `weekly` (Sun 19:00) · `apply`. | Opus; daily 30 turns · $2, weekly 20 · $2, reconcile/attended/apply 20 · $1.5 | headless: permission rules: Edit/Write `agents/state/**` only; Bash read-only + `agents/bin/{strategist,rehydrate,archive-state,usage}` (`push` daily/weekly only); live: the role guard's strategist row (`overlord.md` only via `row` / `close` / `status-log`; no git writes; `commit-push -C`) | the four state files (shapes: `docs/strategist-shapes.md`), briefs, `status.log`, **every status transition in `overlord.md`**, and **every spec's `Status:` line** (`spec-status`, not 80; consulted on every change, checks direction vs `goals.md` — `docs/strategist-charter.md`, the owner 2026-10-29). Rules (routine closes only, owed / abandon / park / scope → the owner, evidence outranks the row, undo = `git revert`): `prompts/strategist.md`; one writer (`.status.lock`; dirty or raced → `skipped:`) |
+| **strategist** | **live**: one persistent Opus session/day, `* STRAT - <date>`, `star-STRAT`, cwd `~/sessions/roles/strategist/`, role-guard-scoped, `prompts/strategist.md` "Live session"; opened by the adjutant; woken by every `strategist run reconcile` (one wake per 30 min), messaged by the adjutant and coordinator. Same status writes plus **recommendations (the owner picks; never dispatches)**, `fit:` verdicts (`fit? <handoff>`; CONCERN/BLOCK go up; no answer in 10 min = proceed) and **`apply`** (his words verbatim in the weekly brief's `## Decided`). **Headless fallback**: `daily` (06:00) · `reconcile` (`merge` / `finish-notice`, 30 min debounce) · `weekly` (Sun 19:00) · `apply`; daily/weekly never go to a seat. | Opus; daily 30 turns · $2, weekly 20 · $2, reconcile/attended/apply 20 · $1.5 | headless: permission rules: Edit/Write `agents/state/**` only; Bash read-only + `agents/bin/{strategist,rehydrate,archive-state,usage}` (`push` daily/weekly only); live: the role guard's strategist row (`overlord.md` only via `row` / `close` / `status-log`; no git writes; `commit-push -C`) | the four state files (shapes: `docs/strategist-shapes.md`), briefs, `status.log`, **every status transition in `overlord.md`**, and **every spec's `Status:` line** (`spec-status`, not 80; consulted on every change, checks direction vs `goals.md` — `docs/strategist-charter.md`, the owner 2026-10-29). Rules (routine closes only, owed / abandon / park / scope → the owner, evidence outranks the row, undo = `git revert`): `prompts/strategist.md`; one writer (`.status.lock`; dirty or raced → `skipped:`) |
 | **overseer** | headless `claude -p` via `agents/bin/dispatch`, one per initiative | Sonnet (Opus when the brief says `design`) | all, on branch `init/<id>` | the spec it executes, its report, `act` lines |
 | **worker** | subagent of an overseer, or of the attended overlord to execute a change | Sonnet | all except Agent | working tree; fair-game actions under the habits (§3); a your-hand action only on a `GO ask #N` block from an attended overlord (the owner's H4 tap is the go) |
 | **scout** | subagent | Haiku | read-only | nothing |
@@ -65,7 +65,8 @@ overseer names in its report which reviews it ran and why not the others.
 | a new or rewritten manifest, CronJob, timer, image or data-moving script | the **optimization habit**, no persona: the overseer applies the checklist in its report — placement, resources, scheduling, hygiene, cleanup, image entrypoint, the never-move-without-a-file invariant | habit |
 
 **Class F — Fable design review.** The overseer stops and the overlord dispatches `design-review` (or holds for
-The owner). Skipping one is allowed **only** with a drift line naming who waived it and why.
+The owner). Skipping one needs a drift line naming who waived it and why.
+If Fable is refused for usage credits, rerun the review on Opus and log a `model-fallback` drift line; it is not a waiver.
 
 | Trigger |
 |---|
@@ -73,8 +74,7 @@ The owner). Skipping one is allowed **only** with a drift line naming who waived
 | A new service or automation (rule 7: the availability tier is assigned here) or a new spec |
 | Changing a persona, a model row, a gate (hook or list), a budget, or a *rule* in a prompt (`agents/personas/`, `ROUTING.md`, `hooks/`, the rules in `prompts/*`, this spec's design) — overmind territory, with the owner. Tooling under `agents/bin/`, prompt wording and state-file fixes land through a normal initiative or an attended fix flagged `framework` |
 
-No longer F: revising a spec beyond its Status and Log (the overseer updates the one it executes), backup/storage design (security review + the your-hand list), "anything that would send to a
-person" (the never list — the owner's permission for that message, not a review).
+No longer F: revising a spec beyond its Status and Log, backup/storage design (security review + the your-hand list), "anything that would send to a person" (the never list: the owner's permission, not a review).
 
 ## 3. What may run, and on whose word
 
@@ -114,6 +114,8 @@ to the owner carries the originating agent's **verbatim** finding and evidence, 
 
 **Edits a worker could not commit** (a guard refusal, a repo that is not infra) are listed with their paths in its report's *Needs a human*;
 the finish ask names who commits them; uncommitted work in a shared tree stays a tick finding (`tick.md` step 1) until it is committed or discarded.
+
+**A web UI with a one-shot ceremony or hard first deadline** gets a real-browser pass (Playwright, Chromium here) before it, run as `python3 <script>` by a roled subagent (options denied); unit tests do not satisfy it.
 
 ## 5. Git flow
 

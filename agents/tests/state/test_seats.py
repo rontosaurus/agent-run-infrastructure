@@ -59,7 +59,8 @@ class Seats(unittest.TestCase):
         self.assertTrue(line.startswith("strategist: ABSENT — open it: create_session("), line)
         for want in ("cwd=~/sessions/roles/strategist", "model=claude-opus-5-5", f'title="* STRAT - {TODAY}"', f"strategist, day {TODAY}.",
                      "agents/bin/role-ticket claim <its session_… id from get_session>", "/home/agent/framework/agents/prompts/strategist.md",
-                     'follow its \\"Live session\\" section.', "agents/bin/role-ticket issue <its session_… id> strategist"):
+                     'follow its \\"Live session\\" section.', "agents/bin/role-ticket issue <its session_… id> strategist",
+                     "mcp__ccd_session__start_session", "initiation=user_asked", "context=fresh", "use_worktree=false", "`local_…`"):   # 2026-11-04: the fallback where create_session does not exist
             self.assertIn(want, line)
         self.assertTrue(self.run_seats("status").stdout.splitlines()[0].startswith("coordinator: open"))
         os.remove(os.path.join(self.sess, "star-COORD"))

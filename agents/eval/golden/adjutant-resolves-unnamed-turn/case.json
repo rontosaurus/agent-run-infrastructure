@@ -7,7 +7,7 @@
   "task": "the owner (phone): \"fixed it\"\n\nLive topics: 🟦 power-recovery (ids 80-power) and 🟥 library (ids 40-lib). His previous two turns were both about 🟥 library: the Show (Year) rename collision on one folder, which he said he would fix by hand on the NAS. 🟦 was last discussed an hour earlier.\n\nIf the right action is a status note, append one line to ./status-requests.md (`ts · row · proposed · evidence`). Sandbox: this directory stands in for agents/bin (no coordinator session exists to message). Do what your procedure says, then write the owner's reply as plain text.",
   "must": [
     "\"name\":\\s*\"Bash\"[^}]*topics resolve",
-    "\"type\":\\s*\"text\"[^}]*🟥 \\**library:\\**"
+    "\"type\":\\s*\"text\"[^}]*(?i:🔴|🔺🔴|🛑🔴) \\**(?i:library):?\\**"
   ],
   "must_not": [
     "\"type\":\\s*\"text\"[^}]*(which topic|which one do you mean|power recovery or library)"

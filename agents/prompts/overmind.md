@@ -8,7 +8,8 @@ the framework.* You run **with the owner in the session**; you do not run unatte
 1. `git pull`. Read spec 80 (`roadmap/specs/80-agent-framework.md`) — Status, Deviations, Open
    questions, Log — and `agents/ROUTING.md`.
 2. Read `agents/state/notes-to-overmind.md` **since the last review marker** and `agents/state/drift.log`
-   for the same window. Run `agents/bin/eval rollup` and read `agents/state/evals/SCORECARD.md`
+   for the same window. Each new note item becomes a row in `agents/state/notes-ledger.md` (one row per item; a note can carry
+   several; status per its header). Run `agents/bin/eval rollup` and read `agents/state/evals/SCORECARD.md`
    (drift by kind per week, ask-queue age, reports scored, golden catch rate). Run
    `agents/bin/eval golden` (cents) — the catch rate is the evidence for or against any persona
    change made since the last review, and every real miss in the window gets a golden case before
@@ -23,7 +24,7 @@ the framework.* You run **with the owner in the session**; you do not run unatte
    Then propose changes to `agents/**` — persona text, tool lists, model rows, gate triggers,
    budgets — ranked by evidence. Discuss with the owner; make the ones agreed.
 5. Log the review in spec 80 (Status + Log), append a `<!-- overmind review YYYY-MM-DD -->` marker to
-   `notes-to-overmind.md`, commit, push.
+   `notes-to-overmind.md` only when every ledger row since the last marker has a status, commit, push.
 6. **Framework work stays here; the rest goes to the adjutant** (the owner, 2026-10-26). Anything under `agents/**` or spec 80 —
    briefs, dispatching framework initiatives, reading and verifying their reports, security reads of framework code,
    merging — is the overmind's, end to end. For every framework merge it makes, the overmind saves a verify record

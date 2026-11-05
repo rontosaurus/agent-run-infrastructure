@@ -102,6 +102,16 @@ class Lint(unittest.TestCase):
         self.assertIn("names no goal", out)
         self.assertIn("next must end with", out)
 
+    def test_nobody_is_a_valid_who(self):
+        def m(st):
+            p = os.path.join(st, "priorities.md")
+            ls = open(p).read().split("\n")
+            i = next(n for n, l in enumerate(ls) if l.startswith("|") and l.count("|") > 6 and not l.startswith("| #") and "---" not in l)
+            ls[i] = ls[i].replace("(framework)", "(nobody)").replace("(the owner)", "(nobody)").replace("(waiting-on-the owner)", "(nobody)")
+            open(p, "w").write("\n".join(ls))
+        rc, out = self.lint_with(m)
+        self.assertNotIn("next must end with", out)
+
     def test_next_too_long_fails(self):
         def m(st):
             open(os.path.join(st, "next.md"), "w").write("updated 2026-10-18 18:00 CT\n- now · " + " ".join(["w"] * 11) + "\n- on deck · b\n- week · unset\n")

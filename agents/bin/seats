@@ -7,7 +7,7 @@ and the coordinator and for making sure that they're open and running and they'r
 
 A seat is OPEN when its star (agents/state/sessions/star-COORD / star-STRAT, three tab fields: session id, title, CLI session id) names a session whose
 registry entry (agents/state/sessions/<cli sid>.json, written by the H5 hook) exists with a live pid. Otherwise:
-  ABSENT        no star: print the exact create_session arguments (cwd, model, title, prompt) the adjutant opens it with, then `role-ticket issue`
+  ABSENT        no star: print the exact create_session arguments (cwd, model, title, prompt) the adjutant opens it with (start_session with the same arguments where create_session does not exist), then `role-ticket issue`
   DEAD          the star names a session that is not running (no registry entry, no CLI id, or its pid is gone): same arguments
   WRONG MODEL   the registry carries a model that is not the seat's (coordinator: sonnet, strategist: opus): `close out` it, then open it
   PENDING       a child was created and has not finished coming up: an UNCLAIMED role ticket for the seat younger than 30 min (the role-ticket store,
@@ -45,10 +45,11 @@ def clean(x, n=40):   # untrusted text -> a short printable token (no newline, n
 
 
 def create(role, tag, model, day):
-    prompt = (f'{role}, day {day}. Run agents/bin/role-ticket claim <its session_… id from get_session>, then read {INFRA}/agents/prompts/{role}.md '
+    prompt = (f'{role}, day {day}. Run {INFRA}/agents/bin/role-ticket claim <its session_… id from get_session>, then read {INFRA}/agents/prompts/{role}.md '
               f'and follow its \\"Live session\\" section.')
     return (f'create_session(cwd=~/sessions/roles/{role}, model={model}, title="* {tag} - {day}", prompt="{prompt}") '
-            f"then at once agents/bin/role-ticket issue <its session_… id> {role}")
+            f"(a phone session's create_session takes no cwd: leave cwd out, the ticket gives the role) then at once agents/bin/role-ticket issue <its session_… id> {role}"
+            f" (no create_session here? use mcp__ccd_session__start_session, id `local_…`, with initiation=user_asked, context=fresh, use_worktree=false and the same cwd, model, title, prompt)")
 
 
 def alive(pid):

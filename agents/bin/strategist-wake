@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# strategist-wake [--dry-run] <seat-session-id> <message> — wake the live strategist seat with one fixed line (80-strategist-active, 2026-11-04).
+# Called by `strategist run` (_to_live) after its 30-minute debounce, with STRATEGIST_SEAT_TITLE = the star-STRAT title. Design review
+# required change 1: `_to_live` used to append to a log nothing read (ledger row 55); this is the delivery. It reuses finish-notice's two wake paths
+# (see agents/bin/finish-notice for why each exists), with ONE rule kept from there: only fixed, validated text reaches the Haiku call.
+#  - <message> must be exactly `strategist: <reconcile|attended> · <path|-> · origin <attended|unattended>`, path ⊂ [A-Za-z0-9_./-]{1,120};
+#    anything else exits 2 and nothing is sent. The text sent is REBUILT from the captured parts, never passed through.
+#  - session_… id: a one-shot Routine bound to that session (RemoteTrigger, due in ~2.5 min). local_… id (desktop app): a headless Haiku
+#    with ONLY ListAgents+SendMessage finds the peer whose name equals the star title (zero or 2+ matches = FAIL, nothing sent).
+#  - one Haiku call = one costs.tsv row, id strategist-wake, origin framework. Log: runs/strategist-wake.log (written by the caller; this
+#    script prints one line on stdout: `sent …` or `FAILED …`, exit 0 only on sent/dry-run).
+# Env (tests): WAKE_CLAUDE (claude binary), WAKE_REPO (state root for the cost row), WAKE_LOG (unused here; the caller logs).
+set -uo pipefail
+KUBECONFIG=$("$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh" path force) && export KUBECONFIG   # 80-fv-rbac: the Haiku wake child inherits the restricted identity (as finish-notice:30)
+dry=0; [ "${1:-}" = --dry-run ] && { dry=1; shift; }
+sid="${1:-}"; msg="${2:-}"
+REPO=${WAKE_REPO:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}
+CLAUDE=${WAKE_CLAUDE:-/home/agent/.local/bin/claude}
+lre='^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+mre='^strategist: (reconcile|attended) · (-|[A-Za-z0-9_./-]{1,120}) · origin (attended|unattended)$'
+[[ "$sid" =~ ^session_[A-Za-z0-9]+$ || "$sid" =~ $lre ]] || { echo "strategist-wake: bad session id" >&2; exit 2; }
+[[ "$msg" =~ $mre ]] || { echo "strategist-wake: message is not the fixed wake shape" >&2; exit 2; }
+text="strategist: ${BASH_REMATCH[1]} · ${BASH_REMATCH[2]} · origin ${BASH_REMATCH[3]}"
+ledger_row() {   # $1 = claude -p json output
+  local c n d L="$REPO/agents/state/costs.tsv"
+  c=$(jq -r '.total_cost_usd // empty' <<<"$1" 2>/dev/null); n=$(jq -r '.num_turns // 1' <<<"$1" 2>/dev/null); d=$(jq -r '((.duration_ms // 0)/1000|floor)' <<<"$1" 2>/dev/null)
+  [ -n "$c" ] || c=0.02; [ -n "$n" ] || n=1; [ -n "$d" ] || d=0
+  [ -f "$L" ] || printf 'ts\tid\tmodel\tturns\tcost_usd\tduration_s\tsubtype\torigin\n' > "$L"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" strategist-wake haiku "$n" "$c" "$d" success framework >> "$L"
+}
+if [[ "$sid" =~ $lre ]]; then
+  title=$(printf '%s' "${STRATEGIST_SEAT_TITLE:-}" | tr -cd 'A-Za-z0-9 *._()#:+/-' | cut -c1-80)
+  [[ "$title" =~ ^\*\ STRAT\ -\  ]] || { echo "strategist-wake: star title is not a '* STRAT - ' seat" >&2; exit 2; }
+  prompt="Call ListAgents once. Among the peer sessions, find those whose name is exactly \"$title\" (the name is the text before the first double-space; ignore the [hex] tag and the 'says it was' part). If there is not exactly one such peer, reply only FAIL none-or-ambiguous and send nothing. Otherwise call SendMessage once to that peer, addressed by that exact name, with this exact text: $text
+Then reply only SENT if it was delivered, otherwise FAIL plus the error. Do nothing else."
+  if [ $dry = 1 ]; then echo "dry-run: ListAgents+SendMessage to peer \"$title\" ($sid): $text"; exit 0; fi
+  raw=$(cd /tmp && AGENT_ROLE=notifier timeout 120 "$CLAUDE" -p "$prompt" --model haiku --allowedTools SendMessage,ListAgents --max-turns 4 --output-format json 2>&1)
+  ledger_row "$raw"; res=$(jq -r '.result // empty' <<<"$raw" 2>/dev/null | tail -3 | tr '\n' ' '); [ -n "$res" ] || res=$(printf '%s' "$raw" | tail -3 | tr '\n' ' ')
+  if [[ "$res" =~ ^[[:space:]]*SENT ]]; then echo "sent: SendMessage to \"$title\" ($sid)"; exit 0; fi
+  echo "FAILED $res"; exit 1
+fi
+ENV_ID=env_01QTSnAzMAc8pxwdrqJVfJiK   # node1's Remote Control (bridge) environment, as in finish-notice
+at=$(date -u -d '+150 sec' +%Y-%m-%dT%H:%M:00Z)
+body=$(jq -cn --arg n "Strategist wake" --arg at "$at" --arg s "$sid" --arg e "$ENV_ID" --arg t "$text" --arg u "$(cat /proc/sys/kernel/random/uuid)" \
+  '{name:$n, run_once_at:$at, persistent_session_id:$s, persist_session:true, mcp_connections:[],
+    job_config:{ccr:{environment_id:$e, events:[{data:{isSynthetic:true, type:"user", uuid:$u, parent_tool_use_id:null, message:{role:"user", content:$t}}}]}}}')
+if [ $dry = 1 ]; then echo "dry-run: would create one-shot (run_once_at $at) -> $sid: $body"; exit 0; fi
+raw=$(cd /tmp && AGENT_ROLE=notifier timeout 120 "$CLAUDE" -p \
+  "Call the RemoteTrigger tool exactly once with action \"create\" and this exact JSON object as body: $body
+Then reply with only the created trigger id (trig_...) if it returned HTTP 200, otherwise FAIL plus the status line. Do nothing else." \
+  --model haiku --allowedTools RemoteTrigger --max-turns 3 --output-format json 2>&1)
+ledger_row "$raw"; res=$(jq -r '.result // empty' <<<"$raw" 2>/dev/null | tail -3 | tr '\n' ' '); [ -n "$res" ] || res=$(printf '%s' "$raw" | tail -3 | tr '\n' ' ')
+if [[ "$res" =~ (trig_[A-Za-z0-9]+) ]]; then echo "sent: one-shot ${BASH_REMATCH[1]} at $at -> $sid"; exit 0; fi
+echo "FAILED $res"; exit 1

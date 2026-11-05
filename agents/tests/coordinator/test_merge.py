@@ -213,26 +213,28 @@ class CoordinatorGreen(Base):
     def go(self, *extra, **kw):
         return self.merge("--handoff", "agents/state/handoffs/h.md", *extra, role="coordinator", **kw)
 
-    def branch_work(self, files=None, report=REPORT_OK, verify=VERIFY_OK, spec=True, reviews=None, vrec_main=True):
+    def branch_work(self, files=None, report=REPORT_OK, verify=VERIFY_OK, spec=True, reviews=None, vrec_main=True, forged=False, reuse=None):
         super().branch_work(files, report, verify, spec, vrec=False)
         if vrec_main: self.write(self.repo, VREC, self.vtext(verify))
         if vrec_main:
             git(self.repo, "add", VREC); git(self.repo, "commit", "-q", "--allow-empty", "-m", "coordinator: verify record")
         sha = self.head()
         for i, (p, v) in enumerate(({"security": "**APPROVE**"} if reviews is None else reviews).items()):
-            aid = "a%016x" % (0xabc0 + i)
-            self.write(self.tmp, f"tr/proj/{self.tr_dir}/subagents/agent-{aid}.jsonl", self.transcript(v.strip("*")))
+            v, extra = v if isinstance(v, tuple) else (v, "")   # (verdict, extra body lines), e.g. a `Changes closed:` line
+            aid = "a%016x" % (0xabc0 + (0 if p == reuse else i))
+            persona = re.sub(r"-r[0-9]+$", "", p)            # `security-r2` is round 2 of the security review: same persona, same agent type
+            self.write(self.tmp, f"tr/proj/{self.tr_dir}/subagents/agent-{aid}.jsonl", self.transcript(v.strip("*"), said="" if forged else extra))
             if self.meta_type != "none":
-                self.write(self.tmp, f"tr/proj/{self.tr_dir}/subagents/agent-{aid}.meta.json", '{"agentType": "%s"}' % (self.meta_type or p))
-            self.write(self.repo, f"agents/state/evals/reviews/{ID}-{p}.md", f"# review\nagent: {aid}\ncommit: {sha}\nVerdict: {v}\nwhy\n")
+                self.write(self.tmp, f"tr/proj/{self.tr_dir}/subagents/agent-{aid}.meta.json", '{"agentType": "%s"}' % (self.meta_type or persona))
+            self.write(self.repo, f"agents/state/evals/reviews/{ID}-{p}.md", f"# review\nagent: {aid}\ncommit: {sha}\nVerdict: {v}\n{extra}why\n")
             git(self.repo, "add", f"agents/state/evals/reviews/{ID}-{p}.md"); git(self.repo, "commit", "-q", "--allow-empty", "-m", f"review: {ID} {p}")
 
     @staticmethod
-    def transcript(v, tool_input=None):   # the real shape: one json object per line, content blocks; verdict in the final assistant text
+    def transcript(v, tool_input=None, said=""):   # the real shape: one json object per line, content blocks; verdict in the final assistant text
         a = lambda blocks: json.dumps({"type": "assistant", "message": {"role": "assistant", "content": blocks}}) + "\n"
         out = ""
         if tool_input: out += a([{"type": "tool_use", "name": "Bash", "input": {"command": tool_input}}])
-        return out + a([{"type": "text", "text": "Reviewed.\n\nVerdict: %s" % v}])
+        return out + a([{"type": "text", "text": "Reviewed.\n\nVerdict: %s\n%s" % (v, said)}])
 
     def merge(self, *args, **env):
         return super().merge(*args, **{"MERGE_TRANSCRIPTS": str(self.tmp / "tr"), **env})
@@ -395,6 +397,79 @@ class CoordinatorGreen(Base):
                 self.branch_work(reviews={"security": verdict})
                 r = self.go()
                 self.assertEqual(r.returncode, 1, verdict); self.assertIn("goes up", r.stderr); self.assertIn(verdict, r.stderr)
+
+    def test_newest_round_counts_a_later_approve_beats_an_earlier_block(self):   # 2026-11-04 (a)
+        self.branch_work(reviews={"security": "BLOCK", "security-r2": "APPROVE"})
+        r = self.go()
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+    def test_a_replaced_block_round_is_a_drift_line(self):   # security read: superseding a BLOCK is allowed, never silent
+        stub = self.tmp / "drift-stub"; log = self.tmp / "drift-args"
+        stub.write_text('#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n' % log); stub.chmod(0o755)
+        self.branch_work(reviews={"security": "BLOCK", "security-r2": "APPROVE"})
+        r = self.go(MERGE_DRIFT_BIN=str(stub))
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("replaced", log.read_text()); self.assertIn("BLOCK", log.read_text())
+
+    def test_newest_round_counts_a_later_block_beats_an_earlier_approve(self):
+        self.branch_work(reviews={"security": "APPROVE", "security-r2": "BLOCK"})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("security-r2.md", r.stderr); self.assertIn("BLOCK", r.stderr); self.assertFalse(self.merged())
+
+    def test_highest_round_number_wins_numerically_not_alphabetically(self):   # r10 > r9
+        self.branch_work(reviews={"security-r9": "APPROVE", "security-r10": "BLOCK", "security": "APPROVE"})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("security-r10.md", r.stderr); self.assertFalse(self.merged())
+
+    def test_awc_with_changes_closed_line_passes_for_a_non_security_persona(self):   # 2026-11-04 (b)
+        self.branch_work(reviews={"security": "APPROVE", "on-call": ("APPROVE WITH CHANGES", "Changes closed: re-read the unit file, the restart line is in\n")},
+                         report=REPORT_OK.replace("| security |", "| on-call |\n| security |"))
+        r = self.go()
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(self.merged())
+
+    def test_changes_closed_line_only_in_the_file_is_refused(self):   # security read: the coordinator writes the file; the line must be the reviewer's
+        self.branch_work(reviews={"security": "APPROVE", "on-call": ("APPROVE WITH CHANGES", "Changes closed: done\n")}, forged=True,
+                         report=REPORT_OK.replace("| security |", "| on-call |\n| security |"))
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("not the reviewer's own", r.stderr); self.assertFalse(self.merged())
+
+    def test_a_review_file_rewritten_in_place_is_refused(self):   # security re-read: an overwrite has no older round to compare
+        self.branch_work()
+        f = f"agents/state/evals/reviews/{ID}-security.md"
+        self.write(self.repo, f, (self.repo / f).read_text() + "edited\n")
+        git(self.repo, "add", f); git(self.repo, "commit", "-q", "-m", f"review: {ID} security")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("rewritten in place", r.stderr); self.assertFalse(self.merged())
+
+    def test_a_new_round_may_not_reuse_the_older_rounds_reviewer(self):   # security read: r2 citing r1's transcript
+        self.branch_work(reviews={"security": "APPROVE", "security-r2": "APPROVE"}, reuse="security-r2")
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("already signed the older round", r.stderr); self.assertFalse(self.merged())
+
+    def test_awc_without_changes_closed_line_refused_for_a_non_security_persona(self):
+        self.branch_work(reviews={"security": "APPROVE", "on-call": "APPROVE WITH CHANGES"}, report=REPORT_OK.replace("| security |", "| on-call |\n| security |"))
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("goes up", r.stderr); self.assertIn("without a `Changes closed:", r.stderr); self.assertFalse(self.merged())
+
+    def test_awc_with_an_empty_changes_closed_line_refused(self):
+        self.branch_work(reviews={"security": "APPROVE", "on-call": ("APPROVE WITH CHANGES", "Changes closed:\n")}, report=REPORT_OK.replace("| security |", "| on-call |\n| security |"))
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("without a `Changes closed:", r.stderr); self.assertFalse(self.merged())
+
+    def test_changes_closed_line_in_an_older_round_does_not_carry_to_the_newest(self):
+        self.branch_work(reviews={"security": "APPROVE", "on-call": ("APPROVE WITH CHANGES", "Changes closed: x\n"), "on-call-r2": "APPROVE WITH CHANGES"},
+                         report=REPORT_OK.replace("| security |", "| on-call |\n| security |"))
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("on-call-r2.md", r.stderr); self.assertFalse(self.merged())
+
+    def test_security_awc_refused_even_with_a_changes_closed_line(self):   # 2026-11-04 (c)
+        self.branch_work(reviews={"security": ("APPROVE WITH CHANGES", "Changes closed: re-read everything\n")})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("goes up", r.stderr); self.assertIn("is not APPROVE", r.stderr); self.assertFalse(self.merged())
+
+    def test_security_round_two_awc_refused(self):
+        self.branch_work(reviews={"security": "BLOCK", "security-r2": ("APPROVE WITH CHANGES", "Changes closed: ok\n")})
+        r = self.go()
+        self.assertEqual(r.returncode, 1); self.assertIn("security-r2.md", r.stderr); self.assertFalse(self.merged())
 
     def test_spec_status_and_log_must_change(self):
         self.branch_work(spec=False)

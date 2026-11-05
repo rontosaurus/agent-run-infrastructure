@@ -35,6 +35,7 @@ export type Board = {
   errors: number // sections the board could not parse
   strategist: { mode: string; ok: boolean; rc: number | null; lastRun: string } | null // framework.strategist
   coordinator: { pending: number; asks: number; lastEpoch: number } | null // framework.coordinator
+  staleGuard: string[] // alarms.stale_guard: installed guard files that differ from the repo
   recentDenies: number // alarms.recent_denies: interactive guard denies in the last 15 min
   review: Review | null
   topics: Topic[] // board.json `topics` (80-work-alignment M3); [] until it lands
@@ -60,7 +61,7 @@ export type PipeGroup = { title: string; rows: PipeRow[]; items: PipeItem[] }
 declare module 'claude-code' {
   interface PluginState {
     'adjutant-board': {
-      board: Board | null; agents: Agents | null; pipes: PipeGroup[]; me: string; fetchedAt: number; frame: number
+      board: Board | null; agents: Agents | null; pipes: PipeGroup[]; me: string; fetchedAt: number; polled: boolean; frame: number
     }
   }
 }

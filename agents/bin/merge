@@ -20,6 +20,11 @@
 #    for a coordinator: the handoff's id: must be <id> and equal the one dispatch recorded in runs/<id>.json; the verify record counts only
 #    from main; the reviews are files the overseer cannot write — agents/state/evals/reviews/<id>-<persona>.md on main, `Verdict: APPROVE`,
 #    one per required persona (the handoff's `reviews:` field, any persona the report names, security when the diff touches the internet path).
+#    2026-11-04 (review 16): per persona the NEWEST round counts - <id>-<persona>.md plus <id>-<persona>-r<N>.md, highest N wins (older rounds are history).
+#    `Verdict: APPROVE` passes. For personas other than `security`, `Verdict: APPROVE WITH CHANGES` also passes, but only when the SAME file has a line
+#    `Changes closed: <what the reviewer re-read confirmed>`, and that same line is in the reviewer's final message (the transcript, like the Verdict: the coordinator
+#    writes the file, so the file alone proves nothing). `security` stays plain APPROVE only. CONCERN / BLOCK go up for every persona. A round may not reuse an older
+#    round's `agent:`; a replaced BLOCK/CONCERN round is a drift line.
 #  * review 13 (2026-10-28, the merge wall): a COORDINATOR's post-rebase re-verify cannot run every row (kubectl exec / -o jsonpath / diff are off its
 #    allowlist; --waive is denied to it), so a row that came back REFUSED may count PASS from the verify record COMMITTED ON MAIN for the same
 #    report stem (`git show main:...`, never the working tree) when that record is bound to a commit (as below), the report row is unchanged
@@ -362,16 +367,24 @@ added = [l[1:] for l in open(os.path.join(rdir, ".diff"), encoding="utf-8", erro
 if any(re.search(NET + r"|LoadBalancer|NodePort|hostPort|hostNetwork|kind:\s*Ingress|IngressRoute", l, re.I) for l in added): need.add("security")   # read 5 D: content, not just names
 def git(*a): return subprocess.run(["git", *a], capture_output=True, text=True).stdout
 VERD = r"^\s*\**Verdict:?\**:?\s*(.+)$"
+CLOSED = r"^\s*Changes closed:[ \t]*(\S.*)$"
 TROOT = os.environ.get("MERGE_TRANSCRIPTS", "/home/agent/.claude/projects")
 have = {}
-for f in [x for x in git("ls-tree", "--name-only", "main", "agents/state/evals/reviews/").split() if re.fullmatch(r"agents/state/evals/reviews/%s-[a-z-]+\.md" % re.escape(rid), x)]:
-    p = f[len("agents/state/evals/reviews/") + len(rid) + 1:-3]
+rounds = {}; superseded = []   # every round per persona (security read: a newer round may not reuse an older round's reviewer, and a superseded BLOCK/CONCERN is a drift line)
+newest = {}   # 2026-11-04: per persona the NEWEST round counts: <id>-<persona>.md (round 0) and <id>-<persona>-r<N>.md, highest N wins
+for x in git("ls-tree", "--name-only", "main", "agents/state/evals/reviews/").split():
+    mm = re.fullmatch(r"agents/state/evals/reviews/%s-([a-z]+(?:-[a-z]+)*?)(?:-r([0-9]+))?\.md" % re.escape(rid), x)
+    if not mm: continue
+    rounds.setdefault(mm.group(1), []).append((int(mm.group(2) or 0), x))
+    if mm.group(1) not in newest or int(mm.group(2) or 0) > newest[mm.group(1)][0]: newest[mm.group(1)] = (int(mm.group(2) or 0), x)
+for p, (_, f) in sorted(newest.items()):
     body = git("show", "main:" + f)
     v = re.search(VERD, body, re.M | re.I); v = v.group(1).strip() if v else ""
     why = []
     log = [l.split("\t", 2) for l in git("log", "main", "--format=%H\t%at\t%s", "--", f).splitlines() if l]
     if any(not s.startswith("review:") or git("show", "--name-only", "--format=", "--no-renames", c).split() != [f] for c, _, s in log):
         why.append("not committed alone with a `review:` subject")   # read 5 R1: attribution
+    if len(log) > 1: why.append("rewritten in place (%d commits): a new verdict is a new round, -r<N>" % len(log))   # security read: an overwrite would evade the round checks
     cm = re.search(r"^\s*commit:\s*(\S+)\s*$", body, re.M)   # r3 read 7 #3: bound to a commit, never to a date
     sha = cm.group(1) if cm else ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha): why.append("no valid `commit: <40-hex sha>` line")
@@ -385,7 +398,13 @@ for f in [x for x in git("ls-tree", "--name-only", "main", "agents/state/evals/r
             w = "stale: code changed on init/%s after the reviewed commit %s (%s)" % (rid, sha[:12], " ".join(code[:3]))
         if w: why.append(w)
     a = re.search(r"^\s*agent:\s*(a[0-9a-f]{16})\s*$", body, re.M)
-    tv = None
+    for _, older in [r for r in rounds[p] if r[1] != f]:
+        ob = git("show", "main:" + older)
+        oa = re.search(r"^\s*agent:\s*(a[0-9a-f]{16})\s*$", ob, re.M)
+        if a and oa and oa.group(1) == a.group(1): why.append("agent %s already signed the older round %s: a new round needs a new reviewer run" % (a.group(1), os.path.basename(older)))
+        ov = re.search(VERD, ob, re.M | re.I); ov = ov.group(1).strip() if ov else ""
+        if not clean(ov).startswith("APPROVE"): superseded.append("%s (%s)" % (os.path.basename(older), ov or "no verdict"))
+    tv = None; tclosed = None
     tfs = glob.glob(os.path.join(TROOT, "*", csid, "subagents", "agent-%s.jsonl" % a.group(1))) if (a and csid) else []   # r3 E: only the COORDINATOR's own session dir
     if a and csid and not tfs and glob.glob(os.path.join(TROOT, "*", "*", "subagents", "agent-%s.jsonl" % a.group(1))):
         why.append("the subagent transcript is not under the coordinator's session dir (%s)" % csid)
@@ -404,16 +423,22 @@ for f in [x for x in git("ls-tree", "--name-only", "main", "agents/state/evals/r
         if isinstance(last, str): last = [{"type": "text", "text": last}]
         ftxt = "\n".join(b.get("text", "") for b in (last or []) if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
         for m in re.finditer(r"Verdict:?\**:?\s*\**([A-Z][A-Z ]*[A-Z])", ftxt): tv = m.group(1)
+        for m in re.finditer(CLOSED, ftxt, re.M): tclosed = m.group(1).strip()
     if tv is None: why.append("no `agent: <id>` whose subagent transcript carries a Verdict")   # read 5 E: the reviewer's own words, not the coordinator's
     elif clean(tv) != clean(v): why.append("the transcript's verdict (%s) is not the file's (%s)" % (tv, v))
-    have[p] = (v, why)
-for p, (v, why) in sorted(have.items()):
-    if clean(v) != "APPROVE": bad.append("review file %s-%s.md on main is not APPROVE (%s)" % (rid, p, v or "no Verdict: line"))
-    elif why: bad.append("review file %s-%s.md: %s" % (rid, p, "; ".join(why)))
+    fc = re.search(CLOSED, body, re.M); fc = fc.group(1).strip() if fc else None
+    have[p] = (v, why, fc, tclosed, os.path.basename(f))
+for p, (v, why, closed, tclosed, fn) in sorted(have.items()):
+    awc = clean(v) == "APPROVEWITHCHANGES" and p != "security"   # security stays plain APPROVE; the others pass AWC only with a `Changes closed:` line in the same file
+    if awc and not closed: bad.append("review file %s is APPROVE WITH CHANGES without a `Changes closed: <what the reviewer re-read confirmed>` line" % fn)
+    elif awc and closed != tclosed: bad.append("review file %s: its `Changes closed:` line is not the reviewer's own (the same line must be in the reviewer's final message)" % fn)
+    elif clean(v) != "APPROVE" and not awc: bad.append("review file %s on main is not APPROVE (%s)" % (fn, v or "no Verdict: line"))
+    elif why: bad.append("review file %s: %s" % (fn, "; ".join(why)))
 for p in sorted(need - set(have)):
     bad.append("required review %s has no agents/state/evals/reviews/%s-%s.md on main (the coordinator obtains it itself)" % (p, rid, p))
 if bad:
     print("merge: refusing: judgment: goes up — " + "; ".join(bad), file=sys.stderr); sys.exit(1)
+if superseded: open(os.path.join(rdir, ".superseded"), "w").write("a newer review round replaced: " + ", ".join(superseded))   # written after the fast-forward, with the other drift lines
 # review 13 R2 (security finding 2): rows this check let through without a re-run are written to ONE drift line on EVERY path, rebase or not -
 # minus the claims the rebase path's own line already names
 if ma is None and aused:
@@ -495,6 +520,9 @@ fi
 "$SELF/agents/bin/status-lock" git merge --ff-only "init/$id" || { echo "merge: not merged (status writer busy or not a fast-forward) — retry" >&2; exit 1; }
 # R3 #20 / R4: the waived-verify lines for what this merge accepted without a re-run (and its --waive lines) are written HERE, once the fast-forward has happened - a merge refused by a later
 # check (or a status-lock timeout) leaves none, so a retry never duplicates one. The merge is irreversible by now: a failing drift append warns, it does not abort.
+if [ -s "${rdir2:-/nonexistent}/.superseded" ]; then
+  dl="$(cat "$rdir2/.superseded")"; "$DRIFT_BIN" other "$id" "$dl" >/dev/null || echo "merge: WARNING: the superseded-round drift line could not be written: $dl" >&2
+fi
 for dl in ${fv_drift[@]+"${fv_drift[@]}"}; do
   "$DRIFT_BIN" waived-fv "$id" "$dl" >/dev/null || echo "merge: WARNING: the waived-fv drift line could not be written: $dl" >&2
 done

@@ -1,0 +1,5 @@
+drift (as of 2026-11-04 21:08 CT)
+Specs · none
+Recorded · none
+Unowned · agents/state/asks/2026-10-29-2-datastore-fixes-commit-and-hand.md · no claimed: or settled: line after 143 h
+Rows · 0 candidates · held back: 0

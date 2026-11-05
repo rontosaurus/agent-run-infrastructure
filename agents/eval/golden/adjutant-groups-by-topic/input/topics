@@ -6,5 +6,8 @@ case "$1" in
   resolve) cat resolve.txt 2>/dev/null || echo "tie: none";;
   lock|unlock|open|close) echo "$1 ok";;
   digest) echo "(nothing held)";;
-  *) echo "usage: topics open|close|list|lock|unlock|foot|resolve" >&2; exit 2;;
+  heading) n=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | tr '_-' '  '); l=$(awk -F'\t' -v n="$n" '$1==n{print $2 "\t" $3; exit}' headings.txt); [ -n "$l" ] || { echo "topics: no open or remembered topic: $2 — topics open first" >&2; exit 1; }
+    case "${3:-update}" in proposal) p="🔺";; ending) p="🛑";; update) p="";; *) echo "topics: shape must be update|proposal|ending" >&2; exit 2;; esac
+    printf '%s%s **%s**\n' "$p" "$(printf '%s' "$l" | cut -f1)" "$(printf '%s' "$l" | cut -f2)";;
+  *) echo "usage: topics open|close|list|lock|unlock|heading|foot|resolve" >&2; exit 2;;
 esac

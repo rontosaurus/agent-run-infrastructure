@@ -61,6 +61,7 @@ HOOKS_DIR="${INSTALL_HOOKS_DIR:-$H/hooks}"
 GUARD_FILES="agents/hooks/role-guard.py agents/hooks/role-guard-wrapper.sh agents/hooks/guard-bash.sh agents/lib/handoff.py"   # repo path; copied by basename next to the guard
 install_guard() {
   local f
+  echo "install: running the role gates (about two minutes)..."
   if ! EVAL_REPO="$SELF" "$SELF/agents/bin/eval" role-gates | tail -1 | grep -Eq '^([0-9]+)/\1 role cases match'; then
     echo "install: agents/bin/eval role-gates did not pass — the role guard was NOT copied to $HOOKS_DIR" >&2; return 1; fi
   mkdir -p "$HOOKS_DIR"

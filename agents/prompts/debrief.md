@@ -1,7 +1,7 @@
 # Role debrief — five questions at every ADJ / COORD / STRAT / MIND close-out (review 10, 2026-10-25; from the earlier kit's `framework/debrief.md`)
 
 Answer these **before** the `usage session` line, into `agents/state/debriefs/<YYYY-MM-DD>-<role>-<first 8 of the CLI
-session id>.md` (role ∈ `adjutant` `coordinator` `strategist` `overmind`; JOBs and headless runs skip this). One to three
+session id, from `agents/lib/role.sh sid`, never the `local_…` id>.md` (role ∈ `adjutant` `coordinator` `strategist` `overmind`; JOBs and headless runs skip this). One to three
 sentences each, with the **why**; name the moment, the file, the message. "Nothing" is a fine answer when true; a padded
 answer is worse than a short one. Nobody grades these: the overmind reads them at each review to change the framework,
 not to score the session. Two debriefs naming the same friction, guess or unclear rule get an edit that review.

@@ -15,7 +15,10 @@ Alarms:
   ORPHAN <id>   an initiative row whose status cell has NO next-step word (heuristic: none of next|owed|check|wait(s|ing)|
                 pending|verify|apply|run|review|deploy|re-?test|go|ask|needs?|to do|todo|stage[sd]?|will|until|before|after)
                 — a row that only says MERGED/DONE with nothing to do belongs in Recently closed. Best effort.
+  NEXT / NOBODY lines (80-strategist-active): next.md's bullets (now, on deck, week, hold) on one line, and the priorities.md rows whose next (who) ends (nobody) —
+                the strategist's channel to the adjutant and coordinator, costing no message turn.
   PRIORITIES/NEXT STALE · WEEKLY CHECK-IN DUE · SPEC DEAD/STALE/ORPHAN   from `agents/bin/strategist alarms` (live state only)
+  STALE GUARD <names>   an installed guard file differs from the repo copy (agents/lib/guardcheck.py; live state only)
   STALE <id>    an initiative row whose line was neither added nor removed in the last 14 days of the file's git history
                 (one `git log -p -U0 --since=14.days`; skipped silently outside a git work tree).
 """
@@ -27,6 +30,7 @@ SELF = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SELF / "agents" / "lib"))
 import topics_reg  # the topic register (80-topics): one TOPICS line
 import triage  # same counts as `board --band` and the board's Triage section
+from guardcheck import stale_guard  # the stale-guard alarm (agents/lib/guardcheck.py), shared with the board
 NEXT = re.compile(r"\b(next|owed?|check|waits?|waiting|pending|verify|apply|run|review|deploy|re-?test|go|ask|needs?|to do|todo|stage[sd]?|will|until|before|after)\b", re.I)
 
 
@@ -85,6 +89,15 @@ def caps_alarms():
     return out, cfg
 
 
+def guard_alarms(repo, hooks_dir=None):
+    """`STALE GUARD <basenames> — agents/bin/install is the owner's hand` when an installed guard file differs from the repo copy. Never raises."""
+    try:
+        names = stale_guard(str(repo), hooks_dir)
+    except Exception:
+        return []
+    return ["STALE GUARD " + ", ".join(names) + " — agents/bin/install is the owner's hand"] if names else []
+
+
 def strategist_alarms(state):
     """The strategist's alarms (PRIORITIES/NEXT STALE, WEEKLY CHECK-IN DUE, SPEC DEAD/STALE/ORPHAN): one best-effort call,
     only for the live state dir (a --state fixture gets none). Never raises."""
@@ -95,6 +108,31 @@ def strategist_alarms(state):
         return [l for l in r.stdout.splitlines() if l.strip()] if r.returncode == 0 else []
     except Exception:
         return []
+
+
+def next_line(state):
+    """next.md's bullets on ONE line (`now · … | on deck · … | week · … | hold · …`): the adjutant's and the coordinator's default channel from the strategist
+    (80-strategist-active). '' when the file is absent. Never raises."""
+    try:
+        ls = [l[2:].strip() for l in (Path(state) / "next.md").read_text(encoding="utf-8", errors="replace").split("\n") if l.startswith("- ")]
+    except OSError:
+        return ""
+    return " | ".join(cut(l, 90) for l in ls[:4])
+
+
+def unowned_rows(state):
+    """priorities.md rows whose `next (who)` ends `(nobody)`: [(rank, what, since)]. Stuck work with nobody on it (80-strategist-active). Never raises."""
+    try:
+        t = (Path(state) / "priorities.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    out = []
+    for l in t.split("\n"):
+        if l.startswith("|") and not re.match(r"^\|[\s:|-]+\|?\s*$", l):
+            c = cells(l)
+            if len(c) >= 6 and re.search(r"\(nobody\)\s*$", re.sub(r"[*`]", "", c[4])):
+                out.append((c[0], c[2], c[5]))
+    return out
 
 
 def build(args):
@@ -120,11 +158,13 @@ def build(args):
         if touched is not None and iid not in touched: stale.append(iid)
     alarms += strategist_alarms(state)
     live = Path(state).resolve() == (SELF / "agents/state").resolve()
+    if live: alarms += guard_alarms(SELF)   # a --state fixture is not the live install
     keys = ["id", "spec", "brief", "model", "dispatched", "status", "report"]
     tri = triage.compute(str(SELF) if live else None,
                          [dict(zip(keys, c)) for c, _ in inits],
                          [dict(zip(["#", "asked", "initiative", "what", "staged where", "answer"], c)) for c, _ in asks],
                          dt.datetime.now(), str(state))["counts"]
+    nxt, unowned = next_line(state), unowned_rows(state)
     if orphans: alarms.append("ORPHAN " + ", ".join(orphans))
     if stale: alarms.append("STALE " + ", ".join(stale))
 
@@ -135,7 +175,7 @@ def build(args):
     except Exception:
         topics_line = ""
 
-    def render(ic, ac, wn, wc):
+    def render(ic, ac, wn, wc, uc=90):
         o = [cut(wake, 400), ""]
         if alarms:
             o += ["ALARMS"] + ["  " + cut(a, 380) for a in alarms] + [""]
@@ -143,19 +183,22 @@ def build(args):
         o += [f"  {cut(c[0], 40)} · {cut(c[5], ic)}" for c, _ in inits]
         o += ["", f"TRIAGE  {tri['waiting']} waiting on the owner · {tri['underway']} in flight · {tri['idle']} idle ≥{triage.IDLE_DAYS}d"]
         if topics_line: o += [topics_line]
+        if nxt: o += [f"NEXT  {nxt}"]
+        if unowned: o += [f"NOBODY ({len(unowned)})  " + " · ".join(f"#{r} {cut(w, uc)} ({cut(sn, 12)})" for r, w, sn in unowned[:4])]
         o += ["", f"OPEN ASKS ({len(asks)})"]
         o += [f"  #{c[0]} · {c[1]} · {cut(c[3], ac)} · {cut(c[4], 60)}" for c, _ in asks]
         o += ["", f"WATCHING (first {min(wn, len(watch))} of {len(watch)})"]
         o += [f"  - {cut(w, wc)}" for w in watch[:wn]]
         return o
 
-    ic, ac, wn, wc = 300, 200, 8, 200
+    ic, ac, wn, wc, uc = 300, 200, 8, 200, 90
     while True:
-        o = render(ic, ac, wn, wc)
+        o = render(ic, ac, wn, wc, uc)
         more = max(0, len(watch) - wn)
         o += ["", f"({more} more; read agents/state/overlord.md)"]
         txt = "\n".join(o) + "\n"
         if len(txt.encode()) <= budget: return txt
+        if uc > 40: uc -= 10; continue
         if ic > 90: ic -= 20
         elif ac > 80: ac -= 20
         elif wn > 3: wn -= 1

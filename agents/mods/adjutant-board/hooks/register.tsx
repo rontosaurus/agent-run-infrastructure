@@ -7,14 +7,14 @@ import type { Agents, Board, Done, PipeGroup, PipeItem, PipeRow, Review, Row, Su
 // of an earlier kit's activity board. Same shape: it draws per role (the Adjutant board in an ADJ / LORD session, the
 // Overmind board in a MIND session, one dim line elsewhere). The Adjutant board (80-review13, 0.3.0): your three first
 // (the `next (who)` column), then the Adjutant, Coordinator and Strategist lines — always drawn, never cut by the row budget —
-// then alarms (centred; one line `▲ N alarms: …` under 12 rows) and a foot. Pipelines are on /board; the band shows a pipeline
+// then alarms (centred, no heading; one line `▲ N alarms: …` under 12 rows) and a foot carrying the WIP limits. Pipelines are on /board; the band shows a pipeline
 // row only when one is in a warn / failed state. Unlike the earlier kit there is ONE data path
 // on every host, all of it files agents/bin/board renders on node1 (docs/work-board.md): board.json every 60 s,
 // agents.json and pipelines.json every 30 s, fetched over the LAN by the engine ($.http.fetch — the mod has no network of
 // its own). All parsing of the state files lives in that script and its tests; this mod only distils the JSON into plain
 // data, composes rows (`compose`, pure, tested on fixtures) and draws them. Drawn in the terminal, Desktop and VS Code
 // surfaces and — observed on the owner's phone 2026-10-28, this Claude Code version — in Remote Control sessions too (the /band
-// page stays as a fallback). It reads and writes nothing else. Away from the LAN the fetches fail and the band stays empty.
+// page stays as a fallback). It reads and writes nothing else. Away from the LAN the fetches fail and the band is one dim line, "board unreachable (VPN?)".
 const BOARD_URL = 'https://board.infra.example/board.json'
 const POLL_MS = 60_000 // board.json re-renders every 2 min; a minute keeps the band within one render of it
 const FAST_MS = 30_000 // agents.json / pipelines.json have their own 30 s timer on node1
@@ -53,6 +53,7 @@ const board = atom({ plugin: 'adjutant-board', key: 'board' } as const, null as 
 const agentsAtom = atom({ plugin: 'adjutant-board', key: 'agents' } as const, null as Agents | null)
 const pipes = atom({ plugin: 'adjutant-board', key: 'pipes' } as const, [] as PipeGroup[])
 const me = atom({ plugin: 'adjutant-board', key: 'me' } as const, '')
+const polled = atom({ plugin: 'adjutant-board', key: 'polled' } as const, false) // a board fetch has run (answered or not)
 const fetchedAt = atom({ plugin: 'adjutant-board', key: 'fetchedAt' } as const, 0)
 const frame = atom({ plugin: 'adjutant-board', key: 'frame' } as const, 0)
 
@@ -121,6 +122,7 @@ export const distil = (d: any): Board => {
       : null,
     coordinator: fc && typeof fc === 'object' ? { pending: num(fc.pending), asks: num(fc.asks), lastEpoch: num(fc.last_epoch) } : null,
     recentDenies: num(d?.alarms?.recent_denies),
+    staleGuard: list(d?.alarms?.stale_guard).map((x: any) => text(x)).filter(Boolean),
     review: rv && typeof rv === 'object'
       ? {
           lastMarker: text(rv.last_marker),
@@ -203,16 +205,16 @@ export const alarms = (b: Board, now: number): Array<['block' | 'warn', string]>
   if (b.renderedEpoch && renderedAge > STALE_MS) out.push(['block', `✖ board stale ${age(renderedAge)} — the render timer on node1 is not running`])
   if (b.ceilingCell?.spent) out.push(['block', `✖ ceiling ${b.ceilingCell.text} — dispatches are held`])
   if (b.errors) out.push(['warn', `▲ board could not parse ${b.errors} row(s) of overlord.md`])
-  if (b.open > WIP_INITIATIVES || b.asksOpen > WIP_ASKS) out.push(['warn', `▲ WIP ${b.open}/${WIP_INITIATIVES} initiatives · ${b.asksOpen}/${WIP_ASKS} asks`])
   if (b.arcAlarms.length) out.push(['warn', `▲ arc · ${b.arcAlarms.join(' · ')}`])
   if (b.nextAgeHours > 36) out.push(['warn', `▲ next.md is ${Math.round(b.nextAgeHours)} h old`])
+  if (b.staleGuard?.length) out.push(['block', `✖ installed guard differs from the repo (${b.staleGuard.join(', ')}) — agents/bin/install is the owner's hand`])
   if (b.recentDenies) out.push(['warn', `▲ ${b.recentDenies} guard deny(s) on attended sessions in the last 15 min — see drift.log`])
   return out
 }
 
 // ---- composition: a Line is [style, text][] plus the uncut text (set when the row was cut to the width) ----
 export type Seg = [string, string]
-export type Line = { segs: Seg[]; full?: string; center?: boolean; spin?: boolean; link?: string }
+export type Line = { segs: Seg[]; center?: boolean; spin?: boolean; link?: string }
 const BOARD_PAGE = 'https://board.infra.example'
 const L = (...segs: Seg[]): Line => ({ segs })
 
@@ -292,13 +294,12 @@ const topicSeg = (topics: Map<string, string>, hay: string): Seg[] => {
   for (const [id, color] of topics) if (hay.includes(id)) return [[`topic:${color}`, '■ ']]
   return []
 }
-// <#> <slot> · <next (who)> — the column that says what to do; the hover card keeps the whole row. A slot word that is not one of
+// <#> <slot> · <next (who)> — the column that says what to do. A slot word that is not one of
 // ours (`__proto__`, `constructor`, anything inherited) draws plain, never as a colour.
 const slotStyle = (slot: string): string => (own(SLOT_COLOR, slot) ? `slot:${slot}` : 'plain')
 const threeLines = (b: Board, topics: Map<string, string>): Line[] =>
   b.priorities.slice(0, 3).map(r => ({
     segs: [['dim', `${r.n} `], [slotStyle(r.slot), r.slot], ['dim', ' · '], ...topicSeg(topics, `${r.what} ${r.next}`), ['plain', r.next || r.what]],
-    full: `${r.n} ${r.slot} · ${r.what}${r.next ? ` → ${r.next}` : ''}`,
   }))
 
 const rule = (title: string, style: string, width: number): Line => ({
@@ -323,13 +324,13 @@ const pipeWarn = (g: PipeGroup[]): Line[] =>
     return [{ segs: [['warn', '▲ '], ['plain', `${grp.title} · ${hits.length} warn · `], ['dim', `${KIND_LABEL[first.kind] ?? first.kind} `], ['plain', first.text]] }]
   })
 
-// alarm rows → the one-line form for a short band: ▲ N alarm(s): <first words of each> (the hover card keeps the rows whole)
+// alarm rows → the one-line form for a short band: ▲ N alarm(s): <first words of each>
 const ALARM_SHORT: Array<[RegExp, (m: RegExpExecArray) => string]> = [
   [/^✖ board stale (\S+)/, m => `board stale ${m[1]}`],
   [/^▲ board could not parse (\d+)/, m => `${m[1]} parse error(s)`],
-  [/^▲ WIP (\d+\/\d+) initiatives · (\d+\/\d+) asks/, m => `WIP ${m[1]}, ${m[2]} asks`],
   [/^▲ arc · (.*)$/, m => `arc ×${(m[1] ?? '').split(' · ').length}`],
   [/^▲ next\.md is (\d+) h old/, m => `next.md ${m[1]}h old`],
+  [/^✖ installed guard differs/, () => 'stale guard install'],
   [/^▲ (\d+) guard deny/, m => `${m[1]} guard deny(s)`],
   [/^▲ the Adjutant is on (\S+)/, m => `Adjutant on ${m[1]}`],
   [/^▲ the Coordinator is on (\S+)/, m => `Coordinator on ${m[1]}`],
@@ -346,7 +347,7 @@ type Alarm = ['block' | 'warn', string]
 const alarmLine = (rows: Alarm[], width: number): Line => {
   const block = rows.some(r => r[0] === 'block')
   const text = `${block ? '✖' : '▲'} ${rows.length} alarm${rows.length === 1 ? '' : 's'}: ${rows.map(r => shortAlarm(r[1])).join(' · ')}`
-  return cut({ segs: [[block ? 'block' : 'warn', text]], center: true, full: rows.map(r => r[1]).join('\n') }, width)
+  return cut({ segs: [[block ? 'block' : 'warn', text]], center: true }, width)
 }
 
 // a band item and its price: p0 is never cut (the three, the three role lines), p1 the separate `now ·` line, p2 running subagents,
@@ -374,7 +375,7 @@ const cut = (line: Line, width: number): Line => {
     left -= t.length
   }
   segs.push(['dim', '…'])
-  return { ...line, segs, full: line.full ?? plain }
+  return { ...line, segs }
 }
 
 export type Inputs = { rows?: number; b: Board; a: Agents | null; p: PipeGroup[]; sid: string; now: number; ctxK: number | null; sinceMs: number; fr: number; width: number }
@@ -400,8 +401,8 @@ export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line }
   const put = (line: Line, pr: number, three?: boolean): void => { items.push({ line, p: pr, ...(three ? { three } : {}) }) }
   // whole alarm rows only when the band is tall AND they leave room for the core lines; otherwise one alarms line
   const plan = (core: number): { whole: boolean; budget: number; tall: boolean } => {
-    const whole = rows >= TALL && (raw.length === 0 || rows - 2 - raw.length >= core)
-    return { whole, budget: rows - 1 - (raw.length ? (whole ? raw.length + 1 : 1) : 0), tall: rows >= TALL }
+    const whole = rows >= TALL && (raw.length === 0 || rows - 1 - raw.length >= core)
+    return { whole, budget: rows - 1 - (raw.length ? (whole ? raw.length : 1) : 0), tall: rows >= TALL }
   }
   let budget = rows - 1
   let whole = false
@@ -444,25 +445,28 @@ export const compose = (i: Inputs): { body: Line[]; alerts: Line[]; foot: Line }
     const pl = plan(2)
     budget = pl.budget; whole = pl.whole
     if (pl.tall) put(rule('Overmind', 'h:overmind', w), 3)
-    put(L(['overseer', (row.busy ? g : ' ') + ' OVERMIND'], ['dim', ' · '], ['plain', topicOf(row.title) || '—'], ['dim', ' · '], ctxSeg, ['dim', ` · ${age(i.sinceMs)}`]), 0)
+    put(L(['overseer', (row.busy ? g : ' ') + ' OVERMIND'], ['dim', ' · '], ['plain', topicOf(row.title) || '—'], ['dim', ` · ${tasks(row.subs.length)} · `], ctxSeg, ['dim', ` · ${age(i.sinceMs)}`]), 0)
+    subLines([row], '    ').forEach(l => put(l, 1)) // the overmind's own workers, as on the adjutant band; live work outranks the review counters below, so they give way first
     put(L(['dim', '    '], ['adjutant', 'adjutant '], stateSeg(adjP), ['plain', ` ${usd(adjUsd)}`], ['dim', ' · '],
       ['coordinator', 'coordinator '], stateSeg(crd), ['plain', ` ${usd(a?.usd.coordinator ?? 0)}`], ['dim', ' · '],
       ['strategist', 'strategist '], stateSeg(str), ['plain', ` ${usd(a?.usd.strategist ?? 0)}`]), 0)
     // `gates` is shown only when something wrote it (agents/state/evals/gates.last); a standing `gates —` was a dead column
     put(L(['dim', '    '], ...(r?.gates ? [['plain', `gates ${r.gates}`] as Seg, ['dim', ' · '] as Seg] : []),
-      ['plain', r?.golden ? `golden ${r.golden.caught}/${r.golden.total} at ${hhmm(r.golden.ts)}` : 'golden —']), 1)
+      ['plain', r?.golden ? `golden ${r.golden.caught}/${r.golden.total} at ${hhmm(r.golden.ts)}` : 'golden —']), 2)
     put(L(['dim', '    review: '], ['plain', `last ${r?.lastMarker || '—'} · debriefs since ${r?.debriefsSince ?? 0}`],
-      ['dim', ' · drift since: '], ['plain', r ? `hook-ask ${r.drift.hookAsk} · hook-block ${r.drift.hookBlock} · classifier-deny ${r.drift.classifierDeny} · waived ${r.drift.waived}` : '—']), 1)
+      ['dim', ' · drift since: '], ['plain', r ? `hook-ask ${r.drift.hookAsk} · hook-block ${r.drift.hookBlock} · classifier-deny ${r.drift.classifierDeny} · waived ${r.drift.waived}` : '—']), 2)
   } else {
     const pl = plan(1)
     budget = pl.budget; whole = pl.whole
     put(L(['dim', role === 'other' && row ? `adjutant board · this is a ${row.role.toLowerCase()} session — the board is drawn in ADJ and MIND sessions` : 'adjutant board · this session is not in the agents list yet']), 0)
   }
-  // asks N · open N · today ≈$ · tick HH:MM — the spend and plan numbers live on /board; a SPENT ceiling is a red ✖ alarm row (the foot is one dim line)
+  // asks N/limit · open N/limit · today ≈$ · tick HH:MM — the spend and plan numbers live on /board; a SPENT ceiling is a red ✖ alarm row.
+  // The WIP limits live here, not in an alarm row (the owner, 2026-11-04): the foot is dim, a count over its limit turns warn.
   const tickAt = /\d\d:\d\d/.exec(b.tick)?.[0] ?? '—'
-  const foot = L(['dim', `asks ${b.asksOpen} · open ${b.open}${a ? ` · today ≈${usd(a.usd.attended)}` : ''} · tick ${tickAt} `])
+  const wip = (label: string, n: number, cap: number): Seg => [n > cap ? 'warn' : 'dim', `${label} ${n}/${cap}`]
+  const foot = L(wip('asks', b.asksOpen, WIP_ASKS), ['dim', ' · '], wip('open', b.open, WIP_INITIATIVES), ['dim', `${a ? ` · today ≈${usd(a.usd.attended)}` : ''} · tick ${tickAt} `])
   const alerts: Line[] = !raw.length ? []
-    : whole ? [{ segs: [['h:alarms', 'Alarms']], center: true }, ...raw.map(([st, t]): Line => ({ segs: [[st, t]], center: true }))]
+    : whole ? raw.map(([st, t]): Line => ({ segs: [[st, t]], center: true }))
     : [alarmLine(raw, w)]
   return { body: trim(items, budget).map(l => cut(l, w)), alerts, foot: cut(foot, w - 8) }
 }
@@ -490,6 +494,7 @@ export const register: Register = on => {
       const now = await $.clock.now()
       await update($, board, prev => (JSON.stringify(prev) === JSON.stringify(got) ? prev : got))
       await update($, fetchedAt, () => now)
+      await update($, polled, () => true)
     }
     pollFast = async () => {
       const [ag, pl] = await Promise.all([get(sibling('agents.json')), get(sibling('pipelines.json'))])
@@ -526,7 +531,13 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const b = await read($, board)
-    if (!b || e.props.hasSurvey) return next(e)
+    if (e.props.hasSurvey) return next(e)
+    if (!b) {
+      // the board fetch failed (a fetch has run, nothing came back): say so in one dim line rather than a blank band
+      if (!(await read($, polled))) return next(e)
+      const { Text } = $.ui.resolve(e)
+      return <Text wrap="truncate" dimColor>board unreachable (VPN?)</Text>
+    }
     const now = await $.clock.now()
     const u = await $.session.usage().catch(() => null)
     const ctxK = u?.context.tokens != null ? Math.round(u.context.tokens / 1000) : null
@@ -540,11 +551,7 @@ export const register: Register = on => {
     const { Box, Text, Link, Button } = $.ui.resolve(e)
     const open = () => { void $.ui.open({ id: PANE, title: 'Adjutant' }) }
     const f = FRAMES[(await read($, frame)) % FRAMES.length] as string
-    const total = body.length + alerts.length + 1
-    // Hover (earlier kit, 2026-10-09): a row cut to the width keeps its uncut text; the row becomes a keyed Box whose hidden
-    // absolute card shows that text while the pointer is on the row — no hook runs, nothing redraws. Rows in the top half
-    // grow the card down, the rest up.
-    const draw = (base: number) => (l: Line, i: number) => {
+    const draw = (l: Line, i: number) => {
       const row = (
         <Text key={String(i)} wrap="truncate">
           {l.segs.map(([st, t], j) => {
@@ -557,22 +564,12 @@ export const register: Register = on => {
           })}
         </Text>
       )
-      if (!l.full) return row
-      const down = base + i < total / 2
-      return (
-        <Box key={`r${i}`} flexDirection="row">
-          {row}
-          <Box position="absolute" display="none" hover={{ display: 'flex' }} backgroundColor="subtle" paddingX={1}
-            width={Math.min(l.full.length + 2, w)} {...(down ? { top: 0 } : { bottom: 0 })} left={0}>
-            <Text wrap="wrap">{l.full}</Text>
-          </Box>
-        </Box>
-      )
+      return row
     }
     return (
       <Box flexDirection="column">
-        <Box flexDirection="column">{body.map(draw(0))}</Box>
-        {alerts.length ? <Box flexDirection="column" alignItems="center">{alerts.map(draw(total))}</Box> : null}
+        <Box flexDirection="column">{body.map(draw)}</Box>
+        {alerts.length ? <Box flexDirection="column" alignItems="center">{alerts.map(draw)}</Box> : null}
         <Box flexDirection="row">
           <Text wrap="truncate" dimColor>{foot.segs.map(s => s[1]).join('')}</Text>
           <Button key="board" label="board" plain onPress={open} />

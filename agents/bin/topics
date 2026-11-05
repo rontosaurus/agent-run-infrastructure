@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # topics — the day's topic register and held-news files (80-coordinator-live §6). Runtime state, never committed.
-#   topics open <name> [ids…] [--force]   open a topic on the next free square (ring 🟦 🟥 🟨 🟩 🟪 🟧); an open name just gains the ids.
+#   topics open <name> [ids…] [--force]   open a topic on its remembered colour if no live topic holds it, else a free square (quietly); a name never seen takes the
+#                                         least-used free one (ring 🟦 🟥 🟨 🟩 🟪 🟧). Two open topics never share. An open name just gains the ids.
 #                                         More than 3 open → refuses "park one first" unless --force; a seventh is refused always.
 #   topics close <name> | lock <name> | unlock <name> | list
 #   topics tag <initiative id>            print the square of the topic holding that id, or open a topic named after the id
 #   topics hold <topic|square> "<what>" <path>   append `ts · what · path` to held/<topic slug>.md (the closed held list is the caller's rule)
 #   topics digest <topic|square>          print that topic's held lines and empty the file
+#   topics heading <name|id> [update|proposal|ending]   print the heading line for a message (`🟢 **name**`, `🔺🟢 **name**`, `🛑🟢 **name**`); the circle comes from the topic's
+#                                         colour, remembered in sessions/topic-colours.tsv (initialised from the register, kept when a topic closes). Opens nothing and
+#                                         writes only that first-use seed; a name or id in neither the register nor the map → exit 1 `no open or remembered topic: <who> — topics open first`.
+#                                         A remembered closed topic whose colour a live topic holds keeps it (the one place two topics share a colour).
 #   topics foot                           print the foot line (`🟦 power recovery · 🟥 library (2 held) · 🟨 proton (locked)`); nothing under 2 topics
 #   topics resolve <words…>               the live topic an unnamed turn belongs to: a whole id in the words, or a word of 4+ letters (stopwords
 #                                         ignored) that equals a word of a topic's name or ids. `tie: a,b` on a tie; `no match` + exit 1 when nothing
@@ -40,14 +45,18 @@ open)
   for a in "$@"; do [ "$a" = --force ] && force=1 || args+=("$a"); done
   [ ${#args[@]} -ge 1 ] || die 'usage: topics open <name> [ids…] [--force]' 2
   name=${args[0]}; clean "$name"; ids=$(IFS=,; echo "${args[*]:1}")
+  LIB=$(dirname "$(readlink -f "$0")")/../lib/topics_reg.py
   if cur=$(rowof "$name") && [ -n "$cur" ]; then   # already open: merge ids, bump last
     awk -F'\t' -v OFS='\t' -v t="$name" -v ids="$ids" -v now="$now" '$2==t { n=split(ids,a,","); for(i=1;i<=n;i++) if(a[i]!="" && index(","$3",", ","a[i]",")==0) $3=($3==""?a[i]:$3","a[i]); $5=now } {print}' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"
+    AGENTS_REPO=$REPO /usr/bin/python3 -I "$LIB" pick "$name" "${args[@]:1}" >/dev/null || true   # remember the new ids under this colour
     echo "$cur" | cut -f1; exit 0
   fi
   n=$(grep -c . "$REG" || true)
   [ "$n" -lt 6 ] || die "all six squares are open — close one first (a seventh topic is refused even with --force)"
   if [ "$n" -ge 3 ] && [ $force = 0 ]; then die "$n topics open (limit 3) — park one first, or --force if the owner chose it"; fi
-  used=$(cut -f1 "$REG"); col=""; for c in "${RING[@]}"; do grep -qxF "$c" <<<"$used" || { col=$c; break; }; done
+  rc=0; col=$(AGENTS_REPO=$REPO /usr/bin/python3 -I "$LIB" pick "$name" "${args[@]:1}") || rc=$?   # remembered colour, else next free / least used
+  [ "$rc" = 0 ] || exit "$rc"                       # pick failed: its stderr is already out, its exit code stands
+  [ -n "$col" ] || die "no free colour"             # pick printed nothing: every square is taken
   printf '%s\t%s\t%s\t%s\t%s\t0\n' "$col" "$name" "$ids" "$now" "$now" >>"$REG"
   echo "$col";;
 close)
@@ -71,6 +80,7 @@ digest)
   t=${1:?usage: topics digest <topic>}; row=$(rowof "$t"); name=$(cut -f2 <<<"$row"); [ -n "$name" ] || name=$t
   f=$HELD/$(slug "$name").md
   if [ -s "$f" ]; then cat "$f"; : >"$f"; fi;;
+heading) AGENTS_REPO=$REPO exec /usr/bin/python3 -I "$(dirname "$(readlink -f "$0")")/../lib/topics_reg.py" heading "$@";;   # fd 9 (the lock) stays open: heading may write the colour map
 foot|resolve) exec 9>&-; AGENTS_REPO=$REPO exec /usr/bin/python3 -I "$(dirname "$(readlink -f "$0")")/../lib/topics_reg.py" "$cmd" "$@";;
-*) die 'usage: topics open|close|list|lock|unlock|tag|hold|digest|foot|resolve (see the header)' 2;;
+*) die 'usage: topics open|close|list|lock|unlock|tag|hold|digest|heading|foot|resolve (see the header)' 2;;
 esac

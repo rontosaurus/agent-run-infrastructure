@@ -129,7 +129,12 @@ class PromptPins(unittest.TestCase):
 
     def test_the_charter_rules_are_in_the_text(self):   # the owner 2026-10-29: state true, consulted on every change, direction
         for want in ("every spec's `Status:` line", "`spec-confirm NN --evidence", "(not 80: the overmind's)", "`Recorded` lines",
-                     "`strategist direction`", "`## Direction`", "`G<n> (inferred)`", "you never pick"):
+                     "`strategist direction`", "`## Direction`", "`G<n> (inferred)`", "recommend; the owner picks"):
+            self.assertIn(want, self.P)
+
+    def test_the_guidance_rules_are_in_the_text(self):   # 80-strategist-active: recommends never decides; said once; default channel costs no turn; no loops
+        for want in ("**Guidance**", "unblocks: … · evidence:", "`guided <item>`", "a now/on deck swap is silent", "`next.md` `hold`", "`(nobody)` rows",
+                     "dated item due ≤24 h", "≤3 a day", "`guidance: <due|unowned|top> · <item>`", "Never to the coordinator", "print `·`", "You answer only modes and `fit?`"):
             self.assertIn(want, self.P)
 
     def test_the_rules_are_in_the_text(self):

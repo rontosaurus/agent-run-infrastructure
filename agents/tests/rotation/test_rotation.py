@@ -1,5 +1,5 @@
 """Tests for 80-rotation-and-plan: usage plan, eval carry, rotate.   python3 -m unittest discover -s agents/tests/rotation -v"""
-import datetime as dt, json, os, subprocess, tempfile, unittest
+import datetime as dt, json, os, subprocess, tempfile, time, unittest
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
@@ -73,6 +73,20 @@ class StarCAS(unittest.TestCase):   # F2/F3/F4 (80-fv-protocol-fixes): --expect,
         self.assertEqual(self.star("ADJ", "b", "* ADJ - y", "--expect", "a").returncode, 0)      # bare id = field 1 only (rotate's form)
         self.assertTrue(self.f.read_text().startswith("b\t"))
         self.assertEqual(self.star("ADJ", "c", "t", "--force").returncode, 2)
+
+    def test_replacing_the_adj_star_saves_the_old_line_and_a_timestamp_to_prev(self):   # 2026-11-04: the handoff.py `from:` window reads it
+        prev = Path(self.d, "agents/state/sessions/star-ADJ.prev")
+        self.star("ADJ", "a", "* ADJ - x")
+        self.assertFalse(prev.exists())                                   # nothing was replaced
+        self.star("ADJ", "a", "* ADJ - x2")
+        self.assertFalse(prev.exists())                                   # the holder refreshing its own star is not a takeover
+        self.assertEqual(self.star("ADJ", "b", "* ADJ - y", sid="cli-2").returncode, 0)
+        lines = prev.read_text().splitlines()
+        self.assertEqual(lines[0], "a\t* ADJ - x2\tcli-1\t2")
+        self.assertLess(abs(int(lines[1]) - time.time()), 60)
+        self.assertTrue(self.f.read_text().startswith("b\t"))
+        self.star("COORD", "c1", "* COORD - 1"); self.star("COORD", "c2", "* COORD - 2")
+        self.assertFalse(Path(self.d, "agents/state/sessions/star-COORD.prev").exists())   # ADJ only
 
     def test_clear_if_deletes_only_the_named_star(self):
         self.star("ADJ", "a", "* ADJ - x")

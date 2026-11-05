@@ -140,13 +140,15 @@ class Push(unittest.TestCase):
     def test_budget_defers_and_alerts_are_exempt(self):
         import tempfile
         d = tempfile.mkdtemp()
-        env = dict(os.environ, PUSH_STATE_DIR=d, PUSH_BUDGET="0", PUSH_COSTS_FILE=os.path.join(d, "costs.tsv"), KUBECONFIG="/nonexistent")
+        env = dict(os.environ, PUSH_STATE_DIR=d, PUSH_BUDGET="0", PUSH_COSTS_FILE=os.path.join(d, "costs.tsv"), KUBECONFIG="/nonexistent",
+                   # hermetic since the hub step: dead local ports + fake tokens, so the alerts leg can never reach the real hub or HA
+                   AGENTS_TEST="1", NTFY_URL="http://127.0.0.1:9", NTFY_TEST_TOKEN="tk_" + "A" * 29, NTFY_RETRY_SLEEP="0", NOTIFY_HA_URL="http://127.0.0.1:9", NOTIFY_HA_TOKEN="fake")
         p = os.path.join(REPO, "agents/bin/push")
         r = subprocess.run([p, "title", "msg"], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
         self.assertIn("over the daily budget", r.stdout)
         self.assertIn("title — msg", open(os.path.join(d, "push-deferred.md")).read())
-        r = subprocess.run([p, "--channel", "alerts", "t2", "m2"], env=env, capture_output=True, text=True)  # exempt: tries to send (and fails on the token)
+        r = subprocess.run([p, "--channel", "alerts", "t2", "m2"], env=env, capture_output=True, text=True)  # exempt: tries to send (and fails: both are dead local ports)
         self.assertNotIn("over the daily budget", r.stdout)
         self.assertNotIn("t2", open(os.path.join(d, "push-deferred.md")).read())
 

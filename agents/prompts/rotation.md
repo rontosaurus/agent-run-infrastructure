@@ -20,7 +20,7 @@ a JOB uses `agents/state/carry/job-<first 8 of its session id>.md` because sever
 2. **Close the books.** `agents/bin/usage session` (keep the output for the last message) and `agents/bin/usage scan`.
 3. **Commit** the carry and state: `git add agents/state && git commit -m "carry: <role> <date>" && git push origin main`
    (a JOB on a branch commits where the brief says; the carry file is the one thing it must land on `main`).
-4. **Create the successor** with `create_session`: model = this session's model, permission mode = this session's mode
+4. **Create the successor** with `create_session`, or where it does not exist `mcp__ccd_session__start_session` (initiation `user_asked`, context `fresh`, `use_worktree` false, same cwd/model/title/prompt; its `local_…` id works with `role-ticket`): model = this session's model, permission mode = this session's mode
    (auto), title `* <ROLE> - <what> (cont.)` (a JOB: `JOB - <what> (cont.)`), prompt exactly
    `Read agents/prompts/<role>.md and follow it. Continue from carry: <carry> — read it first, then the wake view.`
    For `coordinator` the prompt **starts with the role word** (the role guard reads it), cwd `~/sessions/roles/coordinator/`, model
@@ -41,6 +41,17 @@ a JOB uses `agents/state/carry/job-<first 8 of its session id>.md` because sever
    sweep would do it within a day; doing it now is what "clear" means). If a `clear_session` tool exists for Remote
    Control sessions, use it instead and keep the same id — no successor needed; say so in the report. Last message:
    "rotated → <successor id>" and the `usage session` block from step 2.
+
+## Adjutant card (H6 size notice; the owner, 2026-11-04)
+
+The adjutant does not act on the size notice below 250k: say nothing about it and carry on. At a size notice of 250k or more
+(`~Nk tokens — every turn now re-reads`), ask with `AskUserQuestion`: one inline card, three answers, never while another card or
+an H4 ask is pending. The cap is a cost decision and compaction is never the answer.
+- **Clear and continue:** steps 1–6 above, until `80-clear-continue` lands a clear in place. If step 4 is refused, keep the committed carry and tell him.
+- **End session:** the close-out he would get from `close out`, seats included.
+- **Keep working:** carry on; the card returns at the next size notice (350k, then each +100k).
+
+The idle notice and "rotate" are unchanged, and any other role still rotates at 150K.
 
 ## The successor's first turn
 

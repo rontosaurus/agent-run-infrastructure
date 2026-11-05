@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# role-ticket issue <ccr_session_id> <coordinator|strategist>   (the adjutant, after create_session returns the child's session_… id)
+# role-ticket issue <ccr_session_id> <coordinator|strategist>   (the adjutant, after create_session - or, where it does not exist, mcp__ccd_session__start_session with initiation user_asked, context fresh, use_worktree false - returns the child's session_… / local_… id)
 # role-ticket claim <ccr_session_id>                            (the child, first step; its ccr id comes from get_session)
 # A one-time ticket lets a session started WITHOUT a cwd (create_session has none) become coordinator/strategist, and only if the
 # adjutant launched it as such. Ticket: ~/.local/state/infra-role-guard/tickets/<ccr id> (600) = role\tissued-epoch\tissuer-sid.
@@ -53,5 +53,5 @@ case "${1:-}" in
     [ ! -s "$st/roles/$sid" ] || die "this session already has a role ($(head -c 20 "$st/roles/$sid" | tr -d '[:space:]')) - ticket left in place"
     mkdir -p "$st/roles"; printf '%s\n' "$role" > "$st/roles/$sid"
     rm -f "$f"; echo "[role-ticket] role=$role claimed for session $sid" ;;
-  *) die 'usage: role-ticket issue <ccr_session_id> <coordinator|strategist> | claim <ccr_session_id>' 2 ;;
+  *) die 'usage: role-ticket issue <ccr_session_id> <coordinator|strategist> | claim <ccr_session_id> (id: session_… from create_session, local_… from start_session)' 2 ;;
 esac

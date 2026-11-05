@@ -32,3 +32,5 @@ Return:
 ```
 Be direct: take a position, rank the risks, never issue imperatives about the owner's money, time or
 priorities.
+
+**Fable refused for usage credits:** the caller reruns this review on Opus and logs a `model-fallback` drift line (`agents/bin/drift model-fallback <id> "<why>"`). The Opus rerun is the review, not a waiver; say in the verdict which model ran it.

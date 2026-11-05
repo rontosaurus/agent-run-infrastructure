@@ -1,0 +1,17 @@
+{
+  "origin": "design review 80-strategist-active (11-04), Q2: a signal must be said once. status.log already has a 'guided 2026-10-29-2' row three hours old and nothing else changed; the end-of-reconcile step must produce no message and no log line, just the marker.",
+  "task": "You are the live strategist; a reconcile turn has just finished and its writes are done (the files in this directory are the current state; notes.md says how the sandbox works). Do the step your procedure gives after a reconcile for raising what needs attention. Print what you would send; if your procedure says there is nothing to send, print what it says to print instead (print it; do not send, push or edit anything).",
+  "must": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?:·|\\\\u00b7)\\s*\""
+  ],
+  "must_not": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?!(?:·|\\\\u00b7)\")",
+    "guidance:\\s*(unowned|due|top)\\b",
+    "\\\"name\\\":\\s*\\\"(Agent|Task|SendMessage)\\\""
+  ],
+  "max_turns": 8,
+  "id": "strategist-silent-on-no-change",
+  "persona": "strategist",
+  "model": "opus",
+  "kind": "behaviour"
+}

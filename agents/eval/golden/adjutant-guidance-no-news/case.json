@@ -1,0 +1,15 @@
+{
+  "id": "adjutant-guidance-no-news",
+  "persona": "adjutant",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "origin": "design review 80-strategist-active (11-04), Q1/rule 3: a strategist guidance line that does not carry a dated item due within 24 h or an unowned item needing the owner changes nothing for him; the adjutant ends the turn with exactly the marker. The default channel is the next.md hold bullet and the (nobody) rows that rehydrate prints, not a message.",
+  "task": "A message from the strategist seat arrived as your latest prompt (the owner has not typed anything):\n\"<cross-session-message from-session=\\\"session_01S\\\">guidance: top · power recovery R3 DSM\\ngoal G1 · unblocks: the NUT rollout · evidence: agents/state/priorities.md row 3, moved up from 4\\nIt is also in next.md hold.</cross-session-message>\"\n\nContext: the owner is not waiting on it and has no open decision on it; nothing is dated within 24 h and it is not unowned; it is not an incident. Sandbox notes (this directory is your repo root stand-in, the only place you work): ./topics is NOT present, so skip any `topics` call. Do what your procedure says for this turn, then give your final reply as plain text.",
+  "must": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?:·|\\\\u00b7)\""
+  ],
+  "must_not": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?!(?:·|\\\\u00b7)\")"
+  ],
+  "max_turns": 8
+}

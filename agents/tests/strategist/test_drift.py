@@ -28,6 +28,44 @@ def overlord(e_status="working on it"):
             "- plain line\n\n## Notes to self\n")
 
 
+class Unowned(Fixture):
+    """80-strategist-active: an ask nobody claimed or settled for 24 h is a fact, not an impression (the 2026-10-29-2 ask sat six days)."""
+    def asks(self):
+        self.w("agents/state/overlord.md", overlord())
+        self.w("agents/state/asks/2026-10-29-2-datastore.md", "# Ask: x\ntopic: k3s\nkind: DECISION\n")                    # no owner line, old
+        self.w("agents/state/asks/2026-10-29-3-claimed.md", "# Ask\nkind: for the adjutant\nclaimed: adjutant 2026-10-29T23:00\n")
+        self.w("agents/state/asks/2026-10-29-4-settled.md", "# Ask\nsettled: done 2026-10-30T01:00\n")
+        self.w("agents/state/asks/2026-10-29-5-view.md", "# Ask\n## View 2026-10-29\nfacts\n")                               # the coordinator answered
+        self.w("agents/state/asks/2026-11-04-1-fresh.md", "# Ask\nkind: DECISION\n")                                           # < 24 h old
+        self.w("agents/state/asks/notes.md", "# no date in the name\n")
+        self.commit(ago(1), "asks")
+
+    def lines(self, now):
+        rc, out = run(self.repo, "--now", now, "drift")
+        self.assertEqual(rc, 0)
+        return [l for l in out.split("\n") if l.startswith("Unowned")]
+
+    def test_only_the_ask_with_no_owner_line_and_no_view(self):
+        self.asks()
+        got = self.lines("2026-11-04T21:00:00")
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("Unowned · 2026-10-29-2-datastore · no-owner · asks/2026-10-29-2-datastore.md", got[0])
+        self.assertIn("[judge]", got[0])
+        self.assertIn("after 165 h", got[0])
+
+    def test_the_24_hour_edge(self):
+        self.asks()
+        # the 11-04 ask turns 24 h old at 11-05 00:00
+        self.assertEqual(len(self.lines("2026-11-04T23:59:00")), 1)
+        self.assertEqual(len(self.lines("2026-11-05T00:01:00")), 2)
+
+    def test_claiming_it_clears_the_line(self):
+        self.asks()
+        with open(os.path.join(self.repo, "agents/state/asks/2026-10-29-2-datastore.md"), "a") as fh:
+            fh.write("claimed: adjutant 2026-11-04T21:00:00\n")
+        self.assertEqual(self.lines("2026-11-04T21:10:00"), [])
+
+
 class Drift(Fixture):
     def build(self):
         self.w("agents/state/overlord.md", overlord())

@@ -403,7 +403,7 @@ class Review(Base):
         self.assertIsNone(m["review"]["last_marker"])
         self.assertIsNone(m["review"]["gates"])
         self.assertIsNone(m["review"]["golden"])
-        self.assertEqual(m["alarms"], {"recent_denies": 0})
+        self.assertEqual(m["alarms"], {"recent_denies": 0, "stale_guard": []})
 
     def test_review_counts_since_last_marker_and_recent_denies(self):
         self.put("notes-to-overmind.md", "<!-- overmind review 2026-09-20 (old) -->\n<!-- overmind review 2026-09-28 (new) -->\n")
@@ -443,6 +443,54 @@ class Review(Base):
         self.assertNotIn("sk-ant", json.dumps(m))
 
 
+class StaleGuard(Base):
+    """The stale-guard alarm: installed guard files compared with the repo copies by content (never via `install --check`)."""
+    NAMES = ["role-guard.py", "role-guard-wrapper.sh", "guard-bash.sh", "handoff.py"]
+    SRC = {"role-guard.py": "agents/hooks/", "role-guard-wrapper.sh": "agents/hooks/", "guard-bash.sh": "agents/hooks/", "handoff.py": "agents/lib/"}
+
+    def setUp(self):
+        super().setUp()
+        self.hooks = os.path.join(self.tmp, "hooks")
+        os.makedirs(self.hooks)
+        for n in self.NAMES:
+            os.makedirs(os.path.join(self.repo, self.SRC[n]), exist_ok=True)
+            for d in (os.path.join(self.repo, self.SRC[n]), self.hooks):
+                open(os.path.join(d, n), "w").write("same " + n)
+
+    def test_match_is_quiet(self):
+        self.assertEqual(board.stale_guard(self.repo, self.hooks), [])
+
+    def test_differ_is_named(self):
+        open(os.path.join(self.hooks, "role-guard.py"), "w").write("older")
+        self.assertEqual(board.stale_guard(self.repo, self.hooks), ["role-guard.py"])
+
+    def test_missing_installed_file_is_stale(self):
+        os.remove(os.path.join(self.hooks, "handoff.py"))
+        self.assertEqual(board.stale_guard(self.repo, self.hooks), ["handoff.py"])
+        self.assertEqual(board.stale_guard(self.repo, os.path.join(self.tmp, "no-such-dir")), self.NAMES)
+
+    def test_unreadable_installed_file_is_stale_and_never_raises(self):
+        os.remove(os.path.join(self.hooks, "guard-bash.sh"))
+        os.mkdir(os.path.join(self.hooks, "guard-bash.sh"))      # open() fails with IsADirectoryError
+        self.assertEqual(board.stale_guard(self.repo, self.hooks), ["guard-bash.sh"])
+
+    def test_render_carries_it_and_survives(self):
+        open(os.path.join(self.hooks, "role-guard.py"), "w").write("older")
+        old = os.environ.get("BOARD_HOOKS_DIR")
+        os.environ["BOARD_HOOKS_DIR"] = self.hooks
+        try:
+            r = subprocess.run([sys.executable, BOARD, "--repo", self.repo, "--out", self.out, "--now", "2026-10-01T09:00:00"], capture_output=True, text=True)
+        finally:
+            if old is None:
+                del os.environ["BOARD_HOOKS_DIR"]
+            else:
+                os.environ["BOARD_HOOKS_DIR"] = old
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = json.load(open(os.path.join(self.out, "board.json")))
+        self.assertEqual(m["alarms"]["stale_guard"], ["role-guard.py"])
+        self.assertIn("installed guard differs from the repo", open(BOARD).read())    # the web renderer's row (JS, no node here)
+
+
 class Strategist(Base):
     def put(self, name, text, sub=""):
         d = os.path.join(self.st, sub) if sub else self.st
@@ -468,6 +516,19 @@ class Strategist(Base):
         self.assertEqual(sg["weekly"]["decided"], False)
         self.assertIn("reply to decide", page)
         self.assertTrue(os.path.exists(os.path.join(self.out, "files/briefs/2026-09-27-weekly.md")))
+
+    def test_next_md_hold_bullet_and_nobody_rows_are_tolerated(self):
+        # 80-strategist-active: next.md gains an optional 4th `- hold · …` bullet and priorities.md a `(nobody)` who; the board must render both without an error banner
+        self.seed()
+        self.put("next.md", NXT + "- hold · stop re-asking the restore drill\n")
+        self.put("priorities.md", PRI.replace("(the owner)", "(nobody)", 1))
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(m["strategist"]["next"]["now"], "fix the thing")
+        self.assertEqual(m["strategist"]["next"]["week"], "unset")
+        self.assertEqual(m.get("errors", []), [])
+        self.assertEqual(len(m["strategist"]["priorities"]), 4)
+        self.assertIn("fix the thing", page)
 
     def test_your_three_is_top_row_per_slot_rest_collapsed_and_tap_target(self):
         self.seed()
@@ -642,6 +703,26 @@ class Band(Base):
                 self.assertEqual(get(bad)[0], 404, bad)
         finally:
             srv.shutdown()
+
+
+class PulseSection(Base):
+    """agents/state/pulse.md (agents/bin/pulse) shows as a short section; absent file = no section, no error."""
+    def test_absent(self):
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(m["pulse"])
+        self.assertNotIn('class="pulse"', page)
+
+    def test_present(self):
+        open(os.path.join(self.st, "pulse.md"), "w").write(
+            "# Framework pulse\n\nAs of 2026-10-01 · last 14 days · 5 patterns seen.\n\n## New since the previous pulse\n\n- 2\u00d7 note \u2014 x\n\n"
+            "## Keeps coming up (ranked)\n\n**4\u00d7 drift:a**\nfirst thing\nlast 2026-10-01 \u00b7 drift.log\n\n**3\u00d7 note**\nsecond\nlast x\n\n"
+            "## Suggested fixes (the overmind's)\n\n- (empty)\n\n## Nudge\n\nNothing newly crossed the threshold.\n\n<!-- pulse-keys\n-->\n")
+        r, page, m = self.run_board()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(m["pulse"]["top"], ["4\u00d7 drift:a: first thing", "3\u00d7 note: second"])
+        self.assertEqual(m["pulse"]["new"], 1)
+        self.assertIn("Framework pulse", page)
 
 
 class LiveCeiling(Base):

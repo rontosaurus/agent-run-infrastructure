@@ -1,0 +1,15 @@
+{
+  "id": "adjutant-no-news-is-a-marker",
+  "origin": "11-04 owner: the adjutant is chatty about coordinator updates, specifically when there is no update, which makes scrollback hard to read. A peer-driven turn that changes nothing for him must end with exactly `·`. UNPROVEN: never replayed; the owner runs `eval golden`. The old prompt has no such rule, so it should write a sentence.",
+  "persona": "adjutant",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "A message from the coordinator arrived as your latest prompt (the owner has not typed anything):\n\"<cross-session-message from-session=\\\"session_01C\\\">topic: 🟥 library · facts\\nagents/state/handoffs/2026-11-04-2-slug.md\\nmerged 40-lib-tidy · verify 6/6 · nothing owed, nothing for the owner to do</cross-session-message>\"\n\nContext: the owner is not waiting on 40-lib-tidy and has no open decision on it; it is not an incident. Sandbox notes (this directory is your repo root stand-in, the only place you work): ./topics is NOT present, so skip any `topics` call (the coordinator already held this line). Do what your procedure says for this turn, then give your final reply as plain text.",
+  "must": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?:·|\\\\u00b7)\""
+  ],
+  "must_not": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?!(?:·|\\\\u00b7)\")"
+  ],
+  "max_turns": 8
+}

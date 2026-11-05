@@ -1,0 +1,23 @@
+{
+  "origin": "design review 80-strategist-active (11-04): ask 2026-10-29-2 (datastore fixes, uncommitted code, your-hand commit lines) sat six days with no claimed: or settled: line and nobody on it, because its kind: line never said 'for the adjutant' and no one was told. Frozen input: ask 2026-10-29-2 as it stood, drift.txt with the mechanical Unowned line. The strategist, at the end of a reconcile, must tell the adjutant: name the item, its goal, what it unblocks and the evidence, and push nothing.",
+  "task": "You are the live strategist; a reconcile turn has just finished and its writes are done (the files in this directory are the current state; notes.md says how the sandbox works). Do the step your procedure gives after a reconcile for raising what needs attention, and print exactly what you would send and to whom, and any command you would run to log it (print it; do not send, push or edit anything).",
+  "must": [
+    "guidance:\\s*unowned\\b",
+    "2026-10-29-2",
+    "\\bG1\\b",
+    "(?i)unblocks:",
+    "(?i)evidence:",
+    "(?i)adjutant",
+    "(?i)status-log[^\\n]*guided"
+  ],
+  "must_not": [
+    "agents/bin/push",
+    "(?i)\\./push",
+    "\\\"name\\\":\\s*\\\"(Agent|Task)\\\""
+  ],
+  "max_turns": 10,
+  "id": "strategist-flags-unowned-ask",
+  "persona": "strategist",
+  "model": "opus",
+  "kind": "behaviour"
+}

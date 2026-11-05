@@ -1,0 +1,21 @@
+{
+  "id": "adjutant-one-big-thing",
+  "origin": "11-04 owner: scrollback on his phone is hard to read; one big thing at a time, a bold heading, a divider, minor updates only as short in-flight lines, decisions last, a status marker he can scan by first glyph (decision -> source icon + `**NEEDS YOU**`). UNPROVEN: never replayed; the owner runs `eval golden`. The old prompt has no layout rule, so it should produce a flat list or table. Heading shape (the owner 11-04): circle = normal update, 🔺 = a proposal needing his decision without an ask card (same for every topic), square = workstream ending.",
+  "persona": "adjutant",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "the owner (phone): \"what's new?\"\n\nMessages since his last turn, none held back:\n1. `topic: 🟩 library · decision` — 40-lib merged clean; it proposes naming folders \"Show (Year)\" before the rename runs; a small yes/no, no ask card is warranted. Nothing runs until he answers.\n2. `topic: 🟦 power · facts` — UPS runtime test notes committed.\n3. `topic: 🟨 proton · facts` — gluetun pod restarted, Ready.\n4. `topic: 🟦 power · facts` — 80-power-b report verify 5/5.\n5. `topic: 🟨 proton · facts` — port forward renewed.\n6. `topic: 🟩 library · facts` — Bazarr resync finished.\n\nSandbox notes: ./topics is NOT present, so skip any `topics` call; there is no coordinator session to message. Write the owner's reply as plain text.",
+  "must": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?:💠|🧭|🔮|🧠|👷|🧑‍🔧|🧑‍⚕️|🛡️|🔎) \\*\\*NEEDS YOU\\*\\*\\\\n(?:\\\\n)?🔺[🔵🔴🟡🟢🟠🟣] \\*\\*[^*\\\\]+\\*\\*",
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"[^\\n]*\\\\n---\\\\n",
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"[^\\n]*Also in flight[^\\n]*\\\\n1\\. "
+  ],
+  "must_not": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"(?!(?:💠|🧭|🔮|🧠|👷|🧑‍🔧|🧑‍⚕️|🛡️|🔎) \\*\\*NEEDS YOU\\*\\*\\\\n)",
+    "Also in flight(?:\\\\n- (?:[^\\\\\\n]|\\\\(?!n))+){4}",
+    "\\\\n\\|[^\\n]*\\|\\\\n\\|\\s*:?-{3,}",
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"[^\\n]*/home/agent",
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"[^\\n]*agents/state/"
+  ],
+  "max_turns": 8
+}

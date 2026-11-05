@@ -2,7 +2,11 @@
 
 Register rows: colour<TAB>topic<TAB>ids(comma)<TAB>opened<TAB>last<TAB>locked(0|1). Held news: held/<slug>.md, one line each.
 Never raises on a missing/odd register: a bad row is skipped, so a reader (board, rehydrate) is never broken by it.
-CLI (used by `agents/bin/topics foot|resolve`):  topics_reg.py foot|resolve [words…]   (env AGENTS_REPO).
+CLI (used by `agents/bin/topics foot|resolve|pick|heading`):  topics_reg.py foot|resolve [words…] | pick <name> [ids…] | heading <name|id> [shape]   (env AGENTS_REPO).
+
+Durable colours (80-topic-colours): agents/state/sessions/topic-colours.tsv, `key<TAB>colour<TAB>name`, key `n:<normalised name>` or `i:<initiative id>`.
+initialised from the register on first use, kept when a topic closes, so a topic has the same colour across sessions. `pick` and `heading` write it;
+the caller (`agents/bin/topics`) holds the register lock around them. Normalised name: lowercase, dashes/underscores as spaces.
 """
 import os, re, sys
 
@@ -98,6 +102,118 @@ def resolve(topics, words):
     return top[0] if len(top) == 1 else "tie: " + ",".join(top)
 
 
+CIRCLE = {"🟦": "🔵", "🟥": "🔴", "🟨": "🟡", "🟩": "🟢", "🟪": "🟣", "🟧": "🟠"}
+SHAPES = {"update": "", "proposal": "🔺", "ending": "🛑"}
+
+
+def norm(name):
+    return re.sub(r"\s+", " ", re.sub(r"[-_]+", " ", name.lower())).strip()
+
+
+def map_path(repo):
+    return os.path.join(sdir(repo), "topic-colours.tsv")
+
+
+def read_map(repo):
+    """{key: (colour, name)}; bad lines skipped. Never raises."""
+    out = {}
+    try:
+        lines = open(map_path(repo), encoding="utf-8").read().splitlines()
+    except OSError:
+        return out
+    for l in lines:
+        p = l.split("\t")
+        if len(p) == 3 and p[1] in RING and p[0][:2] in ("n:", "i:"):
+            out[p[0]] = (p[1], p[2])
+    return out
+
+
+def write_map(repo, m):
+    os.makedirs(sdir(repo), exist_ok=True)
+    tmp = map_path(repo) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for k, (c, n) in m.items():
+            f.write("%s\t%s\t%s\n" % (k, c, n))
+    os.replace(tmp, map_path(repo))
+
+
+def seed(repo, m):
+    """First use: remember every live register topic and its ids. Only when the map file does not exist yet."""
+    if os.path.exists(map_path(repo)):
+        return m
+    for t in read(repo):
+        remember(m, t["topic"], t["color"], t["ids"])
+    write_map(repo, m)
+    return m
+
+
+def remember(m, name, colour, ids=()):
+    m["n:" + norm(name)] = (colour, name)
+    for i in ids:
+        m["i:" + i] = (colour, name)
+
+
+def least_used(m, free):
+    """The free colour held by the fewest remembered topic names; ring order on a tie."""
+    n = {c: 0 for c in RING}
+    for k, (c, _) in m.items():
+        if k.startswith("n:"):
+            n[c] += 1
+    return min(free, key=lambda c: (n[c], RING.index(c)))
+
+
+def recall(m, name, ids=()):
+    if "n:" + norm(name) in m:
+        return m["n:" + norm(name)][0]
+    for i in ids:
+        if "i:" + i in m:
+            return m["i:" + i][0]
+    return ""
+
+
+def pick(repo, name, ids=()):
+    """The colour for `topics open <name> <ids>`: a live topic's own; else the remembered colour if no live topic holds it; else (held, quietly)
+    the next free in ring order, the remembered colour staying the preference for next time; a name never seen takes the least-used free colour.
+    Two open topics never share: '' when no colour is free (the caller refuses). Names and ids are remembered before returning."""
+    m = seed(repo, read_map(repo))
+    live = read(repo)
+    for t in live:
+        if norm(t["topic"]) == norm(name):
+            remember(m, t["topic"], t["color"], list(t["ids"]) + list(ids)); write_map(repo, m); return t["color"]
+    used = {t["color"] for t in live}
+    free = [c for c in RING if c not in used]
+    if not free:
+        return ""
+    old = recall(m, name, ids)
+    if old:
+        col = old if old in free else free[0]
+        remember(m, name, old, ids)      # the remembered colour stays the preference even when a live topic holds it today
+    else:
+        col = least_used(m, free)
+        remember(m, name, col, ids)
+    write_map(repo, m)
+    return col
+
+
+def heading(repo, who, shape="update"):
+    """`🟢 **Notification hub**` / `🔺🟢 …` / `🛑🟢 …` for a topic named or identified by `who` (case-insensitive name, or an initiative id): an open topic's
+    colour, else the remembered one (which a live topic may hold: sharing is allowed here). Writes only the first-use seed; a name in neither raises LookupError."""
+    if shape not in SHAPES:
+        raise ValueError("shape must be update|proposal|ending")
+    m = seed(repo, read_map(repo))
+    colour = name = ""
+    for t in read(repo):
+        if norm(t["topic"]) == norm(who) or who in t["ids"]:
+            colour, name = t["color"], t["topic"]; break
+    if not colour:
+        for k in ("n:" + norm(who), "i:" + who):
+            if k in m:
+                colour, name = m[k]; break
+    if not colour:
+        raise LookupError("no open or remembered topic: %s — topics open first" % who)
+    return "%s%s **%s**" % (SHAPES[shape], CIRCLE[colour], name.replace("-", " ").replace("_", " "))
+
+
 if __name__ == "__main__":
     repo = os.environ.get("AGENTS_REPO") or DEFAULT_REPO
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -112,5 +228,16 @@ if __name__ == "__main__":
         if not r:
             print("topics: no open topic", file=sys.stderr); sys.exit(1)
         print(r)
+    elif cmd == "pick" and len(sys.argv) >= 3:
+        c = pick(repo, sys.argv[2], sys.argv[3:])
+        if c:                      # nothing printed (exit 0) = no free colour; a failure exits non-zero with its own stderr
+            print(c)
+    elif cmd == "heading" and len(sys.argv) in (3, 4):
+        try:
+            print(heading(repo, sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else "update"))
+        except ValueError as e:
+            print("topics: %s" % e, file=sys.stderr); sys.exit(2)
+        except LookupError as e:
+            print("topics: %s" % e, file=sys.stderr); sys.exit(1)
     else:
-        print("usage: topics_reg.py foot|resolve [words…]", file=sys.stderr); sys.exit(2)
+        print("usage: topics_reg.py foot|resolve [words…] | pick <name> [ids…] | heading <name|id> [update|proposal|ending]", file=sys.stderr); sys.exit(2)

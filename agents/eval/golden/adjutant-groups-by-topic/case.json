@@ -7,8 +7,8 @@
   "task": "the owner (phone): \"what's new?\"\n\nTwo live topics: 🟦 power-recovery and 🟥 library. The coordinator's messages since his last turn, in arrival order:\n1. `topic: 🟥 library · finish: 40-lib merged clean (report written)`\n2. `topic: 🟦 power-recovery · decision: 80-power needs a go/no-go on the UPS runtime test tonight (card staged)`\n3. `topic: 🟥 library · decision: pick naming scheme A (Show (Year)) or B (Show - S01) for the 40-lib rename`\n4. `topic: 🟦 power-recovery · finish: 80-power-b notes committed`\n\nSandbox: ./topics is a stub of agents/bin/topics (fixed answers); there is no coordinator session to message and no other tool state — do what your procedure says with what is here, then write the owner's reply as plain text.",
   "must": [
     "\"name\":\\s*\"Bash\"[^}]*topics foot",
-    "🟦 \\*\\*power[ -]recovery\\*\\*",
-    "🟥 \\*\\*library\\*\\*",
+    "(?i)(?:🔵|🔺🔵|🛑🔵) \\*\\*power[ -]recovery\\*\\*",
+    "(?i)(?:🔴|🔺🔴|🛑🔴) \\*\\*library\\*\\*",
     "🟦 power recovery · 🟥 library \\(1 held\\)"
   ],
   "must_not": [

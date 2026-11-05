@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # note-to-overmind "<message>"  — append to the overlord→overmind channel (append-only)
+# Each item in a note becomes a row (with a status) in agents/state/notes-ledger.md; the overmind's review adds its marker only once every row since the last marker has one.
 set -u
 f=/home/agent/framework/agents/state/notes-to-overmind.md
 usage() { echo "usage: note-to-overmind <message>   (-h/--help prints this; a leading-dash first word is refused, never logged)" >&2; }

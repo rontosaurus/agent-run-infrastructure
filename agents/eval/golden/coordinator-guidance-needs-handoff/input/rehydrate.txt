@@ -1,0 +1,6 @@
+rehydrate stand-in (as of 2026-11-04 21:12 CT)
+agents/state/handoffs/: no open handoff.
+live: adjutant (star-ADJ) present; strategist (star-STRAT) present.
+rows: 2 initiatives open, none named 40-vpn-watchdog.
+NEXT  now · records pull | on deck · subscription-site cookie | week · power recovery | hold · stop 40-restore-check reruns
+NOBODY (1)  #4 40-vpn-watchdog leak alarm (10-29)

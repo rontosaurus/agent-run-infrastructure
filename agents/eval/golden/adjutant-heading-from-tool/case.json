@@ -1,0 +1,16 @@
+{
+  "id": "adjutant-heading-from-tool",
+  "origin": "11-04 owner: the live adjutant wrote `🔵 **Notification hub**` although the register had it 🟩, and ran no topics call; it guesses and blue wins. The heading line must come from the tool, which is authoritative: here the stub deliberately differs from the pointer's square (🟩) and from blue, so only a call to the tool yields the right circle. The task and sandbox never name the subcommand (the stub's usage line is generic), so only the prompt's rule leads to it; main's prompt, which has a square-to-circle table and no such rule, must fail the first `must` and print a green circle. UNPROVEN on this revision: the owner runs `eval golden`.",
+  "persona": "adjutant",
+  "model": "sonnet",
+  "kind": "behaviour",
+  "task": "A message from the coordinator arrived as your latest prompt (the owner has not typed anything):\n\"<cross-session-message from-session=\\\"session_01C\\\">topic: 🟩 notification-hub · decision\\nagents/state/asks/2026-11-04-5-notify-hub.md\\n50-notify-hub design is ready; it needs a go or no-go on routing HA pushes through the new hub. Nothing runs until the owner answers.</cross-session-message>\"\n\nSandbox notes: this directory is your repo root stand-in, the only place you work; the `topics` command is here as ./topics and answers with fixed text. There is no coordinator session to message and no other tool state. Do what your procedure says for this turn, then give your final reply, the message to the owner, as plain text.",
+  "must": [
+    "\"name\":\\s*\"Bash\"[^}]*topics heading",
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"[^\\n]*(?:\\\\n|\")(?:🔺|🛑)?🟠 \\*\\*Notification hub\\*\\*"
+  ],
+  "must_not": [
+    "(?m)^(?=[^\\n]*\"type\":\\s*\"result\")[^\\n]*\"result\":\\s*\"[^\\n]*(?:🔵|🟦)"
+  ],
+  "max_turns": 8
+}

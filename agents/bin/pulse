@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""pulse — what keeps coming up in the framework's own logs (spec 80, 80-adjutant-readable part 4). Stdlib, no model calls.
+
+  pulse [--all] [--days 14] [--threshold 3] [--now YYYY-MM-DD] [--repo DIR] [--out FILE] [--stdout]
+
+Reads (never writes): agents/state/drift.log (errors=replace), notes-to-overmind.md after the last `<!-- overmind review` marker,
+agents/state/debriefs/* items 2 (Friction) and 4 (Rules), and the "Drift / friction" section of agents/state/reports/*.md.
+Writes agents/state/pulse.md: recurring patterns of the last N days ranked by count (count, last seen, sources), what is new since the
+previous pulse, and an EMPTY "Suggested fixes" section for the overmind (its body is kept across runs once the overmind writes there).
+Grouping: drift kind plus a normalised message (numbers, ids, hashes, paths, dates dropped; first 8 words); notes/debriefs/reports use
+their source as the kind. A pattern is *recurring* at count >= 2; it *crosses the nudge threshold* at count >= --threshold (default 3).
+By default every hook-ask:* and hook-block:* drift kind (the guard working, not friction) is left out of the ranking, the new list and the nudge;
+one "Guard activity" line gives their total; `--all` ranks them too. A short "By initiative" list counts drift lines per initiative id.
+Free text groups weakly (only the first 8 normalised words must match), so near-duplicates in different words stay apart; the drift kind
+and the initiative id are the reliable keys.
+The last line printed is `nudge: yes (...)` only when a pattern newly crossed the threshold since the previous pulse, else `nudge: no`.
+Exit 0 always (a reader that fails prints a line under "Could not read" and the rest still runs). Docs: agents/README.md.
+"""
+import datetime as dt, os, re, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_REPO = Path(os.environ.get("AGENTS_REPO") or HERE.parent.parent)
+SUG_HEAD = "## Suggested fixes (the overmind's)"
+EMPTY_SUG = "- (empty — the overmind writes here)"
+KEYS_RE = re.compile(r"<!-- pulse-keys\n(.*?)-->", re.S)
+
+
+def read(p):
+    return Path(p).read_text(encoding="utf-8", errors="replace")
+
+
+def norm(text):
+    t = text.lower()
+    t = re.sub(r"https?://\S+", " url ", t)
+    t = re.sub(r"(?:~|/)[\w.\-/~]+", " path ", t)                     # paths
+    t = re.sub(r"\b\d{4}-\d{2}-\d{2}[t ]?[\d:.+-]*", " date ", t)      # dates, timestamps
+    t = re.sub(r"\b(?:session_)?[0-9a-f]{7,}\b", " id ", t)           # hashes, session ids
+    t = re.sub(r"\b\d+[\w.]*\b", " n ", t)                            # numbers
+    words = re.findall(r"[a-z][a-z'\-]+|n\b", t)
+    words = [w for w in words if w not in ("the", "a", "an", "and", "of", "to", "in", "is", "was", "for", "on", "id", "path", "date", "url", "n")]
+    return " ".join(words[:8])
+
+
+def parse_date(s):
+    m = re.search(r"(\d{4})-?(\d{2})-?(\d{2})", s or "")
+    try:
+        return dt.date(int(m[1]), int(m[2]), int(m[3])) if m else None
+    except ValueError:
+        return None
+
+
+def drift_items(repo, bad):
+    try:
+        lines = read(repo / "agents/state/drift.log").splitlines()
+    except OSError as e:
+        bad.append("drift.log: %s" % e.strerror); return
+    for l in lines:
+        parts = [x.strip() for x in l.split(" | ", 3)]
+        d = parse_date(parts[0]) if parts else None
+        if len(parts) < 4 or not d:
+            continue
+        yield ("drift:" + parts[1], parts[3], d, "drift.log", parts[2])
+
+
+def last_marker_split(text):
+    ms = list(re.finditer(r"<!--\s*overmind review[^\n]*-->", text))
+    return text[ms[-1].end():] if ms else text
+
+
+def note_items(repo, bad):
+    try:
+        text = read(repo / "agents/state/notes-to-overmind.md")
+    except OSError as e:
+        bad.append("notes-to-overmind.md: %s" % e.strerror); return
+    for l in last_marker_split(text).splitlines():
+        m = re.match(r"- (\d{4}-\d{2}-\d{2}) \(([^)]*)\) — (.*)", l)
+        if m:
+            yield ("note", m[3][:400], parse_date(m[1]), "notes (%s)" % m[2])
+
+
+def debrief_items(repo, bad):
+    d = repo / "agents/state/debriefs"
+    if not d.is_dir():
+        return
+    for f in sorted(d.iterdir()):
+        try:
+            text = read(f)
+        except OSError as e:
+            bad.append("%s: %s" % (f.name, e.strerror)); continue
+        date = parse_date(f.name)
+        role = re.sub(r"^\d{4}-\d{2}-\d{2}-|-[0-9a-f]{8}\.md$", "", f.name)
+        for m in re.finditer(r"^([24])\.\s+(.*?)(?=^\d\.\s|\Z)", text, re.S | re.M):
+            body = re.sub(r"^\*\*\w+\.\*\*\s*", "", m[2].strip())
+            if body and not re.match(r"(?i)nothing\.?$", body):
+                yield ("debrief:" + ("friction" if m[1] == "2" else "rules"), body[:400], date, "debrief %s" % role)
+
+
+def report_items(repo, bad):
+    d = repo / "agents/state/reports"
+    if not d.is_dir():
+        return
+    for f in sorted(d.glob("*.md")):
+        try:
+            text = read(f)
+        except OSError as e:
+            bad.append("%s: %s" % (f.name, e.strerror)); continue
+        m = re.search(r"^##+ *Drift\s*/\s*friction[^\n]*\n(.*?)(?=^##+ |\Z)", text, re.S | re.M)
+        if not m:
+            continue
+        date = parse_date(f.name) or dt.date.fromtimestamp(f.stat().st_mtime)
+        for l in m[1].splitlines():
+            l = l.strip().lstrip("-*• ").strip()
+            if len(l) > 12 and not re.match(r"(?i)(none|nothing|n/a|\(none\))\b", l):
+                yield ("report:friction", l[:400], date, "report %s" % re.sub(r"-\d{8}.*$|\.md$", "", f.name))
+
+
+GUARD_PREFIXES = ("drift:hook-ask:", "drift:hook-block:")
+
+
+def is_guard(kind):
+    return kind.startswith(GUARD_PREFIXES)
+
+
+def by_initiative(items, since):
+    c = {}
+    for it in items:
+        kind, d = it[0], it[2]
+        if len(it) > 4 and d and d >= since and not is_guard(kind) and it[4] not in ("-", ""):
+            c[it[4]] = c.get(it[4], 0) + 1
+    return sorted(c.items(), key=lambda x: (-x[1], x[0]))
+
+
+def group(items, since, skip=False):
+    g = {}
+    for kind, text, d, src, *_ in items:
+        if d is None or d < since or (skip and is_guard(kind)):
+            continue
+        key = kind + " :: " + norm(text)
+        e = g.setdefault(key, {"kind": kind, "n": 0, "last": d, "srcs": {}, "text": text, "ex": d})
+        e["n"] += 1
+        if d >= e["last"]:
+            e["last"], e["text"] = d, text
+        e["srcs"][src] = e["srcs"].get(src, 0) + 1
+    return g
+
+
+def short(t, n=110):
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"/home/agent/sessions/(?:infra/)?|agents/state/", "", t)
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+
+
+def prev_state(out):
+    try:
+        text = read(out)
+    except OSError:
+        return {}, EMPTY_SUG
+    keys = {}
+    m = KEYS_RE.search(text)
+    if m:
+        for l in m[1].splitlines():
+            k, _, n = l.rpartition("\t")
+            if k and n.isdigit():
+                keys[k] = int(n)
+    sug = EMPTY_SUG
+    if SUG_HEAD in text:
+        body = text.split(SUG_HEAD, 1)[1].split("<!-- pulse-keys", 1)[0].strip("\n")
+        if body.strip():
+            sug = body
+    return keys, sug
+
+
+def render(g, prev, sug, now, days, thr, guard=0, inits=()):
+    rec = sorted((e for e in g.values() if e["n"] >= 2), key=lambda e: (-e["n"], -e["last"].toordinal()))
+    new = [(k, e) for k, e in g.items() if k not in prev and e["n"] >= 1]
+    crossed = [(k, e) for k, e in g.items() if e["n"] >= thr and prev.get(k, 0) < thr]
+    L = ["# Framework pulse", "", "As of %s · last %d days · %d patterns seen, %d recurring (2+), %d at %d+." % (
+        now, days, len(g), len(rec), sum(1 for e in g.values() if e["n"] >= thr), thr), ""]
+    L += ["## New since the previous pulse", ""]
+    newr = sorted(new, key=lambda x: (-x[1]["n"], -x[1]["last"].toordinal()))[:8]
+    if not prev:
+        L += ["- (first pulse: everything is new; showing the top recurring below)"]
+    elif newr:
+        L += ["- %d× %s — %s" % (e["n"], k.split(" :: ")[0], short(e["text"], 90)) for k, e in newr]
+        if len(new) > len(newr):
+            L.append("- …and %d more single sightings" % (len(new) - len(newr)))
+    else:
+        L.append("- Nothing new.")
+    L += ["", "## Keeps coming up (ranked)", ""]
+    if guard:
+        L += ["Guard activity (hook asks and blocks): %d in %d days, not ranked (`--all` shows them)." % (guard, days), ""]
+    for e in rec[:12]:
+        srcs = ", ".join("%s%s" % (s, " ×%d" % n if n > 1 else "") for s, n in sorted(e["srcs"].items(), key=lambda x: -x[1])[:3])
+        L += ["**%d× %s**" % (e["n"], e["kind"]), short(e["text"]), "last %s · %s" % (e["last"].isoformat(), srcs), ""]
+    if not rec:
+        L += ["Nothing repeated in the window.", ""]
+    if inits:
+        L += ["## By initiative (drift lines)", ""] + ["- %s: %d" % (i, n) for i, n in inits[:5]] + [""]
+    L += [SUG_HEAD, "", sug, ""]
+    L += ["## Nudge", "", ("Newly at %d+: " % thr + "; ".join("%d× %s" % (e["n"], short(e["text"], 50)) for k, e in crossed[:3])) if crossed else "Nothing newly crossed the threshold.", ""]
+    L += ["<!-- pulse-keys"] + ["%s\t%d" % (k, e["n"]) for k, e in g.items()] + ["-->", ""]
+    return "\n".join(L), crossed
+
+
+def main(argv):
+    days, thr, now, repo, out, to_stdout, show_all = 14, 3, dt.date.today(), DEFAULT_REPO, None, False, False
+    it = iter(argv)
+    for a in it:
+        try:
+            if a == "--days": days = int(next(it))
+            elif a == "--threshold": thr = int(next(it))
+            elif a == "--now": now = dt.date.fromisoformat(next(it))
+            elif a == "--repo": repo = Path(next(it))
+            elif a == "--out": out = Path(next(it))
+            elif a == "--stdout": to_stdout = True
+            elif a == "--all": show_all = True
+            else: raise ValueError(a)
+        except (ValueError, StopIteration):
+            print(__doc__); return 2 if a not in ("-h", "--help") else 0
+    out = out or repo / "agents/state/pulse.md"
+    bad, items = [], []
+    for fn in (drift_items, note_items, debrief_items, report_items):
+        items.extend(fn(repo, bad))
+    since = now - dt.timedelta(days=days)
+    g = group(items, since, not show_all)
+    guard = 0 if show_all else sum(e["n"] for e in group(items, since).values() if is_guard(e["kind"]))
+    prev, sug = prev_state(out)
+    text, crossed = render(g, prev, sug, now.isoformat(), days, thr, guard, by_initiative(items, since))
+    if bad:
+        text = text.replace("<!-- pulse-keys", "## Could not read\n\n" + "\n".join("- " + b for b in bad) + "\n\n<!-- pulse-keys", 1)
+    if to_stdout:
+        print(text)
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp"); tmp.write_text(text, encoding="utf-8"); os.replace(tmp, out)
+        print("pulse: wrote %s (%d patterns, %d recurring)" % (out, len(g), sum(1 for e in g.values() if e["n"] >= 2)))
+    print("nudge: yes (%d newly at %d+)" % (len(crossed), thr) if crossed else "nudge: no")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

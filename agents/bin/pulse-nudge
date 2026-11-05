@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# pulse-nudge — the weekly framework-pulse nudge (80-adjutant-readable). Runs agents/bin/pulse; ONLY when its last line is `nudge: yes`
+# (a pattern newly at 3+ since the previous pulse) sends ONE notification through agents/bin/notify, whose target is hard-coded to
+# The owner's own phone (no option to change it; the no-sends rule — never another device, never a broadcast). The text is counts only, built here
+# from pulse's `nudge:` line; no log text is quoted. notify's own daily budget applies (over budget it defers, exit 0).
+# PULSE_NOTIFY overrides the notify path for tests only. Exit 0 unless pulse itself fails.
+set -u
+here=$(dirname "$(readlink -f "$0")")
+out=$("$here/pulse" "$@") || { echo "pulse-nudge: pulse failed" >&2; exit 1; }
+echo "$out"
+last=$(printf '%s\n' "$out" | tail -n 1)
+case "$last" in
+  "nudge: yes ("*)
+    n=$(printf '%s' "$last" | sed -n 's/^nudge: yes (\([0-9]*\) newly.*/\1/p')
+    "${PULSE_NOTIFY:-$here/notify}" --channel info "Framework pulse" "${n:-Some} framework pattern(s) newly repeating 3+ times. Open the board's pulse section or agents/state/pulse.md." ;;
+  *) : ;;
+esac

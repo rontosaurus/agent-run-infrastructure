@@ -11,6 +11,8 @@ starts `* ADJ` / `* LORD`; that star's field 3 (the CLI session id) is the `sess
 pid is alive (no field 3 = not live; liveness is by id, never by title). attribution: the commit that ADDED the
 file on main touches only that one file and its subject starts `handoff:` (agents/bin/handoff makes it so), and when `origin/main`
 exists that commit is reachable from it.
+Takeover (2026-11-04): `from:` may instead equal field 1 of star-ADJ.prev (the replaced ADJ star, written by agents/bin/star with the epoch it was saved on
+line 2) while that is under 12 h old; liveness is then the CURRENT star-ADJ's session.
 Env: AGENTS_REPO (default the live clone), HANDOFF_AGENTS_JSON=<file> substitutes the agents listing (tests).
 A working-tree copy never counts: only the committed blob is read, so an overseer dropping a file in the clone proves nothing.
 """
@@ -69,6 +71,22 @@ def _front(text):
             if sep:
                 fm[k.strip()] = v.strip()
     return fm
+
+
+PREV_WINDOW = 12 * 3600   # seconds star-ADJ.prev stays honoured after a takeover wrote it
+
+
+def _prev(r):
+    """star-ADJ.prev = the replaced star line, then a second line with the epoch seconds it was saved; None when absent, unreadable or older than 12 h."""
+    try:
+        ls = (r / "agents/state/sessions" / "star-ADJ.prev").read_text().splitlines()
+        at = int(ls[1].strip())
+        f = ls[0].split("\t")
+    except (OSError, IndexError, ValueError):
+        return None
+    if not (0 <= time.time() - at <= PREV_WINDOW) or len(f) < 2 or not f[0].strip():
+        return None
+    return f
 
 
 def _star(r, name):
@@ -140,6 +158,11 @@ def _check_inner(path):
         f = _star(r, name)
         if f and f[0].strip() == src and f[1].startswith(tag):
             cli.append(f[2].strip() if len(f) > 2 else "")
+    if not cli:   # 2026-11-04: a takeover (agents/bin/star) saves the replaced ADJ star in star-ADJ.prev; its handoffs stay good for 12 h
+        prev = _prev(r)
+        cur = _star(r, "star-ADJ")
+        if prev and prev[0].strip() == src and prev[1].startswith("* ADJ") and cur and cur[1].startswith("* ADJ") and len(cur) > 2:
+            cli.append(cur[2].strip())   # liveness is the CURRENT adjutant's: the replaced session is gone by definition
     if not cli:
         return False, f"{rel}: from: {src} is not the session in star-ADJ / star-LORD", fm
     try:

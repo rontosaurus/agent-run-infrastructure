@@ -24,7 +24,35 @@ def headless(text):
 
 class Prompts(unittest.TestCase):
     def test_adjutant_size(self):
-        self.assertLessEqual(os.path.getsize(os.path.join(AG, "prompts/adjutant.md")), 6800)   # was 6656; review 15 added the inbox clause to wake step 6 (+155 B) — the overmind may cut instead
+        self.assertLessEqual(os.path.getsize(os.path.join(AG, "prompts/adjutant.md")), 8800)   # was 6656 (7600 at review 15; 80-strategist-active added the guidance line and the reconcile-age check to wake step 3, +~270 B); review 15 added the inbox clause to wake step 6 (+155 B) — the overmind may cut instead
+
+    def test_adjutant_reads_its_message_rules(self):   # rules that must hold live in adjutant.md; prompts/adjutant-messages.md is detail, read at wake step 2
+        a = read("prompts/adjutant.md")
+        wake = a.split("## On wake")[1].split("\n3. ")[0]
+        self.assertIn("agents/prompts/adjutant-messages.md", wake)
+        rep = a.split("## Reporting to the owner")[1].split("## Before you stop")[0]
+        for need in ("adjutant-messages.md", "**INCIDENT|BLOCKED|NEEDS YOU|FYI**", "agents/bin/topics heading <name|id> [update|proposal|ending]", "never pick colour or glyph by hand", "`proposal` (🔺) if he must decide", "`ending` (🛑)", "never a square", "exactly `·`", "no foot", "Never `·` for a decision, concern, incident, denial, verify FAIL",
+                     "*Needs the owner* report", "it is FYI", "🧑‍🔧 worker", "🔮 Oracle (strategist)", "🧑‍⚕️ on-call"):
+            self.assertIn(need, rep)
+        self.assertIn("digest now, or they carry to the next wake via `rehydrate`", a.split("## Before you stop")[1])
+        self.assertNotIn("🛠", a)
+        m = read("prompts/adjutant-messages.md")
+        for need in ("exactly `·`", "topics hold", "note-to-overmind", "`🔧`", "Also in flight", "he is waiting on", "One note per pattern per session"):
+            self.assertIn(need, m)
+        for icon in ("🧑‍🔧", "🧑‍⚕️", "🟥→🔴", "🟦→🔵", "INCIDENT|BLOCKED"):   # the icon table and mapping live in adjutant.md only
+            self.assertNotIn(icon, m)
+        self.assertLessEqual(len(m.encode()), 3600)
+        self.assertNotIn("\n|", m)   # no table in the rules' own examples
+
+    def test_coordinator_logs_framework_flags(self):
+        c = read("prompts/coordinator.md")
+        flags = c.split("### Framework flags")[1].split("###")[0]
+        self.assertIn("agents/bin/note-to-overmind", flags)
+        self.assertIn("One note per pattern per session, naming a path", flags)
+        self.assertNotIn("yours or a peer", flags)
+        import re as _re
+        self.assertIn('"note-to-overmind": ["<text>"]', read("hooks/role-guard.py"))   # the guard already allows it: no guard change
+        self.assertIn("| `note-to-overmind` | `note-to-overmind <text>` |", read("README.md"))
 
     def test_adjutant_keeps_handoff_and_topics(self):
         t = read("prompts/adjutant.md")

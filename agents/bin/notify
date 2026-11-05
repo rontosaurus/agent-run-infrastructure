@@ -2,13 +2,20 @@
 # notify — one phone (renamed from `push` 2026-10-26: it reads as git push; `push` is a deprecated shim) notification to the owner (added 2026-10-01, overmind with owner: the DESK pushes
 # when an ask arrives). The target is HARD-CODED to notify.mobile_app_owner_phone (the owner's phone);
 # there is no option to change it (CLAUDE.md: second_phone is a household member, notify.notify broadcasts).
-# The HA token is read from k8s Secret monitoring/example-secret in-process and never printed.
+# PATH (step 1 of the hub migration, 50-notify-hub, docs/notify-hub.md §7): PUBLISH TO THE HUB FIRST (topic = channel: asks | info), via the shared
+# helper agents/lib/ntfy_publish.sh; only when the hub fails (no token, unreachable, anything but 200 after one retry) fall back to the HA push — ONE path per
+# notice, never both. Each fallback adds a line to runs/notify-fallback.log. No --channel => topic `info` (the quiet channel; see docs/phone-notifications.md §2d).
+# `--channel alerts` STAYS ON THE HA PUSH and never publishes to the hub, until WireGuard is always on (the owner 2026-11-04: "Keep alerts on HA"): a hub notice only
+# reaches a phone that can reach the hub, so an alert would wait while notify reported success. Its HA failure exits 1, with no hub attempt.
+# Flag back to HA: `touch runs/notify-ha-only` skips the hub for every caller, timers included (`rm` to return); NOTIFY_HUB=off does the same for one process.
+# Tokens, read in-process and never printed: hub = k8s Secret notify-hub/pub-notify-token (restricted identity, k8s/notify-hub/publisher-rbac.yaml);
+# HA = monitoring/example-secret. The hub token reaches curl on stdin only. Hub priorities: alerts 5 (unused while alerts stay on HA), asks 4, info 3 (distinct Android channels in the ntfy app).
 #
 # usage: agents/bin/notify [--channel <name>] [--dry-run] "<title>" "<message>" [<url>]
 #   <url>      tap target -> data.clickAction. Must be https:// on an allow-list host (claude.ai,
 #              infra.example and *.infra.example); anything else is refused.
-#   --channel  Android notification channel (asks | alerts | info); default none (HA's own default).
-#   --dry-run  print the JSON body that would be POSTed and exit; no token read, no network.
+#   --channel  asks | info = the hub topic and the HA Android channel; alerts = the HA push only; default none = hub topic `info`, HA's own default channel on the fallback.
+#   --dry-run  print the HA-fallback JSON body on stdout (unchanged) and the hub plan on stderr, then exit; no token read, no network.
 # (url + --channel added 2026-10-02, initiative 50-notify-tap-targets.)
 # Daily budget (80-status-owner r2, 2026-10-25): at most PUSH_BUDGET (default 5, ROUTING §7) sent per America/Chicago day, counted in
 # agents/state/runs/push-count-<date>. `--channel alerts` is exempt. Over budget the push is NOT sent: it is appended to
@@ -18,7 +25,8 @@ export LC_ALL=C   # the URL regex below is the security check: ASCII ranges only
 # headless callers (recipes-daily.timer) have no KUBECONFIG, so kubectl fell back to root's k3s.yaml and the
 # token read failed — recipes digests 10-21 and 10-22 never pushed (same fix as agents/bin/tick, 10-19)
 export KUBECONFIG=${KUBECONFIG:-/home/agent/.kube/config}
-. "$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh"; agent_kube_env force   # 80-fv-rbac: only needs get secret/example-secret → the restricted identity for every caller
+. "$(dirname "$(readlink -f "$0")")/../lib/kubeenv.sh"; agent_kube_env force   # 80-fv-rbac: only needs get secret/example-secret and notify-hub/pub-notify-token → the restricted identity for every caller
+. "$(dirname "$(readlink -f "$0")")/../lib/ntfy_publish.sh"
 usage() { echo "usage: notify [--channel asks|alerts|info] [--dry-run] <title> <message> [<https-url>]" >&2; exit 2; }
 chan="" dry=0 pos=()
 while [ $# -gt 0 ]; do
@@ -55,7 +63,13 @@ if url: d["clickAction"] = url
 if chan: d["channel"] = chan
 if d: b["data"] = d
 print(json.dumps(b))' "${pos[0]}" "${pos[1]}" "$chan" "$url")
-if [ "$dry" = 1 ]; then echo "$body"; exit 0; fi
+case "$chan" in alerts) topic=alerts prio=5 ;; asks) topic=asks prio=4 ;; *) topic=info prio=3 ;; esac   # no --channel => info (quiet)
+if [ "$dry" = 1 ]; then
+  echo "$body"
+  if [ "$chan" = alerts ]; then echo "notify: hub plan: none, alerts stay on the HA push (HA body on stdout; nothing sent)" >&2
+  else echo "notify: hub plan: POST http://203.0.113.11:8080/$topic priority=$prio click=${url:-none} (HA fallback body on stdout; nothing sent)" >&2; fi
+  exit 0
+fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 sdir=${PUSH_STATE_DIR:-$ROOT/agents/state/runs}; mkdir -p "$sdir"
 budget=${PUSH_BUDGET:-5}; day=$(TZ=America/Chicago date +%F)
@@ -72,13 +86,37 @@ if [ "$chan" != alerts ] && [ "$n" -ge "$budget" ]; then
   exit 0
 fi
 HA=http://192.0.2.235:8123
-kerr=$(mktemp); trap 'rm -f "$kerr"' EXIT
-tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' 2>"$kerr" | base64 -d | tr -d '[:space:]') || { cat "$kerr" | agent_rbac_hint >&2; echo "notify: cannot read monitoring/example-secret" >&2; exit 1; }
-[ -n "$tok" ] || { echo "notify: no token in monitoring/example-secret" >&2; exit 1; }
-code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
-  -H @<(printf 'Authorization: Bearer %s\n' "$tok") -H 'Content-Type: application/json' \
-  -d "$body" "$HA/api/services/notify/mobile_app_owner_phone")
-unset tok
-[ "$code" = 200 ] || { echo "notify: HA returned $code" >&2; exit 1; }
+how=""; why=""; pinned=""   # pinned: why this notice goes straight to HA, not a fallback
+if [ "$chan" = alerts ]; then pinned="alerts stay on HA"
+elif [ -e "$sdir/notify-ha-only" ]; then pinned="notify-ha-only"
+elif [ "${NOTIFY_HUB:-on}" = off ]; then pinned="NOTIFY_HUB=off"
+fi
+if [ -z "$pinned" ]; then
+  herr=$(mktemp); trap 'rm -f "$herr"' EXIT
+  if ntfy_publish "$topic" "${pos[0]}" "${pos[1]}" "$url" "$prio" 0 2>"$herr"; then how="hub, topic $topic"
+  else
+    rc=$?; why=$(tr -d '\n' < "$herr" | cut -c1-200)
+    [ "$rc" = 1 ] || { echo "notify: hub failed ($why) and this notice has no fallback (rc $rc)" >&2; exit 1; }
+    printf '%s rc=%s %s %s\n' "$(date -Is)" "$rc" "$topic" "$why" >> "$sdir/notify-fallback.log"
+    echo "notify: hub failed ($why) — falling back to the HA push" >&2
+  fi
+fi
+if [ -z "$how" ]; then
+  if [ "${AGENTS_TEST:-}" = 1 ] && [ -n "${NOTIFY_HA_URL:-}" ]; then   # tests only: a local stub, never with a real token; the service path below is fixed
+    { [[ "$NOTIFY_HA_URL" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] && [ -n "${NOTIFY_HA_TOKEN:-}" ]; } || { echo "notify: NOTIFY_HA_URL needs a loopback URL and NOTIFY_HA_TOKEN" >&2; exit 1; }
+    HA=$NOTIFY_HA_URL
+  fi
+  kerr=$(mktemp); trap 'rm -f "$kerr" "${herr:-}"' EXIT
+  if [ "${AGENTS_TEST:-}" = 1 ] && [ -n "${NOTIFY_HA_TOKEN:-}" ]; then tok=$NOTIFY_HA_TOKEN
+  else tok=$(kubectl -n monitoring get secret example-secret -o jsonpath='{.data.token}' 2>"$kerr" | base64 -d | tr -d '[:space:]') || { cat "$kerr" | agent_rbac_hint >&2; echo "notify: cannot read monitoring/example-secret" >&2; exit 1; }
+  fi
+  [ -n "$tok" ] || { echo "notify: no token in monitoring/example-secret" >&2; exit 1; }
+  code=$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
+    -H @<(printf 'Authorization: Bearer %s\n' "$tok") -H 'Content-Type: application/json' \
+    -d "$body" "$HA/api/services/notify/mobile_app_owner_phone")
+  unset tok
+  [ "$code" = 200 ] || { echo "notify: HA returned $code" >&2; exit 1; }
+  if [ -n "$pinned" ]; then how="HA, $pinned"; else how="HA fallback, hub: $why"; fi
+fi
 [ "$chan" = alerts ] || echo $((n + 1)) > "$cnt"
-echo "notify: sent to owner_phone"
+echo "notify: sent to owner_phone ($how)"

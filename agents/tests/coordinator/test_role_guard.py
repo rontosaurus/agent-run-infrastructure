@@ -1,6 +1,6 @@
 """Role guard (80-coordinator-live §4): the gate cases, role.sh and handoff.py on fixtures.
    python3 -m unittest agents/tests/coordinator/test_role_guard.py"""
-import json, os, re, shutil, subprocess, tempfile, unittest
+import json, os, re, shutil, subprocess, tempfile, time, unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.."))
 EVAL = os.path.join(ROOT, "agents/bin/eval")
@@ -350,6 +350,38 @@ class HandoffCheck(Fixture):
     def test_dead_adjutant(self):
         self.ready(status="dead")
         self.assertEqual(self.check().returncode, 1)
+
+    def prev(self, line="adj-1\t* ADJ - old\tcli-old\n", age=3600):   # star-ADJ.prev: the replaced star, then the epoch it was saved
+        self.put("agents/state/sessions/star-ADJ.prev", f"{line}{int(time.time()) - age}\n")
+
+    def takeover(self, age):   # the handoff says from: adj-1; the star is now adj-2 (live cli-new); adj-1 is in .prev
+        self.ready(f3="\tcli-new", sid="cli-new")
+        self.put("agents/state/sessions/star-ADJ", "adj-2\t* ADJ - new\tcli-new\n")
+        self.prev(age=age)
+
+    def test_takeover_previous_star_in_window_counts(self):
+        self.takeover(age=11 * 3600)
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_takeover_previous_star_expired_does_not(self):
+        self.takeover(age=13 * 3600)
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not the session in star-ADJ", r.stderr)
+
+    def test_takeover_previous_star_still_needs_a_live_current_adjutant(self):
+        self.takeover(age=3600)
+        self.agents([{"name": "* ADJ - new", "status": "dead", "sessionId": "cli-new"}])
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_takeover_previous_star_for_another_id_does_not_count(self):
+        self.takeover(age=3600)
+        self.prev(line="adj-0\t* ADJ - old\tcli-old\n")
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_current_star_still_counts_without_a_prev_file(self):
+        self.ready()
+        self.assertEqual(self.check().returncode, 0)
 
     def test_lord_title_counts(self):
         self.ready(title="* LORD - t", f3="\tcli-lord", sid="cli-lord")

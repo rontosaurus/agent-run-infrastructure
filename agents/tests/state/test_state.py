@@ -96,6 +96,40 @@ class Rehydrate(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class RehydrateStrategist(unittest.TestCase):
+    """80-strategist-active: next.md (with its hold bullet) and the (nobody) rows reach the adjutant through rehydrate, inside the 6000 B budget."""
+    def view(self, nobody_rows=1, hold="stop re-asking the restore drill"):
+        d = tempfile.mkdtemp(prefix="state-rh2-")
+        self.addCleanup(shutil.rmtree, d, True)
+        shutil.copy(FIX, os.path.join(d, "overlord.md"))
+        open(os.path.join(d, "next.md"), "w").write("updated 2026-11-04 19:27 CT\n- now · records pull tonight\n- on deck · subscription-site cookie\n- week · power recovery\n- hold · %s\n" % hold)
+        rows = "".join("| %d | at-pc | datastore commit %d %s | G1; unblocks the alarm | (nobody) | 10-29 | asks/x |\n" % (n + 1, n, "x" * 300) for n in range(nobody_rows))
+        open(os.path.join(d, "priorities.md"), "w").write("re-ranked 2026-11-04 19:20 CT\n\n| # | slot | what | why | next (who) | since | source |\n|---|---|---|---|---|---|---|\n" + rows +
+                                                          "| 9 | tap | pull | G6 | run it (the owner) | 11-02 | ask #71 |\n")
+        r = sh(os.path.join(BIN, "rehydrate"), "--state", d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLessEqual(len(r.stdout.encode()), 6000)
+        return r.stdout
+
+    def test_next_and_nobody_lines(self):
+        out = self.view()
+        self.assertIn("NEXT  now · records pull tonight | on deck · subscription-site cookie | week · power recovery | hold · stop re-asking the restore drill", out)
+        self.assertIn("NOBODY (1)  #1 datastore commit 0", out)
+        self.assertNotIn("pull (", out.split("NOBODY")[1].split("\n")[0])   # a (the owner) row is not listed
+
+    def test_budget_holds_with_many_unowned_rows(self):
+        out = self.view(nobody_rows=9)
+        self.assertIn("NOBODY (9)", out)
+        self.assertIn("NEXT  ", out)
+
+    def test_no_files_no_lines(self):
+        d = tempfile.mkdtemp(prefix="state-rh3-")
+        self.addCleanup(shutil.rmtree, d, True)
+        shutil.copy(FIX, os.path.join(d, "overlord.md"))
+        out = sh(os.path.join(BIN, "rehydrate"), "--state", d).stdout
+        self.assertNotIn("NEXT  ", out); self.assertNotIn("NOBODY", out)
+
+
 class SizeCaps(unittest.TestCase):
     def test_pass_fail_and_one_byte_over(self):
         d = tempfile.mkdtemp(prefix="state-caps-")

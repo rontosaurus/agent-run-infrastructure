@@ -13,7 +13,9 @@ in="$(cat)"
 tp="$(printf '%s' "$in" | jq -r '.transcript_path // empty')"
 sid="$(printf '%s' "$in" | jq -r '.session_id // empty')"
 [ -n "$tp" ] && [ -f "$tp" ] && [ -n "$sid" ] || exit 0
-last="$(tac "$tp" | grep -m1 '"type":"assistant".*"usage"' | jq -c 'select(.isSidechain != true)' 2>/dev/null)"
+# Select on parsed JSON, not field order (transcript lines put "message" before "type"): bound to the
+# last 400 "usage" lines, then the newest main-chain assistant line that carries .message.usage.
+last="$(tac "$tp" | grep -m400 '"usage"' | jq -c 'select(.type=="assistant" and .isSidechain!=true and (.message.usage|type)=="object")' 2>/dev/null | head -n1)"
 [ -n "$last" ] || exit 0
 ctx=$(printf '%s' "$last" | jq '.message.usage | (.input_tokens//0)+(.cache_read_input_tokens//0)+(.cache_creation_input_tokens//0)')
 ts=$(printf '%s' "$last" | jq -r '.timestamp // empty')

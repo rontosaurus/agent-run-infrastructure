@@ -24,6 +24,7 @@ import pipelines_romm  # noqa: E402
 import topics_reg  # noqa: E402  (agents/lib/topics_reg.py — the topic register; squares on cards, asks and agent rows)
 import pipelines  # noqa: E402  (agents/lib/pipelines.py + pipelines_romm.py — the Pipelines block; every source read-only)
 import inbox  # noqa: E402  (agents/lib/inbox.py — asks addressed to the adjutant/overmind, reused with `eval` E-04)
+from guardcheck import GUARD_FILES, stale_guard  # noqa: E402,F401
 
 DEFAULT_REPO = "/home/agent/framework"
 EXPECTED = {
@@ -441,6 +442,7 @@ def read_framework(st, now, h3):
     return scrub_any(out, h3)
 
 
+
 def read_review(st, now, h3):
     """What the overmind board (adjutant-board mod, 80-adjutant-mod) and the adjutant's deny warning draw. Never raises.
     Counts, dates and one short gates line only: no drift message text, no paths. Every string is scanned.
@@ -633,6 +635,19 @@ def read_regular(path, cap=65536):
             return fh.read(cap)
     except OSError:
         return None
+
+
+def read_pulse(st):
+    """agents/state/pulse.md (agents/bin/pulse) -> {as_of, top: [three 'N× kind: text' lines], new, nudge} or None when absent."""
+    txt = read_regular(os.path.join(st, "pulse.md"))
+    if not txt:
+        return None
+    asof = re.search(r"^As of (.+)$", txt, re.M)
+    body = txt.split("## Keeps coming up (ranked)", 1)[-1].split("## Suggested fixes", 1)[0]
+    top = [(a + ": " + shorten(b.strip(), 90)) for a, b in re.findall(r"^\*\*(\d+× [^*]+)\*\*\n([^\n]+)", body, re.M)][:3]
+    nw = txt.split("## New since the previous pulse", 1)[-1].split("##", 1)[0]
+    nudge = txt.split("## Nudge", 1)[-1].split("<!--", 1)[0].strip()
+    return {"as_of": shorten(asof[1], 100) if asof else "", "top": top, "new": len(re.findall(r"^- \d+×", nw, re.M)), "nudge": shorten(nudge, 160)}
 
 
 def md_sections(text):
@@ -985,6 +1000,10 @@ def build(repo, now, agents=None):
         r["_anchor"] = resolve_source(r["source"], anchors)
     strat = scrub_strategist(strat, h3)
     review, alarms = read_review(st, now, h3)
+    try:
+        alarms["stale_guard"] = stale_guard(repo, os.environ.get("BOARD_HOOKS_DIR") or os.path.join(CLAUDE_HOME, "hooks"))
+    except Exception:  # noqa: BLE001  (an alarm must never stop the render)
+        alarms["stale_guard"] = []
     tps = []
     try:
         tps = topics_reg.read(repo)
@@ -1004,7 +1023,7 @@ def build(repo, now, agents=None):
         "ceiling_binding": binding_ceiling(unatt_ceiling, live_ceiling), "held_handoffs": held_handoffs(st),
         "oldest_ask": oldest_ask(parsed["tables"]["Ask the owner"], now), "plan": plan_with_extra(st, now),
         "errors": errors, "cards": cards, "strategist": strat, "triage": tri, "agents": agents,
-        "framework": read_framework(st, now, h3), "review": review, "alarms": alarms,
+        "framework": read_framework(st, now, h3), "pulse": read_pulse(st), "review": review, "alarms": alarms,
     }, files
 
 
@@ -1343,6 +1362,16 @@ def tri_card(c):
         " ".join(meta), link)
 
 
+def render_pulse(m):
+    """A short section: what keeps coming up in the framework's logs (pulse.md). Empty string when no pulse has run."""
+    pu = m.get("pulse")
+    if not pu:
+        return ""
+    li = "".join("<li>%s</li>" % html.escape(x) for x in pu["top"]) or "<li>nothing repeated</li>"
+    return ('<section class="pulse"><h2>Framework pulse <small>%s · %d new</small></h2><ul>%s</ul><div class="empty">%s</div></section>'
+            % (html.escape(pu["as_of"]), pu["new"], li, html.escape(pu["nudge"])))
+
+
 def render_triage(m):
     t = m.get("triage") or {"cards": [], "counts": {"waiting": 0, "underway": 0, "idle": 0}, "idle_days": triage.IDLE_DAYS}
     cs, cnt = t["cards"], t["counts"]
@@ -1402,6 +1431,7 @@ def render_html(m):
     nl, panes = render_strategist(m)
     p.append(nl)
     p.append(render_triage(m))
+    p.append(render_pulse(m))
     p.append(render_agents(m))
     p.append(render_pipelines(m))
     p.append('<div class="cols">')
@@ -1513,14 +1543,15 @@ function distil(d){
   plan:p&&typeof p==='object'?'5h '+pct(p.five_hour)+' · 7d '+pct(p.seven_day):'',
   arc:arr(s.arc).filter(function(a){return a&&typeof a==='object'&&a.alarms&&a.alarms!=='—'}).map(function(a){return txt(a.spec)+' '+txt(a.alarms)}),
   strat:sg?{run:txt(sg.last_run),ok:txt(sg.last_ok),rc:typeof sg.rc==='number'?sg.rc:null,mode:txt(sg.mode).replace(/[^a-z-]/g,'')}:null,
+  stale:arr(d.alarms&&d.alarms.stale_guard).map(txt).filter(Boolean),
   coord:co?{pend:num(co.pending),asks:num(co.asks),at:num(co.last_epoch),ibn:num(co.inbox_unclaimed),ibd:num(co.inbox_oldest_days)}:null,
   foot:tx(d.foot),errors:arr(d.errors).length}}
 function alarms(b,nowS){var o=[],ra=nowS-b.epoch;
  if(b.epoch&&ra>STALE)o.push(['error','✖ board stale '+age(ra)+' — the render timer on node1 is not running']);
  if(b.errors)o.push(['warning','▲ board could not parse '+b.errors+' row(s) of overlord.md']);
- if(b.open>WIP_I||b.asks>WIP_A)o.push(['warning','▲ WIP '+b.open+'/'+WIP_I+' initiatives · '+b.asks+'/'+WIP_A+' asks']);
  if(b.arc.length)o.push(['warning','▲ arc · '+b.arc.join(' · ')]);
  if(b.nextH>36)o.push(['warning','▲ next.md is '+Math.round(b.nextH)+' h old']);
+ if(b.stale.length)o.push(['error','✖ installed guard differs from the repo ('+b.stale.join(', ')+') — agents/bin/install is the owner\\'s hand']);
  if(b.strat&&b.strat.rc!==null&&b.strat.rc!==0)o.push(['error','✖ strategist '+(b.strat.mode||'run')+' failed (rc '+b.strat.rc+') at '+hm(b.strat.run)]);
  return o}
 function adj(){if(!ag)return null;for(var i=0;i<ag.work.length;i++)if(ag.work[i].role==='ADJ')return ag.work[i];return null}
@@ -1580,7 +1611,7 @@ function draw(){
  drawFw(root,b,nowS);drawAg(root,nowS);drawPl(root,nowS);foot(b)}
 function foot(b){
  var f=$('ft');f.textContent='';var d=el('div','r d');f.appendChild(d);
- if(b){var parts=['tick · '+b.tick,'ran '+b.acts,'asks '+b.asks,'open '+b.open,b.ceil,b.plan].filter(Boolean);d.textContent=parts.join(' · ')}else d.textContent='tick · —';
+ if(b){var parts=['tick · '+b.tick,'ran '+b.acts,'asks '+b.asks+'/'+WIP_A,'open '+b.open+'/'+WIP_I,b.ceil,b.plan].filter(Boolean);d.textContent=parts.join(' · ')}else d.textContent='tick · —';
  if(ag&&ag.today&&ag.today.plan&&!(b&&b.plan))d.textContent+=' · '+ag.today.plan;full(d);link(f,BOARD,'board','btn b')}
 function poll(){
  fetch('/board.json',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
