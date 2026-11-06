@@ -47,7 +47,7 @@ a JOB uses `agents/state/carry/job-<first 8 of its session id>.md` because sever
 The adjutant does not act on the size notice below 250k: say nothing about it and carry on. At a size notice of 250k or more
 (`~Nk tokens — every turn now re-reads`), ask with `AskUserQuestion`: one inline card, three answers, never while another card or
 an H4 ask is pending. The cap is a cost decision and compaction is never the answer.
-- **Clear and continue:** steps 1–6 above, until `80-clear-continue` lands a clear in place. If step 4 is refused, keep the committed carry and tell him.
+- **Clear and continue:** on a `session_…` tab (phone-started): steps 1–2, commit, then tell him to type `/clear` and then `adjutant continue`. It keeps the tab and the id (measured 11-05); a peer's `/clear` by `send_message` does not work. On any other tab, or if `/clear` fails: steps 1–6 above; if step 4 is refused, keep the committed carry and tell him.
 - **End session:** the close-out he would get from `close out`, seats included.
 - **Keep working:** carry on; the card returns at the next size notice (350k, then each +100k).
 

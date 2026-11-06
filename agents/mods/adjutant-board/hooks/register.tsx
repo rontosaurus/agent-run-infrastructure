@@ -478,6 +478,25 @@ let poll: (() => Promise<void>) | undefined
 let pollFast: (() => Promise<void>) | undefined
 let url = BOARD_URL
 
+// TEMPORARY, 80-phone-mod step 0 (the owner's yes, 2026-11-05): record what each surface reports, so the phone band can be sized from real numbers.
+// One git-ignored file per session under agents/state/sessions/, a line per new size, 40 lines at most. Remove once the numbers are in the brief.
+const probeSeen = new Set<string>()
+const probeLines: string[] = []
+function surfaceProbe($: any, e: any) {
+  const key = [e.surface, e.props?.maxRows, e.props?.bodyColumns, e.viewport?.columns, e.viewport?.rows].join('|')
+  if (probeSeen.has(key) || probeLines.length >= 40) return
+  probeSeen.add(key)
+  $.clock.after(0, async () => {
+    try {
+      const sid = String(await $.session.id()).slice(0, 8)
+      const version = await $.session.version().then((v: any) => v?.version).catch(() => null)
+      const surfaces = await $.session.surfaces().catch(() => null)
+      probeLines.push(JSON.stringify({ at: new Date(await $.clock.now()).toISOString(), sid, version, surface: e.surface, surfaces, maxRows: e.props?.maxRows, bodyColumns: e.props?.bodyColumns, viewport: e.viewport ?? null }))
+      await $.fs.write(`${String($.plugin.root).replace(/\/mods\/adjutant-board\/?$/, '')}/state/sessions/surface-probe-${sid}.jsonl`, probeLines.join('\n') + '\n')
+    } catch { /* a probe never touches the band */ }
+  })
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     url = (await $.env.get('ADJUTANT_BOARD_URL')) || BOARD_URL
@@ -530,6 +549,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    surfaceProbe($, e)
     const b = await read($, board)
     if (e.props.hasSurvey) return next(e)
     if (!b) {
