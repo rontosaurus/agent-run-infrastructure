@@ -133,8 +133,8 @@ the finish ask names who commits them; uncommitted work in a shared tree stays a
 | one overseer dispatch | `--max-turns 60`, `--max-budget-usd 5` (Opus design briefs: set per brief, `--budget 8–15`) |
 | the tick | `--max-turns 40`, `--max-budget-usd 5` |
 | specialists / verifier | bounded by the parent |
-| **unattended ceiling** (`agents/state/ceiling.json`, summed by `agents/bin/ceiling`) | **$25 / 500 turns a day for October 2026** (the owner, 2026-10-17: "we have a big token budget for the rest of the month"); back to $10 / 200 on 2026-11-01 unless he says otherwise. Attended runs are unlimited and print their cost |
-| **plan line** (percentage based; the owner 2026-10-17: "currently on max 20x but targeting pro long-term") | the plan is **Max 20x**; the target is **Pro** (Pro-equivalent 7-day utilisation = 20 × the reading). `plan-usage.tsv` gets a reading from every headless run (the tick's too); `agents/bin/usage plan` prints the latest, the Pro-equivalent and the attended share. `ceiling.json` `plan_7d_max_pct` is a plan-relative breaker: when the 7-day reading exceeds it the tick runs senses + close only (`null` = off; **October: off**). |
+| **unattended ceiling** (`agents/state/ceiling.json`, summed by `agents/bin/ceiling`) | **uncapped since 2026-11-04** (owner: "Stay uncapped"; his to change; default when capped: $10 / 200 turns a day). Attended runs are unlimited and print their cost |
+| **plan line** | the plan is **Max 5x** (`ceiling.json`); the target is **Pro** (Pro-equivalent 7-day utilisation = `pro_multiplier` × the reading). `plan-usage.tsv` gets a reading from every headless run (the tick's too); `agents/bin/usage plan` prints the latest, the Pro-equivalent and the attended share. `ceiling.json` `plan_7d_max_pct` is a plan-relative breaker: when the 7-day reading exceeds it the tick runs senses + close only (`null` = off; off today). |
 | overlord idle | **zero** between ticks — woken by the timer, by events, or by the owner; never a hot loop |
 
 ## 7. The governor loop
@@ -144,20 +144,21 @@ senses, and the owed items in the specs and `overlord.md` — under this loop. T
 the tick chooses the work. The reference is a file the owner writes.
 
 The tick (`agents/bin/tick`, `agents/prompts/tick.md`) is the overlord headless on Opus, daily before the owner's day
-(systemd `agent-tick.timer`, 06:00 America/Chicago) plus event wakes (Cadence). **It runs in `propose` mode first** (`tick_mode`
-in `ceiling.json`): it writes into the brief what it *would* close, fix, finish and open, and does none of it until the owner flips `tick_mode` to `act`.
+(systemd `agent-tick.timer`, 06:00 America/Chicago) plus event wakes (Cadence). **It runs in `propose` mode, and that is the standing mode** (`tick_mode`
+in `ceiling.json`; the owner, 2026-11-10, audit Q4 a): it writes into the brief what it *would* close, fix, finish and open, and does none of it. Steps 3–5 describe `act`, which only his flip of `tick_mode` turns on.
 
 | Rule | Detail |
 |---|---|
 | **Circuit breaker first** | `agents/bin/ceiling` before anything; exit if spent. Unattended only (§6). |
 | **Single writer** | Exit if H5 shows another overlord live. The owner's session always wins. |
 | **The loop, in this order** | **1 senses** — what broke since the last tick (§10 senses, the patrols). **2 close** — *(the strategist's: the tick writes `status-requests.md` lines; the strategist, a separate run after it, closes and rules — `tick_mode` gates only steps 3–5)*. **3 fix** — anything broken with an entry in `knowledge/runbooks.md` is fixed (fair game), logged with `act`, undo recorded. **4 finish** — for every MERGED-but-owed row, every *Watching* line, every at-PC item: if the framework can do it now under §2, do it; if it still needs the owner, reshape it until his part is a tap or one phrase, and queue it for the brief. **5 open** — at most **one** new initiative a day, only if the WIP limit has room, ranked by `goals.md` and `priorities.md`. **6 brief** — *(the strategist writes and pushes the morning brief (§10), quoting the tick's findings file)*. |
-| **WIP limit** | ≤ **5** open initiatives, ≤ **4** open *Ask the owner* rows. At the limit the tick opens nothing and runs steps 1–4 only; the attended overlord says so in one line when asked for more and offers the parking lot (`agents/state/ideas.md`: one line, a cheap survey, a date to come back). **One exemption: `80-status-owner`** does not count against the limit and may be dispatched while it is full, until it merges (overmind 2026-10-25, owner: "make all four changes"). |
+| **WIP limit** | ≤ **7** open initiatives *(the owner, 2026-11-10; was 5)*, ≤ **4** open *Ask the owner* rows. At the limit the tick opens nothing and runs steps 1–4 only; the attended overlord says so in one line when asked for more and offers the parking lot (`agents/state/ideas.md`: one line, a cheap survey, a date to come back). |
 | **Two tries, then ask** | A brief that fails twice (budget-kill, no report, failed attestations) goes to the Ask table — never a third dispatch with a bigger budget. |
 | **Done is stated up front** | A brief names the attestations its report must prove. A report without them is "reported, unverified" and counts as a failed try. |
 | **Noop is success** | A tick that verified, found nothing to close, fix, finish or open writes one *last wake* line and the brief, and exits. |
 | **Aging** | A row owned by the owner for 14 days is reshaped (can the framework do more of it? can his part become a tap?) or proposed for closing at the weekly hour. Half-finished is a state the brief names, never a silence. |
 | **Cadence** | Event wakes, besides 06:00: heartbeat CronJob failure, media-issues escalation, tagged Todoist task, a CronJob unhealthy per `sensor.k3s_cronjob_health`, a mount unit failed at boot, and any HA alarm wired to the wake webhook (§10). |
+| **30-day usage look** | Every new app gets one look 30 days after go-live: counts only, then keep, fix or retire, proposed to the owner; a dated *Watching* line from the merge (the owner, 2026-11-10). |
 | **Transitions, not states** | A tick surfaces what changed since the last tick; it never re-raises an open ask. |
 
 ## 8. Evaluation

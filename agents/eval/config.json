@@ -9,7 +9,7 @@
   ],
   "omit_if_stem_has": ["smoke"],
   "ask_backpressure": 4,
-  "wip_initiatives": 5,
+  "wip_initiatives": 7,
   "_size_caps": "Ratchets: they only go down; the owner sets the notch. 2026-10-17 (overmind, from the 80-state-size report): overlord.md starts at 48000 because its open rows carry their whole story — the overlord rewrites rows #48-#51 and the fat initiative rows to <=600 B with the detail in briefs/ or jobs/ (option a), then the notch drops to 16000; ROUTING.md 28000 after the plan-line and rotation rows.",
   "size_caps": {"agents/state/overlord.md": 52000, "agents/state/notes-to-overmind.md": 16000, "agents/ROUTING.md": 32000, "agents/prompts/overlord.md": 12000, "agents/prompts/overseer.md": 8000, "agents/prompts/tick.md": 8000, "agents/prompts/strategist.md": 12490, "agents/state/arc.md": 8000, "agents/state/priorities.md": 4000, "agents/state/next.md": 600, "agents/state/threads.md": 5000, "agents/personas/*.md": 7000},
   "personas_dir": "agents/personas",

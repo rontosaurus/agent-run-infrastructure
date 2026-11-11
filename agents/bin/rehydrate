@@ -11,7 +11,7 @@ first, then asks, then watching count) — the budget wins, the "N more" line sa
 
 Alarms:
   OVER CAP <file> <bytes>   a file over its `size_caps` entry in agents/eval/config.json (agents/bin/eval state-size)
-  WIP <n> initiatives / <m> asks   when > wip_initiatives (5) / ask_backpressure (4) in config
+  WIP <n> initiatives / <m> asks   when > wip_initiatives (7) / ask_backpressure (4) in config
   ORPHAN <id>   an initiative row whose status cell has NO next-step word (heuristic: none of next|owed|check|wait(s|ing)|
                 pending|verify|apply|run|review|deploy|re-?test|go|ask|needs?|to do|todo|stage[sd]?|will|until|before|after)
                 — a row that only says MERGED/DONE with nothing to do belongs in Recently closed. Best effort.
@@ -149,7 +149,7 @@ def build(args):
     for l in secs.get("Watching", []):
         if l.startswith("- "): watch.append(l[2:])
     alarms, cfg = caps_alarms()
-    if len(inits) > cfg.get("wip_initiatives", 5) or len(asks) > cfg.get("ask_backpressure", 4): alarms.append(f"WIP {len(inits)} initiatives / {len(asks)} asks")
+    if len(inits) > cfg.get("wip_initiatives", 7) or len(asks) > cfg.get("ask_backpressure", 4): alarms.append(f"WIP {len(inits)} initiatives / {len(asks)} asks")
     touched = touched_lines(path)
     orphans, stale = [], []
     for c, _ in inits:
