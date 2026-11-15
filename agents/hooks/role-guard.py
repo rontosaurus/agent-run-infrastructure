@@ -259,7 +259,9 @@ def unattended_commit(base):   # commit-push, any roled caller: a record that ca
 def split_unquoted_newlines(cmd):
     out, q, esc = [], None, False
     for ch in cmd:
-        if esc: esc = False
+        if esc:
+            esc = False
+            if ch == "\n": out.pop(); continue   # fv class 1: `sh\<nl> -c` is one word `sh` to the shell (line continuation), not `sh<nl>`
         elif ch == "\\" and q != "'": esc = True
         elif q: q = None if ch == q else q
         elif ch in "'\"": q = ch
@@ -300,9 +302,10 @@ def split_redirects(seg):
             i += 1
     return words, targets
 
+KW = {"do", "then", "else", "elif", "if", "while", "until", "{", "}", "!"}   # fv class 3: `{ tee x; }` / `for …; do nice bash -c …` — the keyword is not the command
 def unwrap(words):
     while words:
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]): words = words[1:]
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or words[0] in KW: words = words[1:]
         elif os.path.basename(words[0]) in WRAP:
             words = words[1:]
             while words and re.fullmatch(r"-.*|[0-9.]+[smhd]?|[A-Za-z_]\w*=.*", words[0]): words = words[1:]
@@ -541,28 +544,78 @@ def mask_log_calls(cmd, cwd):
         out.append([seg[0]] + ["MSG" if i in m else a for i, a in enumerate(seg[1:])])
     return (out, " ; ".join(" ".join(s) for s in out)) if out else None
 
+# fv-guard-fixes (2026-10-29): deny the shapes the target extractor cannot see into, for every scoped role (anything but "other").
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+BRACE_RE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+SED_CMD_RE = re.compile(r"(?:^|[;{}\n])\s*(?:(?:\d+|\$|/(?:\\.|[^\\/])*/)(?:\s*,\s*(?:\d+|\$|/(?:\\.|[^\\/])*/))?\s*)?!?\s*[wWe](?![A-Za-z0-9_])")   # w/W/e as a command
+SED_FLAG_RE = re.compile(r"(?:^|[;{}\n\s!])s(.)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[0-9gpiImM]*[we]")                               # s///w file, s///e
+XARGS_WRITERS = TARGETS_ALL | DEST_LAST | {"chmod", "chown", "truncate", "dd", "curl", "wget", "sed", "perl"}
+def pname(w): return re.sub(r"[\d.]+$", "", os.path.basename(w.strip()))
+PYOPT = {"-u", "-B", "-I", "-E", "-O", "-OO", "-s", "-S", "-q", "-b", "-bb"}   # python flags that take no argument and run nothing themselves
+def interp_ok(n, args):   # an allowlist, not a scan: `<interp> <script> […]`, `python -m <module>`, a no-op flag cluster first, `--version`; everything else (-c, -e, -, -s, -o X, <(…), no argument) reads a program the guard cannot see
+    if len(args) == 1 and args[0] in ("--version", "-V", "--help", "-h"): return True
+    for a in args:
+        if (n == "python" and a in PYOPT) or (n in SHELLS and re.fullmatch(r"-[abefhmnuvxCEHPTBkp]+", a)): continue
+        return (a in ("-m", "-c") and n == "python") or (a != "" and not a.startswith(("-", "+", "<", "(", "/dev/", "/proc/")))
+    return False
+
+def shape_checks(words, prelude, cwd):
+    """Scoped roles (not 'other'): an interpreter, eval or a stdin-fed program hides the whole command from the target extractor — deny the shape."""
+    pos = [0] + [i + 1 for i, w in enumerate(words) if w in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(words)]
+    for i in pos:
+        n, args = pname(words[i]), words[i + 1:]
+        if n in INTERP and not interp_ok(n, args): deny(f"{n} here would read its program from -c / a pipe / a heredoc / a redirect / a process substitution, which the guard cannot read: write a script file and run `{n} <script>`")
+        if words[i] == "eval": deny("eval runs text the guard cannot read")   # the builtin only: agents/bin/eval is a path
+        if words[i] in ("source", ".") and not (args and not args[0].startswith(("<", "(")) and any(is_in(os.path.realpath(os.path.join(cwd, os.path.expanduser(args[0]))), x) for x in (RP, HOME + "/framework-wt"))):
+            deny(f"{words[i]} of a file outside the repo is denied")
+    n, args = pname(words[0]), words[1:]
+    if n == "sed":
+        if any(a in ("-f", "--file") or a.startswith("--file=") or re.fullmatch(r"-[A-Za-z]*f.*", a) for a in args): deny("sed -f runs a script file the guard cannot read")
+        for a in args:
+            if not a.startswith("-") or a.startswith(("-e", "--expression")):
+                t = a.split("=", 1)[1] if a.startswith("--expression=") else a[2:] if a.startswith("-e") and len(a) > 2 else a
+                if SED_CMD_RE.search(t) or SED_FLAG_RE.search(t): deny("a sed script with a w / W / e command (or s///w, s///e) writes or runs outside the guard's view")
+    if any(pname(w) == "xargs" for w in prelude):   # the targets come from stdin; unwrap stops at an option's argument (`-I {}`), so look at every word after xargs
+        inplace = any(re.fullmatch(r"-[A-Za-z]*i\S*|--in-place\S*", w) for w in words)
+        for w in words:
+            if pname(w) in INTERP and not interp_ok(pname(w), words[words.index(w) + 1:]): deny(f"xargs feeding {pname(w)} with a program the guard cannot read")
+            if pname(w) in (XARGS_WRITERS - {"sed", "perl"}) | SHELLS or (pname(w) in ("sed", "perl") and inplace): deny(f"xargs feeding {pname(w)}: its targets come from stdin, which the guard cannot see")
+
 def bash_checks(role, cmd, cwd, ro=False):
     try: masked = mask_log_calls(cmd, cwd)
     except ValueError: masked = None   # unparseable: the segment loop below raises it as before
     text = masked[1] if masked else cmd
     if role != "other" and secret_text(text): deny("the command names a credential path (.bws.env, .ssh, .credentials.json, .kube/config, /proc/*/environ)")
+    if role != "other":   # fv-guard-fixes: shlex does not decode ANSI-C quoting, so $'\x2f\x68…' hid a credential path from every literal check
+        for m in re.finditer(r"\$'((?:[^'\\]|\\.)*)'", cmd):
+            d = unesc(m.group(1))
+            if secret_text(d) or any(is_in(os.path.realpath(os.path.expanduser(d)), sp) for sp in SECRET_PATHS): deny("an ANSI-C quoted word ($'…') decodes to a credential path")
     if role in ("sub", "ro") and "handoffs" in text: deny("a subagent's Bash may not name agents/state/handoffs")
     if role in ("sub", "ro") and re.search(r"\bgit\b[^;&|]*\bcommit\b", text): deny("a subagent commits only through agents/bin/commit-push")
     if role != "other" and re.search(r"DISPATCH_ROLE|MERGE_HANDOFF_PY", text): deny("DISPATCH_ROLE / MERGE_HANDOFF_PY are the dispatcher's and merge's own environment: denied here")
     if (role == "coordinator" or ro) and re.search(r"\$\(|`|[<>]\(", cmd): deny("command substitution and process substitution are denied for the coordinator")
     if role == "coordinator" or ro: expansion_check(cmd)
     segl, reps = (masked[0] if masked else segments(cmd)), set()
+    cwds, cdunk = [cwd], False
+    allc = "(" in cmd or re.search(r"\b(?:cd|pushd)\b[^;&|\n]*(?:;|\|\||\n|&(?!&)|\|(?!\|))", cmd) is not None
+    def chk(t, what):   # a write target, resolved against every directory a `cd` earlier in the command could have left us in
+        if role != "other" and cdunk and not os.path.isabs(os.path.expanduser(t)): deny(f"relative write target {t!r} after a cd to a path the guard cannot resolve")
+        out = [check_path(role, t, c, what) for c in (cwds if allc else cwds[-1:])]   # a `( … )` subshell, or a cd not followed by &&, may or may not have moved us: check every directory; otherwise the last cd is where we are
+        return out[-1]
     for seg in segl:
         if role != "other":   # read 7 #1: every word and redirect source, resolved (symlinks, ./, //, /proc/self/root) — not only the text
             pw = unwrap(split_redirects(seg)[0])
-            recur = bool(pw) and os.path.basename(pw[0]) in ("diff", "grep", "rg")   # read 8 #2: tools that read a whole directory
+            recur = bool(pw) and os.path.basename(pw[0]) in ("diff", "grep", "rg", "tar", "zip", "cp", "rsync", "7z", "cpio", "scp")   # read 8 #2: tools that read a whole directory
             for w in seg:
                 att = [w[k:] for k in range(2, len(w))] if re.fullmatch(r"-[A-Za-z0-9].+", w) else []   # read 9 #1: -fPATH
                 for x in [w] + ([w.split("=", 1)[1]] if "=" in w else []) + att:
                     if not x or x.startswith("-") or "$" in x or "`" in x: continue
+                    if BRACE_RE.search(x) and "/" in x and not re.search(r"\s", x): deny(f"brace expression in the path argument {x!r}: name each path")
                     try:
-                        e = os.path.join(cwd or "/", os.path.expanduser(x))
-                        rxs = [os.path.realpath(e)] + (globbed(e) if any(c in x for c in "*?[") else [])   # read 8 #1: redirect globs too
+                        rxs = []
+                        for c in cwds:   # every directory a cd could have left us in
+                            e = os.path.join(c or "/", os.path.expanduser(x))
+                            rxs += [os.path.realpath(e)] + (globbed(e) if any(ch in x for ch in "*?[") else [])   # read 8 #1: redirect globs too
                     except (ValueError, OSError): continue
                     for rx in rxs:
                         if any(is_in(rx, sp) for sp in SECRET_PATHS) or secret_text(rx): deny(f"{w!r} resolves to a credential path ({rx})")
@@ -573,16 +626,25 @@ def bash_checks(role, cmd, cwd, ro=False):
         words, redirs = split_redirects(seg)
         for t in redirs:
             if not t.startswith("/dev/"):
-                rp = check_path(role, t, cwd, "redirect into")
+                rp = chk(t, "redirect into")
                 if rp and in_reports(rp): reps.add(rp)
         if (role == "coordinator" or ro) and words:
             if any(secret_text(w) for w in words): deny("an argument names a credential path")
             coord_cmd(words, cwd, ro)
         if role == "strategist" and words: strat_cmd(words, cwd)
+        prelude = words
         words = unwrap(words)
+        prelude = prelude[:len(prelude) - len(words)]
         if not words:
             continue
         name, args = os.path.basename(words[0]), words[1:]
+        if role != "other":
+            shape_checks(words, prelude, cwds[-1])
+            if name == "popd": cdunk = True
+            if name in ("cd", "pushd"):
+                a0 = (nonopt(args) or [HOME])[0]
+                if "$" in a0 or "`" in a0 or a0 == "-": cdunk = True
+                else: cwds.append(os.path.realpath(os.path.join(cwds[-1], os.path.expanduser(a0))))
         if role in ("sub", "ro"):
             run = words[:2] if re.sub(r"[\d.]+$", "", name) in INTERP else words[:1]   # the program, or an interpreter's script
             if any(os.path.basename(w) == "install" and ("/" in w or is_in(os.path.realpath(cwd), RP + "/agents/bin") or "agents/bin" in cmd) for w in run):
@@ -627,7 +689,7 @@ def bash_checks(role, cmd, cwd, ro=False):
             targets = [args[j + 1] for j, a in enumerate(args[:-1]) if a in ("-o", "-O", "--output", "--output-document")]
         for t in targets:
             if t != "-" and not t.startswith("/dev/"):
-                rp = check_path(role, t, cwd, f"{name} into")
+                rp = chk(t, f"{name} into")
                 if rp and in_reports(rp): reps.add(rp)
     if reps and role in SCOPE_ATT:
         for t in sorted(reps):

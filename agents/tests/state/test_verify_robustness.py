@@ -107,5 +107,31 @@ class Parsing(unittest.TestCase):
         self.assertIsNotNone(V.placeholder_in("ls <wt>/agents")); self.assertIsNotNone(V.placeholder_in("echo <id>"))
 
 
+class CommandOf(unittest.TestCase):
+    """command_of is pure: these tests never hand its result to a shell (2026-11 — a prose span was once joined into `kill -KILL -1`)."""
+    ROW5 = ("re-run `agents/fv/oracle.sh run --seed 20261029 --examples 800 --roles worker` (needs the pod: `oracle.sh up`; do not run concurrently "
+            "with another oracle run \u2014 they share one pod and `kill -KILL -1` each other)")
+
+    def test_real_row_5_is_refused(self):
+        r = V.command_of(self.ROW5)
+        self.assertIsNone(r); self.assertNotIn("kill", str(r))
+
+    def test_single_span_with_prose_is_that_span(self):
+        self.assertEqual(V.command_of("re-run `agents/bin/eval golden` (long) (needs the pod)"), "agents/bin/eval golden")
+
+    def test_separator_only_joins(self):
+        self.assertEqual(V.command_of("`a x` ; `b y`"), "a x ; b y")
+        self.assertEqual(V.command_of("`a x` && `b y`"), "a x ; b y")
+        self.assertIsNone(V.command_of("`a x` then `b`"))
+        self.assertIsNone(V.command_of("`a` and `b`"))
+
+    def test_command_plus_bare_name_in_prose_is_refused(self):
+        self.assertIsNone(V.command_of("`agents/bin/eval golden` on `main`"))
+
+    def test_no_span_unchanged(self):
+        self.assertEqual(V.command_of("echo hi"), "echo hi")
+        for c in ("\u2014", "-", ""): self.assertEqual(V.command_of(c), "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -70,8 +70,10 @@ install_guard() {
 check_guard() {
   local f rc=0
   for f in $GUARD_FILES; do
-    if cmp -s "$SELF/$f" "$HOOKS_DIR/$(basename "$f")"; then echo "ok   $HOOKS_DIR/$(basename "$f") matches the repo"
-    else echo "FAIL $HOOKS_DIR/$(basename "$f") missing or differs from $f (run agents/bin/install)"; rc=1; fi
+    if [ -e "$SELF/$f" ] && [ "$(sha256sum < "$SELF/$f")" = "$( [ -e "$HOOKS_DIR/$(basename "$f")" ] && sha256sum < "$HOOKS_DIR/$(basename "$f")")" ]; then echo "ok   $HOOKS_DIR/$(basename "$f") matches the repo"
+    else
+      [ -e "$HOOKS_DIR/$(basename "$f")" ] && echo "stale: $(basename "$f")" || echo "missing: $(basename "$f")"   # fv-guard-fixes: one greppable line per installed copy that is not the repo's (sha256)
+      echo "FAIL $HOOKS_DIR/$(basename "$f") missing or differs from $f (run agents/bin/install)"; rc=1; fi
   done
   return $rc
 }

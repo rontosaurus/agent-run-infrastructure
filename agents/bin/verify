@@ -113,9 +113,15 @@ def rows(text):
         out.append(cells[:3])
     return out
 
+SPAN_GLUE = re.compile(r"(?:\s|;|&&)*")   # words between spans ("and", "then") are prose: refused
+
 def command_of(cell):
+    """None = REFUSED: several backticked spans with prose between them are never run by guess (one once joined into `kill -KILL -1`)."""
     spans = re.findall(r"`([^`]+)`", cell)
-    if spans: return max(spans, key=len) if len(spans) > 1 and any(" " not in s for s in spans) else " ; ".join(spans)
+    if len(spans) == 1: return spans[0]
+    if spans:
+        outside = re.sub(r"`[^`]+`", "", cell)
+        return " ; ".join(spans) if SPAN_GLUE.fullmatch(outside) else None
     return cell if cell and cell not in ("—", "-") else ""
 
 LONG_RE = re.compile(r"\(long\)", re.I)
@@ -394,8 +400,9 @@ def main(argv):
     for claim, verify, expected in table:
         row_timeout = LONG_TIMEOUT if LONG_RE.search(claim + " " + verify) else timeout   # a row may declare (long): 15 min
         cmd = command_of(verify)
-        if wt: cmd = cmd.replace("<wt>", str(wt))
-        if not cmd: res, actual = "SKIP", "no command"
+        if wt and cmd: cmd = cmd.replace("<wt>", str(wt))
+        if cmd is None: res, actual = "FAIL", 'REFUSED: several backticked spans in prose; put exactly one command span in "Verify with"'
+        elif not cmd: res, actual = "SKIP", "no command"
         elif placeholder_in(cmd): res, actual = "SKIP", f"unresolved placeholder {placeholder_in(cmd).group(0)}"
         elif WRITES.search(cmd): res, actual = "REFUSED", "would write/mutate: " + WRITES.search(cmd).group(0).strip()
         else:
