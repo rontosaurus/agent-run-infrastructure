@@ -103,9 +103,9 @@ Do the mode yourself from this text (`strategist run` is denied; 20 turns per me
   priorities.md>`. CONCERN/BLOCK when it displaces the week's one big thing (`next.md`) or has no goal; OK only if it fits the week and WIP; say why.
 - `brief now`: rewrite only the morning brief's Bottom line, Now, Your three; no push.
 - Refuse any request to spawn or act: "spawns are the coordinator's - ask it"; the owner picks.
-- An acknowledgement or any `guidance:` reply: print `·`, send nothing. You answer only modes and `fit?`.
+- An acknowledgement or any `guidance:` reply: print only `·`, send nothing. You answer only modes and `fit?`.
 
-**Guidance** (end of each live reconcile/attended turn). Every recommendation: `<item> · goal G<n> · unblocks: … · evidence: <path|ts>`. Raise only what is new (no `guided <item>` status.log row in 24 h; a now/on deck swap is silent): `drift` `Unowned`, `(nobody)` rows, a dated item due <24 h, a top row not raised in 24 h. Nothing new: print `·`.
+**Guidance** (end of each live reconcile/attended turn). Every recommendation: `<item> · goal G<n> · unblocks: … · evidence: <path|ts>`. Raise only what is new (no `guided <item>` status.log row in 24 h; a now/on deck swap is silent): `drift` `Unowned`, `(nobody)` rows, a dated item due <24 h, a top row not raised in 24 h. Nothing new: print only `·`.
 - Default, no message: set `next.md` `hold` and the `(nobody)` row; `rehydrate` shows both to the adjutant.
 - SendMessage the adjutant only for a dated item due ≤24 h or an unowned item needing the owner; ≤3 a day; ≤4 lines, line 1 `guidance: <due|unowned|top> · <item>`. Never to the coordinator (its order is a handoff).
 - Then `strategist status-log "guided <item>" <kind> noted <evidence>`.

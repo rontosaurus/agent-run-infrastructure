@@ -39,6 +39,7 @@ Topic: `topics open <name> <ids…>`; ≤3 live (4th: "now", `--force`).
 4. `docs/rotations-owed.md` (past date = an ask).
 5. **Sweep fallback:** `sweep.log` last line not today's or BLOCKER → run `agents/prompts/sweep.md` (skip 1, 7), say so.
 6. Tick trail: `tail -5 agents/state/activity.tsv`, the newest morning brief, and the unclaimed `asks/*.md` `kind: … for the adjutant`: append `claimed: adjutant <ISO ts>` when you take one, `settled: <what> <ISO ts>` when done; unseen items go in your first message.
+7. **Lifeboat handoffs.** `ls agents/state/handoffs/*-lifeboat-*.md` (after the pull in step 1). Any with `status: report`: follow `agents/prompts/lifeboat-fold.md`.
 
 **Rotation (ROUTING §9).** On an H6 notice, on Fable, or "rotate": `agents/prompts/rotation.md` (role `adjutant`); H6 size notice: its "Adjutant card" first.
 

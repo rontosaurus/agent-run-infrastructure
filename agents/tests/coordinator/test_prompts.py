@@ -24,7 +24,7 @@ def headless(text):
 
 class Prompts(unittest.TestCase):
     def test_adjutant_size(self):
-        self.assertLessEqual(os.path.getsize(os.path.join(AG, "prompts/adjutant.md")), 8800)   # was 6656 (7600 at review 15; 80-strategist-active added the guidance line and the reconcile-age check to wake step 3, +~270 B); review 15 added the inbox clause to wake step 6 (+155 B) — the overmind may cut instead
+        self.assertLessEqual(os.path.getsize(os.path.join(AG, "prompts/adjutant.md")), 8200)   # 8000 until 2026-11-29 (the owner raised both notches for the lifeboat wake step); was 6656 (7600 at review 15; 80-strategist-active added the guidance line and the reconcile-age check to wake step 3, +~270 B); review 15 added the inbox clause to wake step 6 (+155 B) — the overmind may cut instead
 
     def test_adjutant_reads_its_message_rules(self):   # rules that must hold live in adjutant.md; prompts/adjutant-messages.md is detail, read at wake step 2
         a = read("prompts/adjutant.md")
@@ -142,7 +142,7 @@ class Review13(unittest.TestCase):   # 80-review13 wA: the prompt side of the li
 
     def test_routing_and_readme_name_the_seats_tool(self):   # round 4
         self.assertIn("opens and keeps open the day's coordinator and strategist (`agents/bin/seats`", read("ROUTING.md"))
-        self.assertLessEqual(os.path.getsize(os.path.join(AG, "ROUTING.md")), 33500)
+        self.assertLessEqual(os.path.getsize(os.path.join(AG, "ROUTING.md")), 33600)   # 32000 until 2026-11-29 (owner: raise both notches, lifeboat P2)
         readme = read("README.md")
         self.assertIn("`agents/bin/seats status [--json]`", readme); self.assertIn("`PENDING (ticket issued HH:MM) — wait`", readme)
         self.assertTrue(os.access(os.path.join(AG, "bin/seats"), os.X_OK))

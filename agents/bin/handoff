@@ -58,8 +58,8 @@ close)
   f=${1:?usage: handoff close <path>}; case "$f" in /*) ;; *) f=$REPO/$f;; esac
   case "$(readlink -f "$f")" in "$(readlink -f "$HD")"/*) ;; *) die "not under $HD" 2;; esac
   [ -f "$f" ] || die "not found: $f" 2
-  grep -q '^status: open$' "$f" || die "$f is not open" 1
-  sed -i '0,/^status: open$/s//status: closed/' "$f"
+  grep -qE '^status: (open|report)$' "$f" || die "$f is not open or report" 1
+  sed -i -E '0,/^status: (open|report)$/s//status: closed/' "$f"
   "$REPO/agents/bin/commit-push" -C "$REPO" -m "handoff closed: $(basename "$f" .md)" "$f" >&2 || die "commit failed — status changed locally only"
   c="$(dirname "$(readlink -f "$0")")/../lib/consult.sh"; { [ -f "$c" ] && . "$c" && consult_strategist "$REPO" "handoff closed: $(basename "$f" .md)"; } || true   # 80-strategist-charter
   echo "closed $f";;

@@ -134,7 +134,7 @@ class PromptPins(unittest.TestCase):
 
     def test_the_guidance_rules_are_in_the_text(self):   # 80-strategist-active: recommends never decides; said once; default channel costs no turn; no loops
         for want in ("**Guidance**", "unblocks: … · evidence:", "`guided <item>`", "a now/on deck swap is silent", "`next.md` `hold`", "`(nobody)` rows",
-                     "dated item due ≤24 h", "≤3 a day", "`guidance: <due|unowned|top> · <item>`", "Never to the coordinator", "print `·`", "You answer only modes and `fit?`"):
+                     "dated item due ≤24 h", "≤3 a day", "`guidance: <due|unowned|top> · <item>`", "Never to the coordinator", "print only `·`", "You answer only modes and `fit?`"):
             self.assertIn(want, self.P)
 
     def test_the_rules_are_in_the_text(self):
