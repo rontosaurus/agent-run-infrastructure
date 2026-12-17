@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly framework pulse nudge, Sunday evening
+
+[Timer]
+OnCalendar=Sun *-*-* 18:30:00 UTC
+Persistent=true
+Unit=pulse-nudge.service
+
+[Install]
+WantedBy=timers.target

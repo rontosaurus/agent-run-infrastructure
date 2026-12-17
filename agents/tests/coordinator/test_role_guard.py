@@ -66,7 +66,7 @@ class RoleGates(unittest.TestCase):
         self.assertGreaterEqual(int(m), 45)
 
     def test_hook_is_small_and_compiles(self):
-        self.assertLessEqual(len(open(HOOK).read().splitlines()), 900)   # cap raised 400 -> 550 -> 650 (review-2026-10-25 fixes) -> 720 (read 6: the exact argv table) -> 740 (reads 7-9: resolved credential words) -> 768 (strategist argv shapes, 80-strategist-live B1/N1-N3) -> 790 (reader rule, 80-reader-rule) -> 860 (review 13: connector reply path, star --clear COORD, log-message masking, attended verify-record tokens) -> 900 (R2: owned records, strategist scope, commit-push, id-only recipients)
+        self.assertLessEqual(len(open(HOOK).read().splitlines()), 1000)   # 2026-12-16: cap 900 -> 1000 (reviewed guard growth, 954 lines); earlier: cap raised 400 -> 550 -> 650 (review-2026-10-25 fixes) -> 720 (read 6: the exact argv table) -> 740 (reads 7-9: resolved credential words) -> 768 (strategist argv shapes, 80-strategist-live B1/N1-N3) -> 790 (reader rule, 80-reader-rule) -> 860 (review 13: connector reply path, star --clear COORD, log-message masking, attended verify-record tokens) -> 900 (R2: owned records, strategist scope, commit-push, id-only recipients)
         subprocess.run(["python3", "-m", "py_compile", HOOK], check=True)
 
     def test_argv_table_mirrored_and_covered(self):   # read 6 #4: the README carries every shape; every tool has an allow and a deny case

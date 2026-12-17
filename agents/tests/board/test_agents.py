@@ -222,6 +222,18 @@ class Incremental(Fx):
 
 
 class Wiring(Fx):
+    # The full render runs bin/board in a subprocess on the wall clock (no clock override), so these fixtures must be
+    # dated from the real "now"; the fixed 2026-10-25 NOW ages out of the 24 h subagent window as the calendar moves on.
+    def setUp(self):
+        super().setUp()
+        global NOW
+        self._now, NOW = NOW, time.time()
+
+    def tearDown(self):
+        global NOW
+        NOW = self._now
+        super().tearDown()
+
     def test_agents_only_writes_just_agents_json_and_full_render_includes_it(self):
         self.standard()
         out = os.path.join(self.tmp, "www")

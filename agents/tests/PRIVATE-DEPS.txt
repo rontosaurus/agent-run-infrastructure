@@ -1,0 +1,27 @@
+# Tests that cannot pass outside the private repo this one was cut from.  <suite>.<test id><TAB><reason>
+# run-tests.sh still runs every one: a listed test that fails is skipped by name; one that passes (or is gone) is a STALE entry and fails the run.
+# Reason classes: private-file (reads a file that is not shipped) | mapping (the cleaning changed what the test asserts on) | host (needs this machine).
+# No wildcards. A test that fails in the private repo too is a bug, not a dependency, and is not listed.
+role-gates.r13-git-C-worktree-log-allowed	mapping: the guard's own home and the worktree home are two different homes in the private repo; the public cut maps both to one path, so the worktree under home is denied
+role-gates.r3-coord-verify-ok	mapping: the guard's own home and the worktree home are two different homes in the private repo; the public cut maps both to one path, so the worktree under home is denied
+coordinator.test_role_guard.RoleGates.test_all_cases_match	mapping: runs the whole role-gates case file; fails on the two role-gates entries above
+coordinator.test_prompts.Review13.test_routing_and_readme_name_the_seats_tool	mapping: size pin; the cleaned ROUTING.md is longer than the private one the 33600-byte cap was set on
+adjutant.test_adjutant.Langet.test_accepts_lan_shapes_before_the_network	host: the test resolves a LAN name through the host resolver; passes only where that name resolves to a LAN address (no such name exists here)
+state.test_notify_senders.T.test_netpol_admits_exactly_the_two_sender_pods_on_8080	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_one_source_for_the_helper	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_seerr_test_mode_publishes_once_to_media_and_never_touches_ha	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_seerr_test_mode_with_hub_down_exits_3_and_takes_no_ha_push	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_senders_mount_the_helper_and_their_own_token_optionally	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_tracker_card_stays_on_ha_and_the_phone_leg_goes_to_the_hub	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_tracker_flag_back_to_ha_makes_no_hub_request	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_tracker_hub_failure_takes_the_owner_device_push	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+state.test_notify_senders.T.test_tracker_without_the_helper_falls_back	private-file: reads cluster manifests (k8s/notify-hub, k8s/monitoring, k8s/media) that the private repo holds
+eval.test_standing.Standing.test_e11_a_debrief_of_the_wrong_role_or_session_does_not_count	mapping: the test's session UUIDs are hashed to synthetic ones, so the 8-character prefixes it asserts on are all the same
+eval.test_standing.Standing.test_e11_adjutant_and_overmind_are_counted_never_graded	mapping: the test's session UUIDs are hashed to synthetic ones, so the 8-character prefixes it asserts on are all the same
+eval.test_standing.Standing.test_e11_ended_coord_strat_needs_a_debrief	mapping: the test's session UUIDs are hashed to synthetic ones, so the 8-character prefixes it asserts on are all the same
+eval.test_standing.Standing.test_e11_live_session_is_not_graded_but_a_dead_registry_pid_is	mapping: the test's session UUIDs are hashed to synthetic ones, so the 8-character prefixes it asserts on are all the same
+eval.test_standing.Standing.test_e11_unreadable_sources_are_na_never_a_pass	mapping: the test's session UUIDs are hashed to synthetic ones, so the 8-character prefixes it asserts on are all the same
+strategist.test_commits.Commits.test_archive_ask_closes_an_unanswered_row_on_owners_words	mapping: the owner's name maps to two different spellings in the rule argument and the expected log line
+strategist.test_strategist.Arc.test_every_spec_plus_outside_rows_and_dead_stale_orphan	mapping: the owner's name maps to a two-word phrase and the arc table cell keeps only its first word
+strategist.test_strategist.Arc.test_arc_on_the_real_repo_has_a_row_per_spec	private-file: counts the specs under roadmap/specs, which the private repo holds
+strategist.test_spec_status.SpecStatus.test_the_real_specs_are_judged_by_the_same_rule	private-file: judges every spec under roadmap/specs, which the private repo holds

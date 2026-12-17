@@ -1,0 +1,10 @@
+# Synthetic unit (the live one is deployment-specific). User unit: runs agents/bin/pulse-nudge from the framework checkout;
+# the script regenerates agents/state/pulse.md and, only on `nudge: yes`, sends one notification through agents/bin/notify. No model call.
+[Unit]
+Description=Weekly framework pulse nudge (agents/bin/pulse-nudge)
+
+[Service]
+Type=oneshot
+ExecStart=%h/framework/agents/bin/pulse-nudge
+TimeoutStartSec=5min
+Nice=10

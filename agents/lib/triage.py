@@ -127,12 +127,17 @@ def _changed_rows(diff_lines):
                 yield n, k
 
 
-def row_edits(repo, state_rel="agents/state/overlord.md", days=60):
+def _since(now, days):
+    """git `--since` value for a window of `days` ending at `now` (the caller's clock, not the wall clock; None = wall clock)."""
+    return "--since=" + ((now or dt.datetime.now()) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def row_edits(repo, state_rel="agents/state/overlord.md", days=60, now=None):
     """first-cell key (id or ask number) -> newest time a row starting with it was really changed (tag-only edits
     ignored). Committed history; `__dirty__` = keys changed in the uncommitted diff."""
     out = {}
     commits = []  # [(time, [diff lines])], newest first
-    for l in _git(repo, ["log", "-p", "-U0", "--since=%d.days" % days, "--format=@@@%cI", "--", state_rel], 30).splitlines():
+    for l in _git(repo, ["log", "-p", "-U0", _since(now, days), "--format=@@@%cI", "--", state_rel], 30).splitlines():
         if l.startswith("@@@"):  # not "@@": that is a diff hunk header
             commits.append((_ts(l[3:]), []))
         elif commits:
@@ -145,18 +150,18 @@ def row_edits(repo, state_rel="agents/state/overlord.md", days=60):
     return out
 
 
-def commit_activity(repo, ids, days=60):
+def commit_activity(repo, ids, days=60, now=None):
     """id -> newest commit time naming it in a subject (any branch) or touching briefs/<id>* / reports/<id>-*."""
     out = {}
     ids = [i for i in ids if i]
-    for l in _git(repo, ["log", "--all", "--since=%d.days" % days, "--format=@%cI%x09%s"], 30).splitlines():
+    for l in _git(repo, ["log", "--all", _since(now, days), "--format=@%cI%x09%s"], 30).splitlines():
         t, _, subj = l[1:].partition("\t")
         d = _ts(t)
         for i in ids:
             if d and i in subj and (i not in out or d > out[i]):
                 out[i] = d
     cur = None
-    for l in _git(repo, ["log", "--all", "--since=%d.days" % days, "--format=@%cI", "--name-only", "--", "agents/state/briefs", "agents/state/reports"], 30).splitlines():
+    for l in _git(repo, ["log", "--all", _since(now, days), "--format=@%cI", "--name-only", "--", "agents/state/briefs", "agents/state/reports"], 30).splitlines():
         if l.startswith("@"):
             cur = _ts(l[1:])
         elif l and cur:
@@ -228,9 +233,9 @@ def _compute(repo, state, inits, asks, now):
     
     overrides = load_map(os.path.join(repo, "agents/triage-map.tsv")) if repo else {}
     ids = [re.sub(r"[*`]", "", r["id"]).strip() for r in inits]
-    edits = row_edits(repo) if repo else {"__dirty__": set()}
+    edits = row_edits(repo, now=now) if repo else {"__dirty__": set()}
     dirty = edits.pop("__dirty__", set())
-    commits = commit_activity(repo, ids) if repo else {}
+    commits = commit_activity(repo, ids, now=now) if repo else {}
     acts, runs = (tsv_activity(os.path.join(state, "activity.tsv")), runs_activity(os.path.join(state, "runs"), ids)) if state else ({}, {})
     logs = speclog_activity(repo, ids) if repo else {}
     cards = []

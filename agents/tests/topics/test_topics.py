@@ -389,7 +389,7 @@ class GoldenHeading(unittest.TestCase):
 class Prompt(unittest.TestCase):
     def test_adjutant_size_and_names_the_helpers(self):
         txt = open(os.path.join(ROOT, "agents/prompts/adjutant.md"), encoding="utf-8").read()
-        self.assertLessEqual(len(txt.encode()), 8800)
+        self.assertLessEqual(len(txt.encode()), 8200)   # 7600 -> 8200 2026-12-16: the owner raised adjutant.md's cap to 8200 (2026-11-29, test_prompts); this pin was left behind
         for w in ("topics open", "topics resolve", "topics lock", "unlock", "topics foot", "digest?", "🔧", "Exit 1: `topics open <name>`, retry", "open refused or no `topics`: the pointer's square as a circle", "[🔺|🛑]<circle> **Topic name**"):
             self.assertIn(w, txt)
 

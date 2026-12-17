@@ -69,9 +69,10 @@ class Lint(unittest.TestCase):
         def m(st):
             p = os.path.join(st, "priorities.md")
             t = open(p).read().rstrip("\n").split("\n")
-            row = t[-1]
+            last = max(i for i, l in enumerate(t) if l.startswith("|"))   # the live file ends in prose lines after the table, so t[-1] is not a row
+            row = t[last]
             have = sum(1 for l in t if l.startswith("|")) - 2  # body rows in the seed (header + separator excluded)
-            open(p, "w").write("\n".join(t + [row] * (11 - have)) + "\n")  # exactly 11 body rows
+            open(p, "w").write("\n".join(t[:last + 1] + [row] * (11 - have) + t[last + 1:]) + "\n")  # exactly 11 body rows
         rc, out = self.lint_with(m)
         self.assertEqual(rc, 1)
         self.assertIn("priorities.md: 11 rows, max 10", out)

@@ -978,6 +978,7 @@ class FvGate(Base):
         src = MERGE.parents[2]
         fvdir = self.repo / "agents/fv"; shutil.copytree(src / "agents/fv", fvdir, ignore=shutil.ignore_patterns("findings", "sandbox", "__pycache__"))
         self.write(self.repo, "agents/bin/eval", (src / "agents/bin/eval").read_text()); (self.repo / "agents/bin/eval").chmod(0o755)
+        self.write(self.repo, "agents/lib/inbox.py", (src / "agents/lib/inbox.py").read_text())   # eval imports it from ../lib
         self.commit(self.repo, "fv fixture")
         git(self.repo, "worktree", "remove", "--force", str(self.wt)); git(self.repo, "branch", "-D", f"init/{ID}")
         git(self.repo, "worktree", "add", "-q", "-b", f"init/{ID}", str(self.wt), "main")

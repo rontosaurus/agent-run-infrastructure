@@ -42,6 +42,7 @@ class Tree(unittest.TestCase):
             shutil.copy(os.path.join(BIN, t), os.path.join(self.d, "agents/bin", t))
         os.makedirs(os.path.join(self.d, "agents/lib"))
         shutil.copy(os.path.join(BIN, "../lib/ledger.sh"), os.path.join(self.d, "agents/lib/ledger.sh"))
+        shutil.copy(os.path.join(BIN, "../lib/topics_reg.py"), os.path.join(self.d, "agents/lib/topics_reg.py"))
         self.sess = os.path.join(self.d, "agents/state/sessions")
         os.makedirs(self.sess)
         self.env = dict(GENV, AGENTS_REPO=self.d, STATUS_LOCK_FILE=self.d + ".lock")
@@ -160,7 +161,8 @@ class Topics(Tree):
         self.assertEqual(self.t("open", "alpha", "40-a").stdout.strip(), "🟦")
         self.assertEqual(self.t("open", "beta").stdout.strip(), "🟥")
         self.assertEqual(self.t("close", "alpha").returncode, 0)
-        self.assertEqual(self.t("open", "gamma").stdout.strip(), "🟦")
+        self.assertEqual(self.t("open", "gamma").stdout.strip(), "🟨")   # a closed topic's colour stays its own (topic-colours.tsv): a new topic takes the next free one
+        self.assertEqual(self.t("open", "alpha").stdout.strip(), "🟦")   # ...and the closed topic gets it back on reopen
         self.assertEqual(self.t("open", "beta", "50-b").stdout.strip(), "🟥")   # re-open = same square, ids merged
         self.assertIn("50-b", self.t("list").stdout)
 

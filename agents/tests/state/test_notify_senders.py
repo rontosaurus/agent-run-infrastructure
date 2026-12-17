@@ -4,7 +4,6 @@ The sender scripts are the ones in the manifests, extracted and run as they are,
     python3 -m unittest discover -s agents/tests/state -p 'test_notify_senders.py'
 """
 import os, re, shutil, subprocess, sys, tempfile, unittest
-import yaml
 
 sys.path.insert(0, os.path.dirname(__file__))
 from test_notify_hub import Stub, dead_url, FAKE_TOKEN, LIB, REPO   # noqa: E402
@@ -15,7 +14,9 @@ NETPOL = os.path.join(REPO, "k8s/notify-hub/networkpolicy.yaml")
 TCP_HEADERS = {"host", "connection", "authorization", "title", "priority", "content-length"}
 
 
-def docs(p): return [d for d in yaml.safe_load_all(open(p)) if d]
+def docs(p):
+    import yaml   # imported here, not at module level: only the manifest tests need PyYAML; the rest of the module must still import and run without it
+    return [d for d in yaml.safe_load_all(open(p)) if d]
 def cronjob(p): return next(d for d in docs(p) if d["kind"] == "CronJob")
 def podspec(p): return cronjob(p)["spec"]["jobTemplate"]["spec"]["template"]
 

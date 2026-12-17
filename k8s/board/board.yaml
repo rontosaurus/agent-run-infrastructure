@@ -1,0 +1,45 @@
+# agent board — static file server (synthetic excerpt shipped so the allow-list tests can read the serve.py ConfigMap).
+# The full manifest (Deployment, Service, ingress) is deployment-specific and not part of this repo.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: board-serve
+  namespace: board
+data:
+  serve.py: |
+    import http.server, os, re, sys
+    ROOT = "/www"
+    OK = re.compile(r"^/(index\.html|band|board\.json|agents\.json|pipelines\.json|files/(briefs|reports)/[A-Za-z0-9][A-Za-z0-9._-]*\.md)?$")
+    class H(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=ROOT, **k)
+        def _ok(self):
+            p = self.path.split("?", 1)[0]
+            return bool(OK.fullmatch(p))
+        def _route(self):
+            if not self._ok():
+                self.send_error(404)
+                return False
+            q = self.path.split("?", 1)[0]
+            if q == "/":
+                self.path = "/index.html"
+            elif q == "/band":
+                self.path = "/band.html"
+            return True
+        def do_GET(self):
+            if self._route(): super().do_GET()
+        def do_HEAD(self):
+            if self._route(): super().do_HEAD()
+        def do_POST(self): self.send_error(405)
+        do_PUT = do_DELETE = do_PATCH = do_POST
+        def guess_type(self, path):
+            if path.endswith(".md"): return "text/plain; charset=utf-8"
+            return super().guess_type(path)
+        def end_headers(self):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+        def log_message(self, *a): pass
+    http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
