@@ -85,7 +85,8 @@ LIMIT = int(os.environ.get("FWTEST_TIMEOUT") or 1500)
 AG = os.path.join(COPY, "agents")
 # every child gets exactly this environment: nothing of the caller's (no GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE, no credentials, no config)
 ENV = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
-ENV.update(EVAL_REPO=COPY, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1")
+ENV.update(EVAL_REPO=COPY, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1",
+           TZ="America/Chicago")   # the framework runs in its owner's time zone, and some fixtures count days in it
 
 def sh(cmd, name):
     t0 = time.time()

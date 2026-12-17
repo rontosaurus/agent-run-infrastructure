@@ -17,4 +17,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Run the offline tests
-        run: bash run-tests.sh
+        run: |
+          set -o pipefail
+          bash run-tests.sh | tee "$RUNNER_TEMP/tests.txt" || {
+            msg=$(grep -A 30 '^UNEXPECTED' "$RUNNER_TEMP/tests.txt" | head -c 3000 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::error title=run-tests.sh failed::$msg"
+            exit 1
+          }
